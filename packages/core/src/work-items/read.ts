@@ -5,7 +5,7 @@ import { NotFoundError } from '../tenancy/errors.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import type { WorkItemStage } from './stages.js';
 import { cleanWorkItemTitle } from './title.js';
-import { fromProposalSql, splitPlanSql } from './buildIdentity.js';
+import { fromProposalSql, numberedByDiscussionSql, splitPlanSql } from './buildIdentity.js';
 import { CONTEXT_WARN_PCT } from '@fulcrumaxe/runner-protocol';
 
 /** D#31 comment 18494573 (C7): this module's own local copy of the ctx principal shape. */
@@ -39,10 +39,14 @@ export interface WorkItemDTO {
    * other item, so a client reads "is a child" as "the key is present". Derived on each read, never stored.
    */
   parent_issue_number?: number | null;
-  /** Present (true) only on an item with no issue that the product's approval of a proposal made: it can be built all the same. */
+  /** Present (true) only on an item with no issue that the product's approval of a proposal made, or on a planned part or follow-up of one: it can be built all the same. */
   builds_without_issue?: true;
-  /** Present (true) only on such an item whose newest Spec plans several pull requests: it can't be approved, because its parts would need an issue. */
+  /** Present (true) only on an item with no issue and no discussion number (old data) whose newest Spec plans several pull requests: it can't be approved. */
   parts_need_issue?: true;
+  /** Present only on an item with no issue that goes by its discussion's number, and on its planned parts and follow-ups (the parent's number). A discussion number, never a GitHub issue number. */
+  discussion_number?: number;
+  /** Present only on a follow-up of an item that goes by its discussion's number: that item's id, whose discussion is the follow-up's home. */
+  follow_up_of?: string;
   /** A one-line plain-English title (the GitHub issue's, cleaned and cut to 120 characters). Untrusted text: render it as text only. Null when the item has none yet. */
   title: string | null;
   stage: WorkItemStage;
@@ -81,6 +85,8 @@ interface WorkItemRow {
   parent_gh_number: string | null;
   builds_without_issue: boolean;
   parts_need_issue: boolean;
+  discussion_number: string | null;
+  follow_up_of: string | null;
   title: string | null;
   stage: string;
   provenance: string;
@@ -116,8 +122,12 @@ const WORK_ITEM_SELECT = `
   SELECT wi.id, wi.repo_id, wi.kind, wi.gh_number, (wi.planned_pr_key IS NOT NULL) AS is_child,
          -- A planned PR child's parent's issue number (NULL when the parent has none or is gone); only read for a child, as operatorActions.ts reads it.
          (SELECT p.gh_number FROM work_items p WHERE p.account_id = wi.account_id AND p.id = wi.parent_id AND wi.planned_pr_key IS NOT NULL) AS parent_gh_number,
-         (wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND ${fromProposalSql("wi")} AND NOT ${splitPlanSql("wi")}) AS builds_without_issue,
-         (wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND ${fromProposalSql("wi")} AND ${splitPlanSql("wi")}) AS parts_need_issue,
+         ((wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND ${fromProposalSql("wi")} AND (wi.discussion_id IS NOT NULL OR NOT ${splitPlanSql("wi")}))
+          OR (wi.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items p WHERE p.account_id = wi.account_id AND p.id = wi.parent_id AND ${numberedByDiscussionSql("p")}))) AS builds_without_issue,
+         (wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND wi.discussion_id IS NULL AND ${fromProposalSql("wi")} AND ${splitPlanSql("wi")}) AS parts_need_issue,
+         (SELECT d.number FROM work_items n JOIN discussions d ON d.account_id = n.account_id AND d.id = n.discussion_id
+           WHERE n.account_id = wi.account_id AND n.id = CASE WHEN wi.planned_pr_key IS NULL THEN wi.id ELSE wi.parent_id END AND ${numberedByDiscussionSql("n")}) AS discussion_number,
+         (SELECT p.id FROM work_items p WHERE p.account_id = wi.account_id AND p.id = wi.parent_id AND wi.follow_up_id IS NOT NULL AND ${numberedByDiscussionSql("p")}) AS follow_up_of,
          wi.title, wi.stage, wi.provenance, wi.priority, wi.queue_rank,
          wi.created_at, wi.updated_at,
          to_char(wi.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor,
@@ -166,6 +176,8 @@ function toDTO(row: WorkItemRow): WorkItemDTO {
     issue_number: row.gh_number === null ? null : Number(row.gh_number),
     ...(row.builds_without_issue ? { builds_without_issue: true as const } : {}),
     ...(row.parts_need_issue ? { parts_need_issue: true as const } : {}),
+    ...(row.discussion_number === null || row.discussion_number === undefined ? {} : { discussion_number: Number(row.discussion_number) }),
+    ...(row.follow_up_of ? { follow_up_of: row.follow_up_of } : {}),
     ...(row.is_child ? { parent_issue_number: row.parent_gh_number === null ? null : Number(row.parent_gh_number) } : {}),
     // Cleaned on every read: a root's title is the discussion's (up to 256 characters, as the issue had it).
     title: cleanWorkItemTitle(row.title),

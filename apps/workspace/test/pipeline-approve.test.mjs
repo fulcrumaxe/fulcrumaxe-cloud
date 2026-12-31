@@ -656,7 +656,7 @@ describe("whyNoBuildButton (live bug 140: a Spec ready card is never a dead end)
   it("an item with no issue whose plan has several parts has no button, and the card says what can be done", () => {
     const split = { ...SPEC, issue_number: null, parts_need_issue: true };
     expect(canApprove(split)).toBe(false);
-    expect(whyNoBuildButton(split)).toBe("This plan has several parts. That isn't possible yet for an item without a GitHub issue. Close it and open a GitHub issue with the same content.");
+    expect(whyNoBuildButton(split)).toBe("This plan has several parts, and this item has neither a GitHub issue nor a discussion number, so they can't be built. Close it and open a GitHub issue with the same content.");
   });
 });
 

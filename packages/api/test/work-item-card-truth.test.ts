@@ -207,7 +207,7 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
     await partsFinished(f);
     if (code === 'parent_closed') await stage(f.parent, 'closed');
     const launch = (await read(who, child)).child_launch;
-    expect(launch).toMatchObject({ code, sentence: expect.stringContaining('planned PR') });
+    expect(launch).toMatchObject({ code, sentence: expect.stringContaining(code === 'parent_closed' ? 'The item it came from was closed' : 'planned PR') });
     const res = await call(who, `${child}/approve`, 'POST');
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe(code);

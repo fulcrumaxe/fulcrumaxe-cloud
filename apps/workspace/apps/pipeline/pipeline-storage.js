@@ -98,7 +98,8 @@ export function cleanTitle(raw) {
  */
 export function itemHeading(item, repos) {
   const repo = repos && typeof item.repo_id === "string" ? repos.get(item.repo_id) || null : null;
-  const number = Number.isInteger(item.issue_number) ? "#" + item.issue_number : "";
+  // "#12" is always a GitHub issue. An item that goes by its discussion's number says so in words, so the two are never mistaken.
+  const number = Number.isInteger(item.issue_number) ? "#" + item.issue_number : Number.isInteger(item.discussion_number) ? "discussion " + item.discussion_number : "";
   const kind = kindLabel(item.kind);
   const title = cleanTitle(item.title) || (number ? kind + " " + number : kind);
   return { repo, number, title, kind };

@@ -2197,14 +2197,26 @@
                             ]
                           },
                           "builds_without_issue": {
-                            "description": "Present only on an item with no GitHub issue that the product's approval of a proposal made: it can be approved and built all the same. Absent on every other item.",
+                            "description": "Present only on an item with no GitHub issue that the product's approval of a proposal made, or on a planned part or follow-up of one: it can be approved and built all the same. Absent on every other item.",
                             "type": "boolean",
                             "const": true
                           },
                           "parts_need_issue": {
-                            "description": "Present only on an item with no GitHub issue, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved, because parts need an issue. Absent on every other item.",
+                            "description": "Present only on an item with neither a GitHub issue nor a discussion number, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved. Absent on every other item.",
                             "type": "boolean",
                             "const": true
+                          },
+                          "discussion_number": {
+                            "description": "Present only on an item with no GitHub issue that goes by its discussion's number, and on its planned parts and follow-ups (the number of the item they belong to). It is a discussion number, never a GitHub issue number.",
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "follow_up_of": {
+                            "description": "Present only on a follow-up of an item that goes by its discussion's number: that item's id. Its discussion is the follow-up's home. Absent on every other item.",
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                           },
                           "title": {
                             "description": "A one-line plain-English title: the GitHub issue's title with control characters removed, cut to 120 characters. Untrusted text; show it as text only. Null when the item has none yet.",
@@ -2524,14 +2536,26 @@
                       ]
                     },
                     "builds_without_issue": {
-                      "description": "Present only on an item with no GitHub issue that the product's approval of a proposal made: it can be approved and built all the same. Absent on every other item.",
+                      "description": "Present only on an item with no GitHub issue that the product's approval of a proposal made, or on a planned part or follow-up of one: it can be approved and built all the same. Absent on every other item.",
                       "type": "boolean",
                       "const": true
                     },
                     "parts_need_issue": {
-                      "description": "Present only on an item with no GitHub issue, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved, because parts need an issue. Absent on every other item.",
+                      "description": "Present only on an item with neither a GitHub issue nor a discussion number, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved. Absent on every other item.",
                       "type": "boolean",
                       "const": true
+                    },
+                    "discussion_number": {
+                      "description": "Present only on an item with no GitHub issue that goes by its discussion's number, and on its planned parts and follow-ups (the number of the item they belong to). It is a discussion number, never a GitHub issue number.",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "follow_up_of": {
+                      "description": "Present only on a follow-up of an item that goes by its discussion's number: that item's id. Its discussion is the follow-up's home. Absent on every other item.",
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
                     "title": {
                       "description": "A one-line plain-English title: the GitHub issue's title with control characters removed, cut to 120 characters. Untrusted text; show it as text only. Null when the item has none yet.",
@@ -2973,14 +2997,26 @@
                       ]
                     },
                     "builds_without_issue": {
-                      "description": "Present only on an item with no GitHub issue that the product's approval of a proposal made: it can be approved and built all the same. Absent on every other item.",
+                      "description": "Present only on an item with no GitHub issue that the product's approval of a proposal made, or on a planned part or follow-up of one: it can be approved and built all the same. Absent on every other item.",
                       "type": "boolean",
                       "const": true
                     },
                     "parts_need_issue": {
-                      "description": "Present only on an item with no GitHub issue, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved, because parts need an issue. Absent on every other item.",
+                      "description": "Present only on an item with neither a GitHub issue nor a discussion number, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved. Absent on every other item.",
                       "type": "boolean",
                       "const": true
+                    },
+                    "discussion_number": {
+                      "description": "Present only on an item with no GitHub issue that goes by its discussion's number, and on its planned parts and follow-ups (the number of the item they belong to). It is a discussion number, never a GitHub issue number.",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "follow_up_of": {
+                      "description": "Present only on a follow-up of an item that goes by its discussion's number: that item's id. Its discussion is the follow-up's home. Absent on every other item.",
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
                     "title": {
                       "description": "A one-line plain-English title: the GitHub issue's title with control characters removed, cut to 120 characters. Untrusted text; show it as text only. Null when the item has none yet.",

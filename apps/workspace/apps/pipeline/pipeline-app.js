@@ -383,14 +383,23 @@ function mountApp(contentEl, launchArg) {
   // A redraw replaces the children of the board and the detail, which shortens them for a moment and makes the browser
   // clamp their scroll back toward the top. The board re-reads itself on a timer (the fallback for a missed live event),
   // so a person reading further down must not be moved: the two scrolled boxes are saved and put back after the redraw.
+  // In the detail a box above the reader can also come out taller or shorter (another hint, a line more or less), so there
+  // the part at the top of the view is held in place as well, not only the scroll figure.
   const scrolled = [root.firstChild, detail];
+  const partKey = (el) => el.dataset.testid || el.className || el.tagName;
+  const offsetIn = (box, el) => el.getBoundingClientRect().top - box.getBoundingClientRect().top;
   function keepScroll(fn) {
     const saved = scrolled.map((n) => [n, n.scrollTop, n.scrollLeft]);
+    const id = openId;
+    const read = detail.scrollTop > 0 ? [...detail.children].find((c) => c.getBoundingClientRect().bottom > detail.getBoundingClientRect().top + 1) : null;
+    const held = read ? { key: partKey(read), offset: offsetIn(detail, read) } : null;
     fn();
     for (const [n, top, left] of saved) {
       if (n.scrollTop !== top) n.scrollTop = top;
       if (n.scrollLeft !== left) n.scrollLeft = left;
     }
+    const again = held && openId === id ? [...detail.children].find((c) => partKey(c) === held.key) : null;
+    if (again) detail.scrollTop += offsetIn(detail, again) - held.offset;
   }
 
   function card(item, repos) {
@@ -625,6 +634,17 @@ function mountApp(contentEl, launchArg) {
         kindLabel(openItem.kind),
         openItem.provenance === "external" ? " · External" : ""
       ),
+      // A follow-up's home is the discussion of the item it came from: the button opens that item's card here in the app.
+      ...(isUuid(openItem.follow_up_of)
+        ? [
+            h(
+              "p",
+              { class: "pl-muted", "data-testid": "pl-follow-up-of" },
+              "Follow-up of ",
+              h("button", { type: "button", class: "pl-btn", "data-testid": "pl-follow-up-of-open", onClick: () => select(openItem.follow_up_of) }, Number.isInteger(openItem.discussion_number) ? "discussion " + openItem.discussion_number : "another item")
+            ),
+          ]
+        : []),
       // D#1013: no element at all with no reason -- not an empty line, not "none" -- and no line at all for an item with no closing (merged, closed_unmerged).
       ...(closing
         ? [

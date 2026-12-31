@@ -30,13 +30,14 @@ async function writeOnce(client: PoolClient, accountId: string, runId: string, k
 }
 
 /**
- * True when `branch` is the fixed name of the run's own item and that item has no issue (`fx/<work item id>-g1`). Such an item is bound and found the way a child is,
- * by the branch its run recorded: its pull request names no issue.
+ * True when `branch` is the fixed name of the run's own item and that item has no issue (`fx/<work item id>-g1`): a whole item, or a planned part whose parent has none.
+ * Such an item is bound and found by the branch its run recorded: its pull request names no issue.
  */
 async function isOwnItemIdBranch(client: PoolClient, accountId: string, runId: string, branch: string): Promise<boolean> {
   const { rows } = await client.query(
     `SELECT 1 FROM agent_runs r JOIN work_items w ON w.account_id = r.account_id AND w.id = r.work_item_id
-      WHERE r.account_id = $1 AND r.id = $2 AND w.gh_number IS NULL AND w.planned_pr_key IS NULL AND $3::text = 'fx/' || w.id::text || '-g1'`,
+      WHERE r.account_id = $1 AND r.id = $2 AND w.gh_number IS NULL AND $3::text = 'fx/' || w.id::text || '-g1'
+        AND (w.planned_pr_key IS NULL OR EXISTS (SELECT 1 FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND p.gh_number IS NULL))`,
     [accountId, runId, branch],
   );
   return rows.length > 0;

@@ -819,6 +819,26 @@ test.describe("planned PR child: Approve (mocked API)", () => {
   });
 });
 
+// A follow-up of an item that goes by its discussion's number: its card says what it follows up and opens that item's card, closed or not.
+test.describe("follow-up of an item with no issue (mocked API)", () => {
+  test("the card names the discussion it came from, and the button opens that item's card", async ({ page }) => {
+    const parent = uuidN(9);
+    const item = { issue_number: null, parent_issue_number: null, discussion_number: 61, follow_up_of: parent, builds_without_issue: true, title: "Follow-up: Add a retry" };
+    const { errors, tt } = await setup(page, { stage: "triaged", kind: "small", activity: { status: 200, json: activityFor(EMPTY, "triaged", []) }, item });
+    await page.route(`**/api/v1/work-items/${parent}`, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...LIST.data[0], id: parent, issue_number: null, discussion_number: 61, stage: "closed", title: "The change in parts" }) }));
+    await openDetail(page);
+    await expect(tid(page, "pl-follow-up-of")).toHaveText("Follow-up of discussion 61");
+    await expect(tid(page, "pl-approve-btn")).toBeVisible();
+    await expectNoOverflow(page);
+    await press(page, tid(page, "pl-follow-up-of-open"));
+    await expect(tid(page, "pl-detail-name")).toHaveText("The change in parts");
+    await expect(tid(page, "pl-detail-title")).toContainText("discussion 61");
+    await expect(tid(page, "pl-follow-up-of")).toHaveCount(0);
+    expect(await tt()).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+});
+
 // A merge in the repository may have left this pull request conflicting: the card shows one fixed sentence with the merged pull request's number, from the server's derived field.
 test.describe("sibling conflict line (mocked API)", () => {
   const SENTENCE = (n: number) => `Conflicts with main after #${n} merged.`;

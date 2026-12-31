@@ -37,9 +37,9 @@ export const sandboxRunBranch = (runId: string): string => `fx/${runId.toLowerCa
  * The branch a build STARTED now pushes (the one place build.ts asks). A first build, and every build on a runner, is the item's fixed name (`key` is the child's planned PR key, null for a
  * top-level item); a sandbox Build again passes the id its new run will have and gets that run's own branch. Never the newest recorded branch: that is where an earlier attempt's pull request is.
  */
-export const startBuildBranch = (identity: Pick<BuildIdentity, "issueNumber"> & Partial<Pick<BuildIdentity, "specOwnerId">>, key: string | null, rerunRunId: string | null): string => {
+export const startBuildBranch = (identity: Pick<BuildIdentity, "issueNumber"> & Partial<Pick<BuildIdentity, "specOwnerId" | "ownBranch">>, key: string | null, rerunRunId: string | null): string => {
   if (rerunRunId !== null) return sandboxRunBranch(rerunRunId);
-  if (identity.issueNumber === null) return itemIdBranch(identity.specOwnerId!);
+  if (identity.issueNumber === null) return identity.ownBranch ?? itemIdBranch(identity.specOwnerId!);
   return key === null ? branchFor(identity.issueNumber) : childBranchFor(identity.issueNumber, key);
 };
 
@@ -57,8 +57,18 @@ export const fromProposalSql = (w: string): string =>
   `EXISTS (SELECT 1 FROM proposals q WHERE q.account_id = ${w}.account_id AND q.work_item_id = ${w}.id AND q.owner_process = 'product' AND q.state = 'approved')`;
 
 /**
- * SQL for "the newest Spec of this item (alias `w`) plans two or more pull requests". An item with no issue can't be split yet: its parts would have no number to build
- * on, so both ways that make parts (the approve route and the Spec-build dial) refuse it before anything is written, and the card says so.
+ * SQL for "this item (alias `w`) has no GitHub issue and goes by its discussion's number": the product's approval of a proposal made it and it has a discussion. Such an item
+ * can be split: each part builds on its own `fx/<part's id>-g1`, and no number of the discussion appears in a branch or on GitHub.
+ */
+export const numberedByDiscussionSql = (w: string): string => `(${w}.gh_number IS NULL AND ${w}.planned_pr_key IS NULL AND ${w}.discussion_id IS NOT NULL AND ${fromProposalSql(w)})`;
+
+/** The refusals for old data that has neither: said by the approve route and the card's actions. Nothing is built and no branch is made. */
+export const PARENT_UNNUMBERED_SENTENCE = "the item this planned PR belongs to has neither a GitHub issue nor a discussion number, so it can't be built";
+export const PARTS_UNNUMBERED_SENTENCE = "this plan has several parts, and this item has neither a GitHub issue nor a discussion number, so they can't be built";
+
+/**
+ * SQL for "the newest Spec of this item (alias `w`) plans two or more pull requests". An item with neither an issue nor a discussion number can't be split: nothing names what
+ * its parts belong to, so both ways that make parts (the approve route and the Spec-build dial) refuse it before anything is written, and the card says so.
  */
 export const splitPlanSql = (w: string): string =>
   `COALESCE((SELECT CASE WHEN jsonb_typeof(sp.frontmatter -> 'planned_prs') = 'array' THEN jsonb_array_length(sp.frontmatter -> 'planned_prs') >= 2 ELSE false END
@@ -86,6 +96,8 @@ export interface BuildIdentity {
    */
   specOwnerId: string;
   isChild: boolean;
+  /** Set only for a planned part of an item with no issue: the part's own fixed branch, `fx/<part's id>-g1`. */
+  ownBranch?: string;
 }
 
 /** The fixed refusal codes. The sentences are the launch rule's (`childLaunchSentence`) plus `no_issue_link` and `not_found`. */
@@ -187,6 +199,7 @@ interface ItemRow {
   parent_id: string | null;
   parent_found: boolean;
   parent_number: string | null;
+  parent_by_discussion: boolean;
   pinned: string | null;
   approved: string | null;
   follow_up: boolean;
@@ -230,7 +243,8 @@ async function recordedBranch(client: Pick<PoolClient, "query">, accountId: stri
       if (newestIsRunner) continue;
       return { branch: b, runShaped: true };
     }
-    if (own.key === null ? b === own.fixed : RECORDED_CHILD_BRANCH.exec(b)?.[2] === own.key) return { branch: b, runShaped: false };
+    // A part of an item with no issue is on its own fixed name (`own.fixed` with a key); every other part's recorded name carries its key.
+    if (b === own.fixed || (own.key !== null && RECORDED_CHILD_BRANCH.exec(b)?.[2] === own.key)) return { branch: b, runShaped: false };
   }
   return null;
 }
@@ -253,7 +267,7 @@ export async function readOwnIssueNumber(client: Pick<PoolClient, "query">, acco
  */
 export async function resolveBuildIdentity(client: Pick<PoolClient, "query">, accountId: string, workItemId: string, purpose: BuildPurpose, out?: { fixed?: string }): Promise<BuildIdentityResult> {
   const found = await client.query<ItemRow>(
-    `SELECT w.planned_pr_key, w.gh_number::text AS gh_number, w.parent_id, p.id IS NOT NULL AS parent_found, p.gh_number::text AS parent_number, w.planned_pr_spec_version_id AS pinned, (w.follow_up_id IS NOT NULL) AS follow_up,
+    `SELECT w.planned_pr_key, w.gh_number::text AS gh_number, w.parent_id, p.id IS NOT NULL AS parent_found, p.gh_number::text AS parent_number, COALESCE(${numberedByDiscussionSql("p")}, false) AS parent_by_discussion, w.planned_pr_spec_version_id AS pinned, (w.follow_up_id IS NOT NULL) AS follow_up,
             ${fromProposalSql("w")} AS from_proposal,
             (SELECT s.id FROM spec_versions s WHERE s.account_id = w.account_id AND s.work_item_id = w.id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) AS own_newest,
             (SELECT a.spec_version_id FROM work_item_approvals a WHERE a.account_id = w.account_id AND a.work_item_id = w.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS approved
@@ -279,8 +293,16 @@ export async function resolveBuildIdentity(client: Pick<PoolClient, "query">, ac
     const blocked = await childBuildBlocker(client, accountId, workItemId, { envelope: false });
     if (blocked !== null) return { ok: false, reason: blocked as BuildIdentityRefusal, isChild: true };
     const n = positiveInt(row.parent_number);
-    if (n === null) return { ok: false, reason: "no_issue_link", isChild: true };
+    // A part, or a follow-up, of an item with no issue that goes by its discussion's number: built on its own branch.
+    const unnumbered = n === null && row.parent_by_discussion;
+    if (n === null && !unnumbered) return { ok: false, reason: "no_issue_link", isChild: true };
     if (row.pinned === null && !row.follow_up) return { ok: false, reason: "key_not_in_approved_spec", isChild: true };
+    if (n === null) {
+      const ownBranch = itemIdBranch(workItemId);
+      if (out) out.fixed = ownBranch;
+      const last = await recordedBranch(client, accountId, workItemId, { fixed: ownBranch, key });
+      return { ok: true, identity: { issueNumber: null, branch: last?.runShaped ? last.branch : ownBranch, ownBranch, specVersionId: row.follow_up ? row.own_newest : row.pinned, specOwnerId: row.follow_up ? workItemId : row.parent_id!, isChild: true } };
+    }
     // A start pushes to the pull request already open: the newest run branch if a rebuild made one, else the fixed name computed from the live parent.
     if (out) out.fixed = childBranchFor(n, key);
     const rec = await recordedBranch(client, accountId, workItemId, { fixed: null, key });
@@ -290,6 +312,12 @@ export async function resolveBuildIdentity(client: Pick<PoolClient, "query">, ac
   // observe: no launch checks. What was recorded wins; the live parent is the fallback.
   const ownVersion = row.follow_up ? row.own_newest : row.pinned;
   const owner = row.follow_up ? workItemId : (row.parent_id ?? workItemId);
+  if (row.parent_found && row.parent_by_discussion) {
+    const ownBranch = itemIdBranch(workItemId);
+    if (out) out.fixed = ownBranch;
+    const last = await recordedBranch(client, accountId, workItemId, { fixed: ownBranch, key });
+    return { ok: true, identity: { issueNumber: null, branch: last?.branch ?? ownBranch, ownBranch, specVersionId: ownVersion, specOwnerId: owner, isChild: true } };
+  }
   const recorded = await recordedBranch(client, accountId, workItemId, { fixed: null, key });
   const live = row.parent_id === null || !row.parent_found ? null : positiveInt(row.parent_number);
   const fromRecord = recorded !== null && !recorded.runShaped ? positiveInt(RECORDED_CHILD_BRANCH.exec(recorded.branch)![1]!) : null;
