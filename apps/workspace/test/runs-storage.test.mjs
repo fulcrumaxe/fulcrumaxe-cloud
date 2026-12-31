@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLive } from "../shell/core/cloud-live.js";
-import { EVENT_CAP, LIST_LIMIT, coalesce, exportRunsUrl, formatUsd, isLiveStatus, isTruncated, isUuid, loadRun, loadRunDetail, loadRunEvent, loadRunEvents, loadRunsPage, matchesFilters, mergeFirstPage, upsertRow, watchAccount } from "../apps/runs/runs-storage.js";
+import { EVENT_CAP, LIST_LIMIT, STATUS_OPTIONS, coalesce, exportRunsUrl, formatUsd, isLiveStatus, isTruncated, isUuid, loadRun, loadRunDetail, loadRunEvent, loadRunEvents, loadRunsPage, loadFilters, saveFilters, matchesFilters, mergeFirstPage, upsertRow, watchAccount } from "../apps/runs/runs-storage.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1");
 const fx = (...p) => JSON.parse(readFileSync(join(V1, ...p), "utf8"));
@@ -35,6 +35,131 @@ const source = (n) => (url) => {
   const data = Array.from({ length: Math.max(0, Math.min(limit, n - from)) }, (_, i) => ({ seq: from + i + 1, kind: "checkpoint", at: "2026-09-18T12:00:00.000Z", payload: {} }));
   return { data, next_cursor: String(from + data.length) };
 };
+
+describe("loadFilters / saveFilters", () => {
+  const ROLE_OPTIONS = ["executor", "code-reviewer", "product-owner"];
+
+  it("loadFilters with no stored value returns all four fields as empty", () => {
+    const get = () => null;
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+
+  it("loadFilters with a non-string stored value returns all four fields as empty", () => {
+    const get = () => 123;
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+
+  it("loadFilters with malformed JSON returns all four fields as empty", () => {
+    const get = () => "{not json}";
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+
+  it("loadFilters with non-object JSON returns all four fields as empty", () => {
+    const get = () => JSON.stringify([1, 2, 3]);
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+
+  it("loadFilters validates role against ROLE_OPTIONS and returns role: empty when not offered", () => {
+    const get = () => JSON.stringify({ role: "a-role-no-longer-offered", status: "failed" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "failed", from: "", to: "" });
+  });
+
+  it("loadFilters validates status against STATUS_OPTIONS and returns status: empty when not offered", () => {
+    const get = () => JSON.stringify({ role: "executor", status: "not-a-status" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "executor", status: "", from: "", to: "" });
+  });
+
+  it("loadFilters validates from and to as plain YYYY-MM-DD strings", () => {
+    const get = () => JSON.stringify({ role: "executor", status: "failed", from: "not-a-date", to: "2026-12-15" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "executor", status: "failed", from: "", to: "2026-12-15" });
+  });
+
+  it("loadFilters rejects from/to with extra time or timezone info", () => {
+    const get = () => JSON.stringify({ from: "2026-12-01T00:00:00Z", to: "2026-12-15 10:00" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+
+  it("loadFilters returns all valid fields when stored value is correct", () => {
+    const get = () => JSON.stringify({ role: "code-reviewer", status: "running", from: "2026-12-01", to: "2026-12-15" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "code-reviewer", status: "running", from: "2026-12-01", to: "2026-12-15" });
+  });
+
+  it("loadFilters ignores extra fields in the stored object", () => {
+    const get = () => JSON.stringify({ role: "executor", status: "failed", from: "", to: "", extra: "ignored" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "executor", status: "failed", from: "", to: "" });
+  });
+
+  it("loadFilters handles partial stored objects", () => {
+    const get = () => JSON.stringify({ role: "executor" });
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "executor", status: "", from: "", to: "" });
+  });
+
+  it("saveFilters writes the four fields as JSON under runs:filters", () => {
+    const calls = [];
+    const set = (key, value) => calls.push([key, value]);
+    saveFilters({ role: "executor", status: "failed", from: "2026-12-01", to: "2026-12-15" }, set);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe("runs:filters");
+    expect(JSON.parse(calls[0][1])).toEqual({ role: "executor", status: "failed", from: "2026-12-01", to: "2026-12-15" });
+  });
+
+  it("saveFilters handles empty strings as empty strings, not falsy values", () => {
+    const calls = [];
+    const set = (key, value) => calls.push([key, value]);
+    saveFilters({ role: "", status: "", from: "", to: "" }, set);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0][1])).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+
+  it("saveFilters swallows errors from storage", () => {
+    const set = () => { throw new Error("storage full"); };
+    expect(() => saveFilters({ role: "executor", status: "", from: "", to: "" }, set)).not.toThrow();
+  });
+
+  it("account switching: different setNamespace values in one run store and load separately", () => {
+    const storage = new Map();
+    let currentNs = "ns1";
+    const get = (key) => storage.get(`${currentNs}:${key}`) || null;
+    const set = (key, value) => storage.set(`${currentNs}:${key}`, value);
+
+    // Save filters for account 1
+    saveFilters({ role: "executor", status: "failed", from: "", to: "" }, set);
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "executor", status: "failed", from: "", to: "" });
+
+    // Switch to account 2
+    currentNs = "ns2";
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "", status: "", from: "", to: "" });
+
+    // Save different filters for account 2
+    saveFilters({ role: "code-reviewer", status: "running", from: "2026-01-01", to: "2026-01-31" }, set);
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "code-reviewer", status: "running", from: "2026-01-01", to: "2026-01-31" });
+
+    // Switch back to account 1
+    currentNs = "ns1";
+    expect(loadFilters(ROLE_OPTIONS, get)).toEqual({ role: "executor", status: "failed", from: "", to: "" });
+  });
+
+  it("round-trip: save and load returns the same filters", () => {
+    const storage = new Map();
+    const get = (key) => storage.get(`ns:${key}`) || null;
+    const set = (key, value) => storage.set(`ns:${key}`, value);
+
+    const original = { role: "product-owner", status: "pending", from: "2026-11-01", to: "2026-11-30" };
+    saveFilters(original, set);
+    const loaded = loadFilters(ROLE_OPTIONS, get);
+    expect(loaded).toEqual(original);
+  });
+
+  it("empty state round-trip: save and load empty filters returns all four fields as empty", () => {
+    const storage = new Map();
+    const get = (key) => storage.get(`ns:${key}`) || null;
+    const set = (key, value) => storage.set(`ns:${key}`, value);
+
+    saveFilters({ role: "", status: "", from: "", to: "" }, set);
+    const loaded = loadFilters(ROLE_OPTIONS, get);
+    expect(loaded).toEqual({ role: "", status: "", from: "", to: "" });
+  });
+});
 
 describe("loadRunsPage", () => {
   it("first page: one GET with limit=50 and no cursor", async () => {

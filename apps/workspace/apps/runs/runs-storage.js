@@ -1,6 +1,7 @@
 // D#37 WS-F2a: the Runs app's data side. Read-only: it lists runs, loads one
 // run and pages its events (JSON mode). WS-F2b adds the live helpers at the end. No DOM in here, so it is unit-tested
 // with a fake get().
+import { getItem as storageGetItem, setItem as storageSetItem } from "../../core/storage-ns.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { api } from "../_lib/api.js";
 
@@ -25,6 +26,40 @@ export const isUuid = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-
 
 /** D#37 (issue #828): the Status picker's options, in `STATUS_LABELS`' own order. */
 export const STATUS_OPTIONS = Object.keys(STATUS_LABELS);
+
+/**
+ * Reads the JSON blob under the account-namespaced key `runs:filters` and returns `{role, status, from, to}`,
+ * defaulting any field to "" when the stored value is missing, malformed, not valid JSON, not a string,
+ * or (for role/status) no longer in `roleOptions`/`STATUS_OPTIONS`, or (for from/to) not a plain YYYY-MM-DD string.
+ */
+export function loadFilters(roleOptions, get = storageGetItem) {
+  const defaults = { role: "", status: "", from: "", to: "" };
+  const stored = get("runs:filters");
+  if (!stored || typeof stored !== "string") return defaults;
+  try {
+    const parsed = JSON.parse(stored);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaults;
+    const role = typeof parsed.role === "string" && roleOptions.includes(parsed.role) ? parsed.role : "";
+    const status = typeof parsed.status === "string" && STATUS_OPTIONS.includes(parsed.status) ? parsed.status : "";
+    const from = typeof parsed.from === "string" && /^\d{4}-\d\d-\d\d$/.test(parsed.from) ? parsed.from : "";
+    const to = typeof parsed.to === "string" && /^\d{4}-\d\d-\d\d$/.test(parsed.to) ? parsed.to : "";
+    return { role, status, from, to };
+  } catch (e) {
+    return defaults;
+  }
+}
+
+/**
+ * Writes the four fields as one JSON object under the account-namespaced key `runs:filters`,
+ * swallowing any storage failure (storage-ns.js's setItem already never throws).
+ */
+export function saveFilters(filters, set = storageSetItem) {
+  try {
+    set("runs:filters", JSON.stringify({ role: filters.role || "", status: filters.status || "", from: filters.from || "", to: filters.to || "" }));
+  } catch (e) {
+    // storage failure swallowed
+  }
+}
 
 /**
  * A `from` or `to` bound (a bare `YYYY-MM-DD` from the date picker, or any Date-parseable text) as epoch ms, matching the server's own

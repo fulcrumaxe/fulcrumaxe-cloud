@@ -14,7 +14,7 @@ import { refusalLabel } from "../_lib/api.js";
 import { createAssistantPanel } from "../pipeline/pipeline-actions.js";
 import { contextBanner, exportLink, foldBox, guardToolName, headLinks, headMeta, readContext, readInsight, renderInsight, ROLE_OPTIONS, runnerEventLine, runnerHeadTotal, runnerNotes, titleOf, workItemLineText } from "./runs-detail.js";
 import {
-  EVENT_CAP, matchesFilters, STATUS_LABELS, STATUS_OPTIONS, approvalLine, approveRunnerRun, coalesce, exportRunsUrl, loadRunApproval, formatUsd, isLiveStatus, isTruncated, isUuid, launchRunId, loadRun, loadWorkItemRepoId, loadRunContext, loadRunDetail, loadRunEvent, loadRunInsight, loadRunsPage, mergeFirstPage, upsertRow, watchAccount,
+  EVENT_CAP, matchesFilters, STATUS_LABELS, STATUS_OPTIONS, approvalLine, approveRunnerRun, coalesce, exportRunsUrl, loadRunApproval, formatUsd, isLiveStatus, isTruncated, isUuid, launchRunId, loadRun, loadWorkItemRepoId, loadRunContext, loadRunDetail, loadRunEvent, loadRunInsight, loadRunsPage, mergeFirstPage, upsertRow, watchAccount, loadFilters, saveFilters,
 } from "./runs-storage.js";
 
 const FULC = window.FULC;
@@ -162,8 +162,8 @@ function mountApp(contentEl, launchArg) {
   let extended = false; // Show more ran: a refresh keeps its cursor
   let queued = false;
   const liveAc = new AbortController(); // every live GET
-  // D#37 (issue #828): "" means All; in-memory only, so a reopened window starts clear. issue #976: from/to are raw YYYY-MM-DD picker values, "" means unbounded.
-  const filters = { role: "", status: "", from: "", to: "" };
+  // D#37 (issue #828): "" means All. issue #976: from/to are raw YYYY-MM-DD picker values, "" means unbounded.
+  const filters = loadFilters(ROLE_OPTIONS);
 
   const status = h("p", { class: "runs-status", role: "status", "data-testid": "runs-status" });
   const list = h("ul", { class: "runs-list", "data-testid": "runs-list" });
@@ -216,6 +216,10 @@ function mountApp(contentEl, launchArg) {
     pane
   );
   contentEl.replaceChildren(root);
+  roleSel.value = filters.role;
+  statusSel.value = filters.status;
+  fromInput.value = filters.from;
+  toInput.value = filters.to;
 
   function row(run) {
     const itemText = workItemLineText(run.work_item);
@@ -283,6 +287,7 @@ function mountApp(contentEl, launchArg) {
     filters.status = statusSel.value;
     filters.from = fromInput.value;
     filters.to = toInput.value;
+    saveFilters(filters);
     if (listAc) listAc.abort();
     if (more) { more.abort(); more = null; }
     rows = [];
