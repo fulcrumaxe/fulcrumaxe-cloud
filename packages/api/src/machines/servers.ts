@@ -7,7 +7,7 @@ import { hetznerFakeOptions } from "./hetznerFake.js";
 import { scalewayFakeOptions } from "./scalewayFake.js";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { WORKSPACES_MIN_MEMORY_GB, WORKSPACES_NOTICE, getsWorkspaces, requireEntitledToServer, requireWorkspacesCreate, tunnelSettings, type NetworkKind, type WorkspacesInput } from "./workspaces.js";
-import { TunnelError, makeTunnel, netName, removeTunnel, tunnelNames, type TunnelConfig } from "./tunnel.js";
+import { TunnelError, makeTunnel, netName, removeTunnel, tunnelHome, tunnelNames, type TunnelConfig, type TunnelHome } from "./tunnel.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, withScalewayCredential, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, newBootReportSecret, removeProjectsOnRunner, renderUserData, renderWorkspacesUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
@@ -103,6 +103,8 @@ export interface ServerView {
   boot: BootView | null;
   /** D#6, machines profile: the number Hetzner knows the server by, so a person can find it in the Hetzner Console. */
   hetzner_number?: string;
+  /** D#6, machines profile: Hetzner has refused to delete it for a day or more, so it may be removed here anyway. */
+  remove_offered?: boolean;
   /** Owners and admins only: the projects placed on this server's runner. The key is absent, not empty, for anyone else. */
   placed_projects?: Array<{ repo_id: string; name: string }>;
   /**
@@ -121,6 +123,8 @@ export interface BootView {
 }
 /** FU-471: how long a server may go without reporting a setup step before the card says "Setup stalled". */
 export const BOOT_STALL_MINUTES = 20;
+/** D#6: how long Hetzner has to keep refusing a delete before "remove it here anyway" is allowed: nobody is locked in for good. */
+export const DELETE_REFUSAL_LASTS_HOURS = 24;
 
 /** Staging only, and only when set and not blank: a production deployment never renders a bypass even if the variable were somehow present there. */
 export function protectionBypassFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
@@ -212,8 +216,11 @@ export function toApiError(e: unknown): unknown {
     return new ApiError(a.status, `scaleway_${e.code}`, a.message, undefined, e.retryAfter === undefined ? undefined : { retry_after: e.retryAfter });
   }
   // Cloudflare's words are never passed on.
+  if (e instanceof TunnelError && e.code === "elsewhere") return new ApiError(409, "public_address_elsewhere", "This server's public address was made with other Cloudflare settings, so it can't be removed with these. Whoever runs this site has to set them back");
   if (e instanceof TunnelError) return new ApiError(503, "public_address_failed", "The public address couldn't be made or removed. Try again in a minute");
   if (!(e instanceof HetznerError)) return e;
+  // A code we don't know on a 4xx is an answer (delete protection, for one), not silence.
+  if (e.code === "unavailable" && e.status !== undefined && e.status >= 400 && e.status < 500) return new ApiError(409, "hetzner_refused", "Hetzner refused this. Check the server in the Hetzner Console (delete protection, for one), then try again");
   const a = HETZNER_ANSWER[e.code];
   return new ApiError(a.status, `hetzner_${e.code}`, a.message, undefined, e.retryAfter === undefined ? undefined : { retry_after: e.retryAfter });
 }
@@ -326,7 +333,7 @@ interface Row {
   price_hourly_gross: string | null; price_monthly_gross: string | null; ipv4_monthly_gross: string | null; currency: string; claude_signed_in: boolean | null; gh_login: boolean; engine_token_login: boolean; gh_signed_in_login: string | null; created_at: Date;
   runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null;
   boot_stage: string | null; boot_stage_status: "started" | "failed" | null; boot_error_class: "stage_failed" | null; boot_stage_at: Date | null; boot_stalled: boolean;
-  net_kind: NetworkKind | null; net_domain: string | null; provider_server_id: string | null;
+  net_kind: NetworkKind | null; net_domain: string | null; provider_server_id: string | null; remove_offered: boolean;
 }
 const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS public_ipv4, failure_code, price_hourly_gross::text, price_monthly_gross::text, ipv4_monthly_gross::text, currency,
   (SELECT r.model_auth_present FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS claude_signed_in,
@@ -336,6 +343,7 @@ const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS p
   runner_id, status_at, (kept_at IS NOT NULL) AS kept, (SELECT r.last_seen_at FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS last_seen_at,
   (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id,
   boot_stage, boot_stage_status, boot_error_class, boot_stage_at, net_kind, net_domain, provider_server_id::text AS provider_server_id,
+  COALESCE(delete_refused_since < now() - make_interval(hours => ${DELETE_REFUSAL_LASTS_HOURS}), false) AS remove_offered,
   -- A Workspaces step may rightly take most of the hour; its own limit is what fails it.
   COALESCE(boot_stage_status = 'started' AND boot_stage NOT LIKE 'ws-%' AND boot_stage_at < now() - interval '${BOOT_STALL_MINUTES} minutes' AND status IN ('creating', 'booting', 'installing', 'registering'), false) AS boot_stalled`;
 const viewOf = (r: Row): ServerView => ({
@@ -346,6 +354,7 @@ const viewOf = (r: Row): ServerView => ({
   boot: r.boot_stage === null || r.boot_stage_status === null || r.boot_stage_at === null ? null : { stage: r.boot_stage, status: r.boot_stage_status, error_class: r.boot_error_class, at: r.boot_stage_at.toISOString(), stalled: r.boot_stalled === true },
   // The number the Hetzner Console shows, so a person can find the server there (machines profile).
   ...(getsWorkspaces() && r.provider_server_id !== null ? { hetzner_number: r.provider_server_id } : {}),
+  ...(getsWorkspaces() && r.remove_offered ? { remove_offered: true } : {}),
   ...(r.net_kind === null ? {} : { network: r.net_kind }),
   ...(r.net_domain === null ? {} : { address: `https://${tunnelNames(netName(r.id), r.net_domain).app}` }),
 });
@@ -427,7 +436,7 @@ export interface CreateInput {
 }
 
 /** What a create has made so far, so that a failure can undo exactly that. */
-interface Made { /** The domain a tunnel was asked for under, set before the first call so that an answer that is lost is still undone. */ netDomain?: string; firewallId?: number;tokenId?: string; serverRowId?: string; hetznerServerId?: number; /** The server create was sent (whatever came back): a failure without an id may still be a server that is being made. */ serverSent?: boolean }
+interface Made { /** The domain a tunnel was asked for under, set before the first call so that an answer that is lost is still undone. */ netDomain?: string; netHome?: TunnelHome;firewallId?: number;tokenId?: string; serverRowId?: string; hetznerServerId?: number; /** The server create was sent (whatever came back): a failure without an id may still be a server that is being made. */ serverSent?: boolean }
 
 /** Hetzner answers that mean the request was refused and nothing was made. Every other failure after a create was sent leaves it unknown whether a server exists. */
 const REFUSED = new Set<HetznerCode>(["unauthorized", "forbidden", "resource_limit_exceeded", "resource_unavailable", "placement_error", "invalid_input", "uniqueness_error", "not_found"]);
@@ -463,7 +472,7 @@ async function unwind(ctx: ServerCtx, client: HetznerClient, deps: RunnerCloudDe
     });
   }
   clean = serverGone;
-  if (made.netDomain !== undefined) clean = (await attempt(() => removeTunnel(tunnelConfigFor(made.netDomain!), serverId, machineServerDeps.cloudflareFetch))) && clean;
+  if (made.netDomain !== undefined) clean = (await attempt(() => removeTunnel(tunnelConfigFor(made.netDomain!), serverId, made.netHome ?? null, machineServerDeps.cloudflareFetch))) && clean;
   if (made.firewallId !== undefined) clean = (serverGone ? await attempt(() => client.deleteFirewall(made.firewallId!)) : false) && clean;
   if (made.tokenId !== undefined) clean = (await attempt(() => revokeProvisioningToken(deps, ctx.principal, made.tokenId!).catch((e: unknown) => {
     // A token that is already used or revoked answers 404: it can no longer be redeemed, which is what the undo is for.
@@ -653,6 +662,7 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         let userData = forWorkspaces === null
           ? renderUserData({ origin, credentialMode: "subscription", token: issued, bootReportSecret, ...bypassInput() })
           : tunnel === null ? workspacesData({ kind: "tailscale", authKey: forWorkspaces.input.tailscaleAuthKey ?? "" }) : "";
+        const home = tunnel === null ? null : await tunnelHome(tunnel, machineServerDeps.cloudflareFetch);
         // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
         await checkpoint("insert");
         await withTenant(ctx.pool, accountId, userId, async (cl) => {
@@ -662,17 +672,18 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
             if ((await cl.query("SELECT 1 FROM accounts WHERE id = $1 AND deletion_requested_at IS NOT NULL", [accountId])).rowCount) throw new DeletionPendingError();
           }
           await cl.query(
-            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256, net_kind, net_domain)
-             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15, $16, $17)`,
+            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256, net_kind, net_domain, net_account_id, net_zone_id)
+             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15, $16, $17, $18, $19)`,
             // The SSH key the server is made with is kept on its row, so an unpark adds the same one.
-            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256, forWorkspaces?.input.network ?? null, tunnel?.domain ?? null],
+            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256, forWorkspaces?.input.network ?? null, tunnel?.domain ?? null, home?.accountId ?? null, home?.zoneId ?? null],
           );
         });
         made.serverRowId = serverId;
         if (tunnel !== null) {
           await checkpoint("tunnel");
           made.netDomain = tunnel.domain;
-          const t = await makeTunnel(tunnel, serverId, machineServerDeps.cloudflareFetch);
+          made.netHome = home!;
+          const t = await makeTunnel(tunnel, serverId, home!, machineServerDeps.cloudflareFetch);
           userData = workspacesData({ kind: "tunnel", runToken: t.runToken, names: t.names });
         }
         // 5. The server: IPv4 only (see the header), labelled with the row's id, and named by the create key so a retry finds it instead of making a second.

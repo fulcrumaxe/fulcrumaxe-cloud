@@ -37,9 +37,9 @@ export async function answersFromOutside(serverId: string, domain: string, fetch
   return res !== null && res.status >= 200 && res.status < 400;
 }
 
-/** `taken`: a record for one of the names exists and is not ours. `failed`: Cloudflare did not do what was asked. Neither carries what Cloudflare said. */
+/** `taken`: a record for one of the names exists and is not ours. `failed`: Cloudflare did not do what was asked. `elsewhere`: the settings no longer lead to where the names were made. None carries what Cloudflare said. */
 export class TunnelError extends Error {
-  constructor(readonly code: "taken" | "failed") {
+  constructor(readonly code: "taken" | "failed" | "elsewhere") {
     super(`tunnel_${code}`);
   }
 }
@@ -80,14 +80,25 @@ function client(config: TunnelConfig, fetchImpl: typeof fetch) {
 const tunnelName = (serverId: string) => `fx-${serverId}`;
 const target = (tunnelId: string) => `${tunnelId}.cfargotunnel.com`;
 
+/** Where a server's names were made: kept with its row, because a lookup anywhere else finds nothing and would pass for a removal. */
+export interface TunnelHome {
+  accountId: string;
+  zoneId: string;
+}
+
+/** The account and zone the settings lead to now. Read only. */
+export async function tunnelHome(config: TunnelConfig, fetchImpl: typeof fetch = fetch): Promise<TunnelHome> {
+  return { accountId: config.accountId, zoneId: await client(config, fetchImpl).zone() };
+}
+
 /**
  * Makes the tunnel, its routes and the three records, and returns the run token for the server. A name that already has a record is refused before anything is made. When a later step fails, what
  * was made is removed again; if that removal fails too, `removeTunnel` for the same server (delete, or the sweep) finds it by name.
  */
-export async function makeTunnel(config: TunnelConfig, serverId: string, fetchImpl: typeof fetch = fetch): Promise<{ runToken: string; names: TunnelNames }> {
+export async function makeTunnel(config: TunnelConfig, serverId: string, home: TunnelHome, fetchImpl: typeof fetch = fetch): Promise<{ runToken: string; names: TunnelNames }> {
   const api = client(config, fetchImpl);
   const names = tunnelNames(netName(serverId), config.domain);
-  const zone = await api.zone();
+  const zone = home.zoneId;
   for (const host of Object.values(names)) if ((await api.records(zone, host)).length > 0) throw new TunnelError("taken");
   try {
     const { id } = await api.call<{ id: string }>("POST", api.tunnels, { name: tunnelName(serverId), config_src: "cloudflare" });
@@ -96,7 +107,7 @@ export async function makeTunnel(config: TunnelConfig, serverId: string, fetchIm
     for (const host of Object.values(names)) await api.call("POST", `/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target(id), proxied: true });
     return { runToken: await api.call<string>("GET", `${api.tunnels}/${id}/token`), names };
   } catch (e) {
-    await removeTunnel(config, serverId, fetchImpl).catch(() => {});
+    await removeTunnel(config, serverId, home, fetchImpl).catch(() => {});
     throw e;
   }
 }
@@ -105,19 +116,16 @@ export async function makeTunnel(config: TunnelConfig, serverId: string, fetchIm
  * Removes what `makeTunnel` made for this server: records first (a name must never point at nothing), then the tunnel's connections, then the tunnel. Safe to run again.
  * A tunnel someone removed by hand leaves its records: the three names come from the server's own id, so a record there that leads to a tunnel is ours.
  */
-export async function removeTunnel(config: TunnelConfig, serverId: string, fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function removeTunnel(config: TunnelConfig, serverId: string, home: TunnelHome | null, fetchImpl: typeof fetch = fetch): Promise<void> {
   const api = client(config, fetchImpl);
-  const found = await api.find(tunnelName(serverId));
+  if (home === null || home.accountId !== config.accountId) throw new TunnelError("elsewhere");
   const zones = await api.zones();
-  // The domain has left the account: there are no records there that we could remove.
-  if (zones.length === 1) {
-    const zone = zones[0]!.id;
-    const ours = (content: string) => (found.length === 0 ? content.endsWith(".cfargotunnel.com") : found.some(({ id }) => content === target(id)));
-    for (const host of Object.values(tunnelNames(netName(serverId), config.domain))) {
-      for (const r of await api.records(zone, host)) if (ours(r.content)) await api.call("DELETE", `/zones/${zone}/dns_records/${r.id}`);
-    }
-  } else if (found.length > 0) {
-    throw new TunnelError("failed");
+  if (zones.length !== 1 || zones[0]!.id !== home.zoneId) throw new TunnelError("elsewhere");
+  const found = await api.find(tunnelName(serverId));
+  const zone = home.zoneId;
+  const ours = (content: string) => (found.length === 0 ? content.endsWith(".cfargotunnel.com") : found.some(({ id }) => content === target(id)));
+  for (const host of Object.values(tunnelNames(netName(serverId), config.domain))) {
+    for (const r of await api.records(zone, host)) if (ours(r.content)) await api.call("DELETE", `/zones/${zone}/dns_records/${r.id}`);
   }
   for (const { id } of found) {
     await api.call("DELETE", `${api.tunnels}/${id}/connections`);

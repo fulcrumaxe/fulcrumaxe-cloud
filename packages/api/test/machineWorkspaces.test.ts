@@ -212,7 +212,7 @@ describe('machine servers that get Workspaces', () => {
 
   describe('with a public address', () => {
     const CF = { domain: 'ws.example.test', accountId: 'a'.repeat(32), apiToken: 'invented-cloudflare-token-000000' };
-    const TUNNEL_ENV = { FX_TUNNEL_DOMAIN: CF.domain, FX_TUNNEL_ACCOUNT_ID: CF.accountId, FX_TUNNEL_API_TOKEN: CF.apiToken };
+    const TUNNEL_ENV = { FX_TUNNEL_DOMAIN: CF.domain, FX_TUNNEL_ACCOUNT_ID: CF.accountId, FX_TUNNEL_API_TOKEN: CF.apiToken, FX_APP_ORIGIN: 'https://app.our-own.test' };
     const asked = { network: 'tunnel', owner_code_sha256: CODE_SHA, people: 2 };
     let cf: ReturnType<typeof fakeCloudflare>;
     let answers: number;
@@ -369,6 +369,77 @@ describe('machine servers that get Workspaces', () => {
       world.tokens.clear();
       expect((await remove(who, id)).status).toBe(403);
       expect(cf.tunnels.size).toBe(1);
+    });
+
+    it('keeps the server, its tunnel and its records while the Cloudflare account setting is another one, and removes them once it is set back', async () => {
+      const { who, id } = await madePublic();
+      process.env.FX_TUNNEL_ACCOUNT_ID = 'b'.repeat(32);
+      for (const res of [await call(who, 'DELETE', `/${id}`), await call(who, 'DELETE', `/${id}`)]) {
+        expect([res.status, ((await res.json()) as Body).error.code]).toEqual([409, 'public_address_elsewhere']);
+      }
+      expect([cf.tunnels.size, cf.records.size]).toEqual([1, 3]);
+      expect((await row(id)).status).not.toBe('deleted');
+      process.env.FX_TUNNEL_ACCOUNT_ID = CF.accountId;
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      gone();
+    });
+
+    const ANSWERS: Array<[number, string, string]> = [
+      [423, 'locked', 'hetzner_locked'], [403, 'protected', 'hetzner_refused'], [429, 'rate_limit_exceeded', 'hetzner_rate_limit_exceeded'],
+      [422, 'invalid_input', 'hetzner_invalid_input'], [403, 'forbidden', 'hetzner_forbidden'],
+    ];
+    for (const [status, code, said] of ANSWERS) {
+      it(`keeps the server on a "${code}" answer even when asked to remove it anyway, until the answer has lasted a day`, async () => {
+        const { who, id } = await madePublic();
+        const refuse = () => world.failNext.push({ status, code, method: 'DELETE' });
+        refuse();
+        const first = await remove(who, id);
+        expect(((await first.json()) as Body).error.code).toBe(said);
+        expect([cf.tunnels.size, (await row(id)).status === 'deleted']).toEqual([1, false]);
+        expect(await audits(id)).toEqual([]);
+        const offered = async () => ((await (await call(who, 'GET', '')).json()) as { servers: Array<{ remove_offered?: boolean }> }).servers[0]!.remove_offered;
+        expect(await offered()).toBeUndefined();
+        await admin.query(`UPDATE managed_servers SET delete_refused_since = now() - interval '25 hours' WHERE id = $1`, [id]);
+        expect(await offered()).toBe(true);
+        refuse();
+        const after = await remove(who, id);
+        expect([after.status, ((await after.json()) as Body).status]).toEqual([200, 'removed']);
+        expect(await audits(id)).toEqual(['server.removed_unconfirmed']);
+        gone();
+      });
+    }
+
+    it('removes at once when Hetzner does not answer at all', async () => {
+      for (const failure of [{ drop: true }, { status: 500, code: 'server_error' }]) {
+        const { who, id } = await madePublic();
+        world.failNext.push({ ...failure, method: 'DELETE' });
+        const res = await remove(who, id);
+        expect([res.status, ((await res.json()) as Body).status], JSON.stringify(failure)).toEqual([200, 'removed']);
+      }
+    });
+
+    for (const [name, left] of [['a create that ended unclearly', "status = 'failed', failure_code = 'cleanup_failed'"], ['a create that was cut off', "status = 'creating', failure_code = NULL"]] as const) {
+      it(`never says "deleted" for ${name} without asking Hetzner, however often Delete is pressed`, async () => {
+        const { who, id } = await madePublic();
+        await admin.query(`UPDATE managed_servers SET ${left}, provider_server_id = NULL, provider_firewall_id = NULL WHERE id = $1`, [id]);
+        world.tokens.clear();
+        for (let press = 0; press < 3; press++) {
+          const res = await call(who, 'DELETE', `/${id}`);
+          // After the first refusal the token is marked invalid, so the next press says that: a refusal either way, never "deleted".
+          expect([res.status, ((await res.json()) as Body).error?.code], `press ${press}`).toEqual([409, press === 0 ? 'hetzner_unauthorized' : 'credential_invalid']);
+        }
+        expect((await row(id)).failure_code).toBe('cleanup_failed');
+        expect(await audits(id)).toEqual([]);
+      });
+    }
+
+    it('refuses a public address when this site does not know its own address', () => {
+      expect(sharesOurSite('ws.example.test', {})).toBe(true);
+      expect(sharesOurSite('ws.example.test', { APP_ORIGIN: 'not a url' })).toBe(true);
+      const env = { ...process.env };
+      delete env.FX_APP_ORIGIN;
+      delete env.APP_ORIGIN;
+      expect(publicAddressRefusal(env)?.code).toBe('tunnel_not_set');
     });
 
     it('takes the records of a tunnel someone removed by hand', async () => {

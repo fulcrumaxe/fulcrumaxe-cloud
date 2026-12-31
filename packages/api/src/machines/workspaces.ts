@@ -53,10 +53,11 @@ const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
  */
 export function sharesOurSite(domain: string, env: Record<string, string | undefined> = process.env): boolean {
   const lastTwo = (h: string) => h.split(".").slice(-2).join(".");
-  return [env.FX_APP_ORIGIN, env.APP_ORIGIN].some((origin) => {
-    const host = URL.canParse(origin?.trim() ?? "") ? new URL(origin!.trim()).hostname.toLowerCase().replace(/\.$/, "") : "";
-    return host !== "" && lastTwo(host) === lastTwo(domain);
-  });
+  const ours = [env.FX_APP_ORIGIN, env.APP_ORIGIN]
+    .map((origin) => (URL.canParse(origin?.trim() ?? "") ? new URL(origin!.trim()).hostname.toLowerCase().replace(/\.$/, "") : ""))
+    .filter((host) => host !== "");
+  // Where we don't know our own site, we can't tell: refused.
+  return ours.length === 0 || ours.some((host) => lastTwo(host) === lastTwo(domain));
 }
 
 export function tunnelSettings(env: Record<string, string | undefined> = process.env): TunnelConfig | null {

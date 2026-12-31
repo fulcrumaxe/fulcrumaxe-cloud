@@ -171,6 +171,26 @@ test.describe("machines-only deployment", () => {
     expect(asked).toEqual(["DELETE ", "DELETE ?remove_anyway=true"]);
   });
 
+  test("a row stuck at deleting, and one Hetzner has refused for a day, can be removed here", async ({ page }) => {
+    await serve(page);
+    const base = { ...(servers()[0] as Record<string, unknown>), runner_id: null, placed_projects: [] };
+    const listed = [
+      { ...base, id: "11111111-1111-4111-8111-111111111111", name: "stuck-one", status: "deleting", status_at: new Date(Date.now() - 45 * 60000).toISOString() },
+      { ...base, id: "22222222-2222-4222-8222-222222222222", name: "busy-one", status: "failed", failure_code: "hetzner_locked" },
+      { ...base, id: "33333333-3333-4333-8333-333333333333", name: "refused-one", status: "failed", failure_code: "hetzner_locked", remove_offered: true },
+    ];
+    await page.route((u) => u.pathname === "/api/v1/machine-servers", (route) => route.fulfill({ json: { servers: listed } }));
+    await page.goto("/");
+    await waitForDesktop(page);
+    const card = (name: string) => app(page).getByTestId("runners-server").filter({ hasText: name });
+    await expect(card("busy-one").getByTestId("runners-srv-remove-anyway")).toHaveCount(0);
+    await card("refused-one").getByTestId("runners-srv-remove-anyway").click();
+    await expect(page.getByTestId("runners-remove-anyway-words")).toContainText("Hetzner refused to delete this server more than a day ago.");
+    await page.getByTestId("runners-confirm-cancel").click();
+    await card("stuck-one").getByTestId("runners-srv-remove-anyway").click();
+    await expect(page.getByTestId("runners-remove-anyway-words")).toContainText("Deleting this server has not finished.");
+  });
+
   test("the sign-in page carries the deployment's own name", async ({ page }) => {
     await serve(page, false);
     await page.goto("/");

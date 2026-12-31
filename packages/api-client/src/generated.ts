@@ -2104,6 +2104,7 @@ export interface Operations {
         network?: "tunnel" | "tailscale";
         address?: string;
         hetzner_number?: string;
+        remove_offered?: boolean;
         job: ({
           direction: "park" | "unpark";
           step: string;
@@ -2177,6 +2178,7 @@ export interface Operations {
       network?: "tunnel" | "tailscale";
       address?: string;
       hetzner_number?: string;
+      remove_offered?: boolean;
       job: ({
         direction: "park" | "unpark";
         step: string;
@@ -2303,6 +2305,7 @@ export interface Operations {
       network?: "tunnel" | "tailscale";
       address?: string;
       hetzner_number?: string;
+      remove_offered?: boolean;
       job: ({
         direction: "park" | "unpark";
         step: string;

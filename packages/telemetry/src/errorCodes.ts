@@ -123,6 +123,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "public_address_not_yet",
   "tunnel_not_set",
   "public_address_failed",
+  "public_address_elsewhere",
+  "hetzner_refused",
   "owner_code_invalid",
   "server_too_small",
   "server_wrong_kind",
