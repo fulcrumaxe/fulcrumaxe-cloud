@@ -190,7 +190,8 @@
 
         # Runtime libs for compiled Python wheels (duckdb, pydantic-core, ...)
         # and the Playwright env exports, shared with the ci shell.
-        LD_LIBRARY_PATH = sharedLdLibraryPath;
+        # alsa-lib: Claude Code's voice call loads libasound.so.2 (local use only, so not in `ci`).
+        LD_LIBRARY_PATH = "${sharedLdLibraryPath}:${pkgs.lib.makeLibraryPath [ pkgs.alsa-lib ]}";
         # The nix-provided browsers, as a derivation attribute (see sharedShellHook).
         PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
         shellHook = sharedShellHook;

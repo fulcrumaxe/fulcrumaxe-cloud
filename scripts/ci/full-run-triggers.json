@@ -54,6 +54,7 @@
     {"glob":"packages/core/**","reason":"imported by the app the specs run against"},
     {"glob":"packages/test-guard/**","reason":"its setup file is wired into every vitest project"},
     {"glob":"apps/workspace/**","reason":"the workspace shell is what the specs drive"},
+    {"glob":"packages/fx-runner/src/verifyBrowser/veil.ts","reason":"e2e/verify-veil.spec.ts runs it over the built workspace"},
     {"glob":"apps/web/**","reason":"the app the specs run against"},
     {"glob":"packages/api/src/routes/**","reason":"API routes the specs call"},
     {"glob":"packages/api/openapi.json","reason":"the served OpenAPI document"},
