@@ -146,7 +146,7 @@ function createNotices({ call = api, origin = () => window.location.origin, go =
 
   async function load() {
     const mine = ++seq;
-    if (ac) ac.abort();
+    ac?.abort();
     ac = new AbortController();
     try {
       const res = await call("GET", NOTICES_LIST, undefined, ac.signal);
@@ -214,7 +214,7 @@ function createNotices({ call = api, origin = () => window.location.origin, go =
     load,
     destroy() {
       destroyed = true;
-      if (ac) ac.abort();
+      ac?.abort();
     },
   };
 }
@@ -490,7 +490,7 @@ function mountApp(contentEl, launchArg) {
     );
     if (focusId) {
       const el = columns.querySelector('[data-id="' + focusId + '"]');
-      if (el) el.focus();
+      el?.focus();
     }
     // D#1023: a successful move sets this (onPriorityMoved above); consumed here, once, however this paint() was
     // reached -- even one the open item's own change did not cause.
@@ -550,12 +550,13 @@ function mountApp(contentEl, launchArg) {
   const ctxSlot = h("div", { "data-testid": "pl-context-slot" });
   let ctxPanel = null;
   function mountCtx(item) {
-    if (ctxPanel) ctxPanel.destroy();
+    ctxPanel?.destroy();
     const ok = item && /^[0-9a-f-]{36}$/i.test(item.id) && /^[0-9a-f-]{36}$/i.test(item.repo_id || "");
     ctxPanel = ok ? mountItemRules(ctxSlot, { repoId: item.repo_id, itemId: item.id }) : null;
     if (!ok) ctxSlot.replaceChildren();
   }
   const approveSlot = h("div", { "data-testid": "pl-approve-slot" });
+  const issueSlot = h("div");
   function syncApprove() {
     const live = !!runs && runs.hasLive();
     const stop = personMergeStop(activity);
@@ -575,6 +576,8 @@ function mountApp(contentEl, launchArg) {
   // does not rebuild them (and a held focus stays).
   function syncOperator() {
     operator.show(openItem, openItem && activity);
+    // A GitHub issue for an item that has none (pipeline-issue.js, loaded with the first card: none of it counts at boot).
+    import("./pipeline-issue.js").then((m) => m.show(issueSlot, openItem), () => issueSlot.replaceChildren("GitHub issue: could not load. Reload the page."));
   }
 
   function paintDetail() {
@@ -660,6 +663,8 @@ function mountApp(contentEl, launchArg) {
       approveSlot,
       // dom-insert-ok: createOperatorPanel (pipeline-actions.js) always returns a panel with its el set
       operator.el,
+      // dom-insert-ok: issueSlot is an element built above with h(); syncOperator fills it
+      issueSlot,
       // dom-insert-ok: createRunsPanel (pipeline-actions.js) always returns a panel with its el set
       ...(runs ? [runs.el] : []),
       // dom-insert-ok: createFollowUpsPanel (pipeline-actions.js) always returns a panel with its el set
@@ -673,15 +678,15 @@ function mountApp(contentEl, launchArg) {
     );
     detail.hidden = false;
     fitDetail();
-    if (ctxHeld) ctxHeld.focus();
-    if (insightHeld) insightHeld.focus({ preventScroll: true });
-    if (restoreAssistant) restoreAssistant();
-    if (restoreEnvelope) restoreEnvelope();
+    ctxHeld?.focus();
+    insightHeld?.focus({ preventScroll: true });
+    restoreAssistant?.();
+    restoreEnvelope?.();
     if (hadFocus) detail.querySelector(".pl-back").focus();
   }
 
   function open(item) {
-    if (historyAc) historyAc.abort();
+    historyAc?.abort();
     openId = item.id;
     openItem = item;
     history = { status: "loading" };
@@ -689,12 +694,12 @@ function mountApp(contentEl, launchArg) {
     operator.reset(item.id);
     activity = null;
     syncOperator(); // no buttons from the previous card while this one's activity is being read
-    if (runs) runs.destroy();
-    if (followUps) followUps.destroy();
+    runs?.destroy();
+    followUps?.destroy();
     followUps = createFollowUpsPanel({ itemId: item.id, onOpenItem: (id) => select(id) });
-    if (assistant) assistant.destroy();
+    assistant?.destroy();
     assistant = createAssistantPanel({ itemId: item.id, repoId: item.repo_id });
-    if (envelopePanel) envelopePanel.destroy();
+    envelopePanel?.destroy();
     envelopePanel = createEnvelopePanel({ itemId: item.id, call: api });
     // The board repaints on a label change; the detail (the approve button hides while a run is live) on a change of that too.
     // The action buttons come from the activity read, and the server offers them only while no run is live: when a run starts
@@ -754,22 +759,22 @@ function mountApp(contentEl, launchArg) {
 
   function close() {
     const id = openId;
-    if (historyAc) historyAc.abort();
+    historyAc?.abort();
     historyAc = null;
     approver.reset();
     operator.reset();
     activity = null;
-    if (runs) runs.destroy();
-    if (followUps) followUps.destroy();
-    if (assistant) assistant.destroy();
-    if (envelopePanel) envelopePanel.destroy();
+    runs?.destroy();
+    followUps?.destroy();
+    assistant?.destroy();
+    envelopePanel?.destroy();
     insight.stop();
     mountCtx(null);
     openId = openItem = history = runs = followUps = assistant = envelopePanel = null;
     syncOperator();
     paintDetail();
     const el = id && columns.querySelector('[data-id="' + id + '"]');
-    if (el) el.focus();
+    el?.focus();
   }
 
   // Another app (the Runs app's "Open the work item in Pipeline") asks for one work item by id: its card is scrolled into
@@ -835,11 +840,11 @@ function mountApp(contentEl, launchArg) {
       document.removeEventListener("visibilitychange", nyRead);
       insight.stop();
       operator.destroy();
-      if (historyAc) historyAc.abort();
-      if (runs) runs.destroy();
+      historyAc?.abort();
+      runs?.destroy();
       mountCtx(null);
-      if (assistant) assistant.destroy();
-      if (envelopePanel) envelopePanel.destroy();
+      assistant?.destroy();
+      envelopePanel?.destroy();
       board.destroy();
       contentEl.replaceChildren();
     },

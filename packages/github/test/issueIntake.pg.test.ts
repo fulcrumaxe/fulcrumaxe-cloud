@@ -8,6 +8,7 @@ import { runQueuedDiscoveries } from "@fx/core/src/discovery/run.js";
 import { queueDiscoveries } from "@fx/db/src/discoveryRuns.js";
 import { ENGINE_LOOP_MARKER } from "@fx/core/src/plan/executeImport.js";
 import { setPendingHooks } from "@fx/core/src/pendingWork.js";
+import { claimOpenedIssue } from "@fx/core/src/work-items/openedIssue.js";
 import type { GithubWebhookDbDeps, GithubWebhookPayload, HandleWebhookResult } from "../src/eventMapper.js";
 import { handleGithubWebhookEventForApp } from "../src/webhookGate.js";
 import { verifyWebhookSignature } from "../src/webhookSignature.js";
@@ -509,6 +510,55 @@ describe("an outside author's new issue becomes a proposal (D#483 S4-d)", () => 
     expect(await baseline(r)).toEqual(before);
     const rows = await proposals(r);
     expect(rows.every((p) => p.state === "new" && p.verification === "pending" && p.provenance === "external")).toBe(true);
+  });
+
+  describe("an issue we opened for an item (migration 1276) is that item's, never new work", () => {
+    const TEXT = { title: "Add a retry", body: "It can time out.\nRetry once." };
+
+    /** An item whose press has been taken and whose answer from GitHub is not stored: the state a delivery can overtake. */
+    async function pressed(r: SeedRefs): Promise<string> {
+      const id = (await admin.query<{ id: string }>("INSERT INTO work_items (account_id, repo_id, kind, provenance, title) VALUES ($1, $2, 'task', 'internal', $3) RETURNING id", [r.accountId, r.repoId, TEXT.title])).rows[0]!.id;
+      expect(await withTenant(appUserPool, r.accountId, (c) => claimOpenedIssue(c, r.accountId, id, TEXT))).toMatchObject({ outcome: "claimed" });
+      return id;
+    }
+    const stored = async (id: string) => (await admin.query("SELECT opened_issue_state AS state, opened_issue_number AS number, gh_number FROM work_items WHERE id = $1", [id])).rows[0];
+
+    it("its own delivery arriving before the number is stored makes no second item and stores the number; later deliveries of it are passed over too", async () => {
+      const r = await tenant();
+      const { deps } = await github({}, [issueItem(400, "fx-team[bot]")]);
+      deps.botLogins = async () => ["fx-team[bot]"];
+      const id = await pressed(r);
+      const before = await baseline(r);
+      // GitHub answers with the line endings it keeps.
+      const out = await deliver(deps, payload(r, 400, "fx-team[bot]", { title: TEXT.title, body: "It can time out.\r\nRetry once." }));
+      expect(out.result).toEqual({ handled: false, reason: "opened_by_us" });
+      expect(await stored(id)).toEqual({ state: "open", number: 400, gh_number: null });
+      for (const action of ["edited", "closed", "reopened"]) expect((await deliver(deps, payload(r, 400, "fx-team[bot]", { action, title: "Changed by hand" }))).result).toEqual({ handled: false, reason: "opened_by_us" });
+      expect(await baseline(r)).toEqual(before);
+      expect(await proposals(r)).toEqual([]);
+    });
+
+    it("the same words from anybody else are not ours, nor is another text of our app", async () => {
+      const r = await tenant();
+      const { deps } = await github({ stranger: "read" }, [issueItem(401, "stranger"), issueItem(402, "fx-team[bot]")]);
+      deps.botLogins = async () => ["fx-team[bot]"];
+      const id = await pressed(r);
+      await deliver(deps, payload(r, 401, "stranger", { title: TEXT.title, body: TEXT.body }));
+      await deliver(deps, payload(r, 402, "fx-team[bot]", { title: TEXT.title, body: "Something else." }));
+      expect((await proposals(r)).map((p) => p.gh_number)).toEqual([401, 402]);
+      expect(await stored(id)).toEqual({ state: "posting", number: null, gh_number: null });
+    });
+
+    it("a discovery at the same moment proposes neither an issue still being stored nor a stored one", async () => {
+      const r = await tenant();
+      const { factory } = await github({}, [issueItem(410, "fx-team[bot]", { title: TEXT.title }), issueItem(411, "fx-team[bot]", { title: "Stored already" }), issueItem(412, "stranger")]);
+      await pressed(r);
+      await admin.query("INSERT INTO work_items (account_id, repo_id, kind, provenance, title, opened_issue_state, opened_issue_number, opened_issue_at, opened_issue_title, opened_issue_body_sha256) VALUES ($1, $2, 'task', 'internal', 'x', 'open', 411, now(), 'x', repeat('0', 64))", [r.accountId, r.repoId]);
+      await queueDiscoveries(appUserPool, r.accountId, { kind: "account" }, "activation", "sub_1276");
+      const outs = await runQueuedDiscoveries({ pool: appUserPool, accountId: r.accountId, openSource: (t) => factory(t) });
+      expect(outs[0]).toMatchObject({ state: "succeeded" });
+      expect((await proposals(r)).map((p) => p.gh_number)).toEqual([412]);
+    });
   });
 });
 

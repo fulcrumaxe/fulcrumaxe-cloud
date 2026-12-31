@@ -49,8 +49,8 @@ interface Part { id: string; title: string | null; planned_pr_key: string | null
 
 /** Must run in a `withTenant` transaction. `lock` takes the item's row lock, so two passes cannot both close it. */
 export async function readSplitState(client: PoolClient, accountId: string, parentId: string, now: number, lock = false): Promise<SplitState> {
-  const parent = (await client.query<{ stage: string; halted: boolean; kind: string | null; gh_number: string | number | null; repo_id: string | null; planned_pr_key: string | null }>(
-    `SELECT stage, halted_at IS NOT NULL AS halted, kind, gh_number, repo_id, planned_pr_key FROM work_items WHERE account_id = $1::uuid AND id = $2::uuid${lock ? ' FOR UPDATE' : ''}`, [accountId, parentId])).rows[0];
+  const parent = (await client.query<{ stage: string; halted: boolean; kind: string | null; gh_number: string | number | null; repo_id: string | null; planned_pr_key: string | null; opened: number | null }>(
+    `SELECT stage, halted_at IS NOT NULL AS halted, kind, gh_number, repo_id, planned_pr_key, CASE WHEN opened_issue_state = 'open' THEN opened_issue_number END AS opened FROM work_items WHERE account_id = $1::uuid AND id = $2::uuid${lock ? ' FOR UPDATE' : ''}`, [accountId, parentId])).rows[0];
   if (parent === undefined || parent.stage !== 'spec_ready' || parent.halted || parent.planned_pr_key !== null) return MOVING;
 
   const spec = (await client.query<{ approved: string | null; newest: string | null; keys: string[] }>(
@@ -107,10 +107,12 @@ export async function readSplitState(client: PoolClient, accountId: string, pare
   if (reopened !== null && !planned.some((c) => c.merged_at !== null && c.merged_at > reopened)) return MOVING;
 
   let issue: Extract<SplitState, { state: 'done' }>['issue'] = null;
-  if (parent.kind === 'issue' && parent.gh_number !== null && parent.repo_id !== null) {
+  // Its own issue, or the one the platform opened for it (migration 1276).
+  const number = parent.kind === 'issue' && parent.gh_number !== null ? Number(parent.gh_number) : parent.opened;
+  if (number !== null && parent.repo_id !== null) {
     const repo = (await client.query<{ id: string; owner: string | null; name: string | null }>(
       "SELECT id, gh_owner AS owner, gh_name AS name FROM repos WHERE account_id = $1::uuid AND id = $2::uuid AND execution_mode <> 'runner_local'", [accountId, parent.repo_id])).rows[0];
-    if (repo?.owner && repo.name) issue = { repo: { id: repo.id, owner: repo.owner, name: repo.name }, number: Number(parent.gh_number) };
+    if (repo?.owner && repo.name) issue = { repo: { id: repo.id, owner: repo.owner, name: repo.name }, number };
   }
   return { state: 'done', specVersionId: spec.approved, issue };
 }

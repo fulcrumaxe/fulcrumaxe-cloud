@@ -4,6 +4,7 @@ import { ENGINE_LOOP_MARKER } from '../plan/executeImport.js';
 import { decideOwnerProcess } from '../plan/ownerProcess.js';
 import { cleanText } from '../plan/roadmapFile.js';
 import { markWorkPending } from '../pendingWork.js';
+import { openedIssuesAmong } from '../work-items/openedIssue.js';
 
 /**
  * D#483 S4-c: one install or payment discovery, and the sweep that withdraws what a removed repository leaves behind.
@@ -156,6 +157,9 @@ export async function runDiscovery(deps: DiscoveryRunDeps, runId: string): Promi
         estimate_usd: hint ? hint.expectedUsd : null,
       });
     }
+    // An issue we opened for an item (migration 1276) is not proposed again as new work.
+    const listed = items.filter((i) => i.kind === 'issue' && rowsOut.has(`gh:issue:${i.number}`));
+    for (const n of await withTenant(pool, accountId, (client) => openedIssuesAmong(client, accountId, row.repo_id, listed))) rowsOut.delete(`gh:issue:${n}`);
     const payload = [...rowsOut.values()];
     const owner = decideOwnerProcess({ repoHasEngineLoop: hasLoop, kind: 'task' });
     const withPreview = payload.filter((p) => p.category_hint !== null).length;

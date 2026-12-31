@@ -54,6 +54,8 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *   - `twin_issue` D#845 ON-27f: bringing one public issue into a private twin: the ONE copy in the twin's private repository. Token: the `setup_labels` purpose (`issues: write` and `metadata: read`, one repository, fresh, revoked by `close()`).
  *                  The client allows exactly `POST /repos/<owner>/<name>/issues` with a body of exactly `title`, `body` and `labels: ["from-public"]` and no query. Nothing else, so no read, no label and no other issue route. Its repository is the
  *                  one the caller opened it for, which the cloud takes from the twin's own row.
+ *   - `item_issue_open` The issue a person asks for, for a work item with none (migration 1276). Token: the `setup_labels` purpose (`issues: write` and `metadata: read`, one repository, fresh, revoked by `close()`).
+ *                  Allows exactly: `GET` the repository, `GET` its issues with `state=all` and a `creator` (and optionally `since`, `per_page`), and `POST` one issue with a body of exactly `title` and `body`.
  *   - `issue_read` D#845 ON-27f (FU-324): the read of a twin's PUBLIC repository's issues. Token: the `issue_read` purpose (`issues: read` and `metadata: read`, one repository, fresh, revoked by `close()`). GET alone, and exactly two
  *                  routes: `GET /repos/<owner>/<name>/issues` with `state=open` (and optionally `per_page`), and `GET /repos/<owner>/<name>/issues/<n>`. Everything else is `path_refused`; the shared `read` kind is not widened.
  *   - `repo_signals` D#291 PI-6b: the project interview's read of the shape of ONE repository, on the read-only (`team_readonly`) App ONLY: a client for any other App kind is refused before a token is minted. Token: the
@@ -80,7 +82,7 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *     GitHub's own `message` cut short. It never hears a token, a header or a request body.
  */
 
-export type InstallationHttpKind = "check_annotations" | "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "item_issue_close" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
+export type InstallationHttpKind = "check_annotations" | "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "item_issue_close" | "item_issue_open" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
 
 export interface InstallationHttpRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -317,7 +319,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
       ...(kind === "issue_read" ? { purpose: "issue_read" as const, role: "issue_read", scope: { repositories: [target.name] as [string], permissions: ISSUE_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "check_annotations" ? { purpose: "check_annotations" as const, role: "check_annotations", scope: { repositories: [target.name] as [string], permissions: CHECK_ANNOTATIONS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "engine_checks_read" ? { purpose: "engine_checks_read" as const, role: "engine_checks_read", scope: { repositories: [target.name] as [string], permissions: ENGINE_CHECKS_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
-      ...(kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
+      ...(kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" || kind === "item_issue_open" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
     });
     const prefix = `/repos/${target.owner}/${target.name}/`;
     // The repository itself (`GET /repos/<owner>/<name>`, no trailing slash) is also allowed, for GET only: D#6 R3b reads its `private` flag.
@@ -331,7 +333,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
 
     return {
       async close() {
-        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" || kind === "issue_read" || kind === "engine_checks_read" || kind === "check_annotations" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
+        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" || kind === "item_issue_open" || kind === "issue_read" || kind === "engine_checks_read" || kind === "check_annotations" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
       },
       async request(raw) {
         // Snapshot every field of the request exactly once; from here on only the snapshot is used (checks, URL, body, log), so a caller's accessor
@@ -391,6 +393,16 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
           const read = req.method === "GET" && b === undefined;
           const close = req.method === "PATCH" && isRecord(b) && Object.keys(b).sort().join() === "state,state_reason" && b["state"] === "closed" && b["state_reason"] === "completed";
           if (!/^[1-9][0-9]{0,9}$/.test(number) || req.query !== undefined || !(read || close)) throw new InstallationHttpError("path_refused");
+        }
+        // `item_issue_open` holds issues:write: read the repository (is it public), list the issues one login opened (to find one whose answer was lost), and open
+        // one issue with exactly a title and a body. No label, no edit, no comment, no other route.
+        if (kind === "item_issue_open") {
+          const b = req.body;
+          const q = req.query;
+          const repository = req.method === "GET" && req.path === repoRoot && b === undefined && q === undefined;
+          const mine = req.method === "GET" && req.path === `${prefix}issues` && b === undefined && q !== undefined && q["state"] === "all" && typeof q["creator"] === "string" && Object.keys(q).every((k) => k === "state" || k === "creator" || k === "since" || k === "per_page");
+          const open = req.method === "POST" && req.path === `${prefix}issues` && q === undefined && isRecord(b) && Object.keys(b).sort().join() === "body,title" && typeof b["title"] === "string" && typeof b["body"] === "string";
+          if (!repository && !mine && !open) throw new InstallationHttpError("path_refused");
         }
         // `check_annotations`: three reads of this repository and nothing else.
         if (kind === "check_annotations" && !(req.method === "GET" && req.body === undefined && req.path.startsWith(prefix) && /^(commits\/[0-9a-f]{40}\/check-runs|check-runs\/[1-9][0-9]{0,18}\/annotations|pulls\/[1-9][0-9]{0,9}\/files)$/.test(req.path.slice(prefix.length)))) throw new InstallationHttpError("path_refused");
@@ -506,7 +518,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
             headers: {
               accept: "application/vnd.github+json",
               authorization: `Bearer ${token}`,
-              ...(kind === "branch_delete" || kind === "receipt_block" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "repo_signals" || kind === "setup_finish" || kind === "setup_ready" || kind === "leak_response" ? { "user-agent": "fulcrumaxe-cloud" } : {}),
+              ...(kind === "branch_delete" || kind === "receipt_block" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_open" || kind === "issue_read" || kind === "repo_signals" || kind === "setup_finish" || kind === "setup_ready" || kind === "leak_response" ? { "user-agent": "fulcrumaxe-cloud" } : {}),
               "x-github-api-version": "2022-11-28",
               ...(sendBody !== undefined ? { "content-type": "application/json" } : {}),
             },

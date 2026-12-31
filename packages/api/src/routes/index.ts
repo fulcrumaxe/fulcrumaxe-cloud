@@ -6,6 +6,7 @@ import { accountDeletionRoutes } from "./accountDeletion.js";
 import { runRoutes } from "./runs.js";
 import { workItemRoutes } from "./work-items.js";
 import { workItemPriorityRoutes } from "./work-item-priority.js";
+import { workItemIssueRoutes } from "./work-item-issue.js";
 import { tokenRoutes } from "./tokens.js";
 import { statsRoutes } from "./stats.js";
 import { workItemActivityRoutes } from "./work-item-activity.js";
@@ -112,6 +113,7 @@ export const ROUTES: RouteEntry[] = [
   ...runRoutes,
   ...workItemRoutes,
   ...workItemPriorityRoutes,
+  ...workItemIssueRoutes,
   ...tokenRoutes,
   ...statsRoutes,
   ...workItemActivityRoutes,

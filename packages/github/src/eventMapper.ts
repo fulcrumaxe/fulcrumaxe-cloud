@@ -14,6 +14,7 @@ import { recordStage } from '@fx/core/src/work-items/recordStage.js';
 import { landedInDefaultBranch, recordPublicMerge } from '@fx/core/src/repos/planePushRecord.js';
 import { recordStackedMergeOffMain } from '@fx/core/src/work-items/stackedMerge.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
+import { isOpenedIssue } from '@fx/core/src/work-items/openedIssue.js';
 import { DEQUEUE_SUCCESS_CODES, HEAD_UNKNOWN, HOLD_SEEN, PLATFORM_HOLD_CODE, QUEUE_FAILURE_CODES, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
 import { reportError } from '@fx/telemetry';
@@ -1323,6 +1324,8 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
 // ---------------------------------------------------------------------
 
 export interface GithubWebhookDbDeps {
+  /** Migration 1276: closes the issues the platform opened for items of this repository whose work is in (worker's `closeOpenedIssues`). */
+  closeOpenedIssues?(target: { accountId: string; repoId: string }): Promise<unknown>;
   /** D#845 TR-10: the leak detector's bot id and host-side actions. Absent (tests only): the detector does not run. The production wiring always sets it. */
   leakDetector?: LeakDetectorDeps;
   /** app_user pool -- every tenant-scoped read/write goes through withTenant on this. */
@@ -1497,6 +1500,14 @@ export async function deleteClosedTwinPublishBranch(deps: Pick<GithubWebhookDbDe
   }
 }
 
+/** `isOpenedIssue` for a delivery: the author is GitHub's own field of the signed payload, matched against our app's logins (a failed read: not ours). */
+async function isOurOpenedIssue(deps: GithubWebhookDbDeps, accountId: string, repoId: string, payload: GithubWebhookPayload): Promise<boolean> {
+  const issue = (payload as GithubIssuePayload)?.issue;
+  if (!issue || (issue as { pull_request?: unknown }).pull_request != null || !Number.isSafeInteger(issue.number)) return false;
+  const byOurApp = async () => (await proposalOrigin(issue.user?.login, deps.botLogins, deps.warn)) === 'agent_run';
+  return withTenant(deps.appUserPool, accountId, (client) => isOpenedIssue(client, accountId, repoId, { number: issue.number, title: String(issue.title ?? ''), body: typeof issue.body === 'string' ? issue.body : null, byOurApp }));
+}
+
 /**
  * D#2 H13a: the one function a verified webhook delivery drives end to
  * end -- resolve tenant, map the event, apply it inside one withTenant
@@ -1521,6 +1532,11 @@ export async function handleGithubWebhookEvent(
   // switch it off). It does nothing for any other repository. A database fault in it fails the delivery; a host action that fails is recorded on the finding instead.
   if (deps.leakDetector && tenant.repoId && isLeakEvent(eventName)) {
     await runLeakDetector(deps.leakDetector, deps.appUserPool, { accountId: tenant.accountId, repoId: tenant.repoId, ghRepoId: tenant.repo.ghRepoId, owner: repoOwner, name: repoName }, eventName, payload);
+  }
+
+  // An issue we opened for an item (migration 1276) is that item's, never new work: no event of it goes further, also one that arrives before its number is stored.
+  if ((eventName === 'issues' || eventName === 'issue_comment') && tenant.repoId && (await isOurOpenedIssue(deps, tenant.accountId, tenant.repoId, payload))) {
+    return { handled: false, reason: 'opened_by_us' };
   }
 
   // D#893: one read of the account's surfaces per delivery (30 s memo; a failed read answers the catalogue defaults, engine only in production). A delivery the
@@ -1601,6 +1617,16 @@ export async function handleGithubWebhookEvent(
 
   // D#893: discovery feeds the pipeline's inbox; with the surface off nothing is queued.
   if (pipelineOn) await queueDiscoveryForDelivery(deps, tenant, eventName, payload, deliveryId);
+
+  // Migration 1276: a merge is when the issues we opened for items are closed. After the commit; a failure never fails the delivery.
+  if (eventName === 'pull_request' && tenant.repoId && deps.closeOpenedIssues && (payload as { pull_request?: { merged?: unknown } }).pull_request?.merged === true) {
+    try {
+      await deps.closeOpenedIssues({ accountId: tenant.accountId, repoId: tenant.repoId });
+    } catch {
+      // fx-swallow-ok: the delivery already committed; a fixed line is logged and the repository's next merge asks again
+      (deps.warn ?? console.warn)('github webhook: closing an opened issue failed');
+    }
+  }
 
   if (deps.onRepoEvent) {
     try {

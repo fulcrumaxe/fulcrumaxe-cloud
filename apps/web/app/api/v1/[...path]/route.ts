@@ -9,6 +9,8 @@ import { checkOrderDeps, publicChangeDeps, queueActionDeps } from "@fx/api/src/r
 import { setupRequestDeps } from "@fx/api/src/routes/setupRequests.js";
 import { repoPairingDeps } from "@fx/api/src/routes/repoPairing.js";
 import { interviewSignalsDeps } from "@fx/api/src/routes/interview-signals.js";
+import { workItemIssueDeps } from "@fx/api/src/routes/work-item-issue.js";
+import { platformBotLogins } from "../../../../lib/github/authorTrust";
 import { twinRouteDeps } from "@fx/api/src/routes/repoTwins.js";
 import { bringTwinIssue, closeTwinPublishPr, closeTwinSyncPr, issueTwinCreate, listTwinIssues, mergeTwinPr, readTwinCreate } from "@fx/runner-cloud";
 import { createLivePlanePushPort } from "../../../../lib/github/planePushHosted";
@@ -111,6 +113,9 @@ repoPreflightDeps.open = (target) => openInstallationHttp("read", target);
 engineSeen.reader = () => runnerSeenFromCache();
 // D#291 PI-6b: the interview reads a repository's shape through the read-only App's `repo_signals` client (the kind refuses every other App itself).
 interviewSignalsDeps.open = (target) => openInstallationHttp("repo_signals", target);
+// Migration 1276: the GitHub issue a person asks for, for an item with none.
+workItemIssueDeps.open = (target) => openInstallationHttp("item_issue_open", target);
+workItemIssueDeps.botLogins = () => platformBotLogins();
 // D#598 PAIR-PICKER-API: the pairing routes ask GitHub (public, default branch, App installed) through this reader.
 repoPairingDeps.getInspector = () => getPairingInspector();
 // D#845 ON-27c2: removing a private twin closes the publish pull request it still has open on the public repository (a fixed comment; the live public-push port checks the branch is ours).

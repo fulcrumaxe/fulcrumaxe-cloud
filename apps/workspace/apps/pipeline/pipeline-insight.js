@@ -1375,14 +1375,14 @@ export function createInsightPanel(deps) {
     const item = currentItem;
     const wants = !!item && WAITING_COLUMNS.has(item.stage);
     if (!wants) {
-      if (priorityPanel) priorityPanel.destroy();
+      priorityPanel?.destroy();
       priorityPanel = null;
       priorityFor = null;
       host.replaceChildren();
       return;
     }
     if (priorityFor === item.id && (priorityPanel || priorityAsked)) return; // already showing (or loading) this item's panel
-    if (priorityPanel) priorityPanel.destroy();
+    priorityPanel?.destroy();
     priorityPanel = null;
     priorityFor = item.id;
     if (priorityModule) {
@@ -1465,7 +1465,7 @@ export function createInsightPanel(deps) {
     const all = [...el.querySelectorAll("[data-rx]")];
     const byKey = (key) => all.find((n) => n.getAttribute("data-rx") === key);
     const target = byKey(id + ":raised") || byKey(id);
-    if (target) target.focus({ preventScroll: true });
+    target?.focus({ preventScroll: true });
   }
 
   /**
@@ -1662,16 +1662,16 @@ export function createInsightPanel(deps) {
       const [receipt, part] = focusRx.split(":");
       const byKey = (key) => all.find((n) => n.getAttribute("data-rx") === key);
       const target = byKey(focusRx) || (part === "review" ? byKey(receipt + ":reviewed") : null) || byKey(receipt);
-      if (target) target.focus({ preventScroll: true });
+      target?.focus({ preventScroll: true });
     }
     if (focusNeedsYou) {
       const again = [...el.querySelectorAll("[data-testid]")].find((n) => n.getAttribute("data-testid") === NEEDS_YOU_TESTID);
-      if (again) again.focus({ preventScroll: true });
+      again?.focus({ preventScroll: true });
     }
     if (focusKey !== null) {
       const again = [...el.querySelectorAll("details[data-key]")].find((d) => d.getAttribute("data-key") === focusKey);
       const summary = again && again.querySelector("summary");
-      if (summary) summary.focus({ preventScroll: true });
+      summary?.focus({ preventScroll: true });
     }
     for (const [n, top] of saved) n.scrollTop = top;
   }
@@ -1782,7 +1782,7 @@ export function createInsightPanel(deps) {
   async function load() {
     const id = itemId;
     if (id === null) return;
-    if (ac) ac.abort();
+    ac?.abort();
     const mine = (ac = new AbortController());
     try {
       const data = await deps.call("GET", "/api/v1/work-items/" + encodeURIComponent(id) + "/activity", undefined, mine.signal);
@@ -1854,7 +1854,7 @@ export function createInsightPanel(deps) {
       notes.clear();
       busy.clear();
       verifyCard?.reset();
-      if (priorityPanel) priorityPanel.destroy();
+      priorityPanel?.destroy();
       priorityPanel = null;
       priorityFor = null;
       priorityFailed = false;
@@ -1872,10 +1872,10 @@ export function createInsightPanel(deps) {
     stop() {
       if (timer !== null) clearTimer(timer);
       timer = null;
-      if (ac) ac.abort();
+      ac?.abort();
       ac = null;
       itemId = null;
-      if (priorityPanel) priorityPanel.destroy();
+      priorityPanel?.destroy();
       priorityPanel = null;
       priorityFor = null;
       currentItem = null;
@@ -1910,7 +1910,7 @@ export function createInsightPanel(deps) {
      */
     setMoveNeighbors(n) {
       moveNeighbors = n;
-      if (priorityPanel) priorityPanel.setMoveTargets(n && n.prevId, n && n.nextId, !!(n && n.stale), !!(n && n.filtered));
+      priorityPanel?.setMoveTargets(n && n.prevId, n && n.nextId, !!(n && n.stale), !!(n && n.filtered));
     },
     /** For tests: the current view-state. */
     getState: () => state,
@@ -2136,7 +2136,7 @@ export function createPlan({ call = api, getRepo, setTimer = setTimeout, clearTi
   const stop = () => {
     stopped = true;
     stopPoll();
-    if (ac) ac.abort();
+    ac?.abort();
     ac = null;
     seq++;
   };
@@ -2155,7 +2155,7 @@ export function createPlan({ call = api, getRepo, setTimer = setTimeout, clearTi
     if (stopped) return;
     const repo = getRepo();
     const mine = ++seq;
-    if (ac) ac.abort();
+    ac?.abort();
     ac = null;
     if (!repo) {
       plan = approved = null;
@@ -2487,7 +2487,7 @@ export function createPlan({ call = api, getRepo, setTimer = setTimeout, clearTi
       const fallback = confirming ? "remove-no" : key === "remove-yes" || key === "remove-no" ? "remove" : null;
       // The button is gone (the plan was removed, so is its button): the safe next stop is the one after it, else the heading.
       const target = again || (fallback ? [...view.querySelectorAll("[data-focus]")].find((n) => n.getAttribute("data-focus") === fallback) : null) || view.querySelector("#pl-plan-h");
-      if (target) target.focus();
+      target?.focus();
     }
   }
 
@@ -2500,7 +2500,7 @@ export function createPlan({ call = api, getRepo, setTimer = setTimeout, clearTi
     destroy() {
       destroyed = true;
       stopPoll();
-      if (ac) ac.abort();
+      ac?.abort();
       gate.cancel();
       view.replaceChildren();
     },

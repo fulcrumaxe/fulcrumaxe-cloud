@@ -123,6 +123,7 @@ const REFUSE_READ = [
   "listPairingCandidates", // repoPairing
   "exportRunEvents", // runEventsExport
   "listTokens", // tokens
+  "getWorkItemGithubIssue", // work-item-issue: opens the installation's credential to ask GitHub about the repository
   "getVercelConnectionDetails getVercelConnection", // vercel-connection
   "listWebhookEndpoints getWebhookEndpoint listWebhookDeliveries", // webhook-endpoints
 ];
@@ -199,6 +200,7 @@ const REFUSE = [
   "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem checkWorkItemAgain treatWorkItemAsFeature retryPushWorkItem openPrWorkItem", // work-item-actions
   "removeFromQueueWorkItem queueAgainWorkItem verifyAgainWorkItem", // work-item-actions
   "judgeVerifyPointWorkItem fileVerifyJudgementBugWorkItem", // work-item-actions: a check never answers for the person
+  "openWorkItemGithubIssue", // work-item-issue: writes to the person's repository
 ];
 
 /**
