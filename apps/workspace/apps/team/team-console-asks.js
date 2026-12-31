@@ -30,6 +30,7 @@ export function mountAsks(host, { signal, subscribe, listen, hidden = () => fals
     const w = engineWords(row, Date.now()), headId = "tc-ask-h-" + i;
     return h("li", { class: "tm-item tc-ask ny-row", "data-testid": "tc-ask", "data-kind": "engine", "data-id": row.id },
       h("p", { class: "ny-sentence", id: headId, "data-testid": "tc-ask-sentence" }, h("bdi", null, row.sentence)),
+      h("p", { class: "ny-means", "data-testid": "tc-ask-means" }, row.means),
       row.links.length ? h("p", { class: "ny-refs", "data-testid": "tc-ask-refs" }, row.links.map((l) => h("a", { class: "ny-link", href: l.href, target: "_blank", rel: "noopener noreferrer", "aria-describedby": headId }, l.text, h("span", { class: "tc-sr" }, " (opens in a new tab)")))) : null,
       h("p", { class: "tm-muted", "data-testid": "tc-ask-age" }, w.raised + (w.stale ? ". " + w.stale : "") + (w.machine ? ". " + w.machine : "")),
       answerView(list, row, headId, { readOnlyMember: true }));
