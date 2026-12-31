@@ -6,8 +6,8 @@ import { ScalewayError, createScalewayClient, createScalewayProvider, mulDecimal
 import { hetznerFakeOptions } from "./hetznerFake.js";
 import { scalewayFakeOptions } from "./scalewayFake.js";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
-import { PUBLIC_ADDRESS_FULL_MESSAGE, WORKSPACES_MIN_MEMORY_GB,WORKSPACES_NOTICE, getsWorkspaces, requireEntitledToServer, requireWorkspacesCreate, tunnelSettings, type NetworkKind, type WorkspacesInput } from "./workspaces.js";
-import { TunnelError, certificateRoom, hostsOf, makeTunnel,netName,removeTunnel, tunnelHome, tunnelNames, type TunnelConfig, type TunnelHome } from "./tunnel.js";
+import { publicAddressAccountFull, publicAddressDailyLimit, publicAddressLimits, PUBLIC_ADDRESS_FULL_MESSAGE, WORKSPACES_MIN_MEMORY_GB,WORKSPACES_NOTICE, getsWorkspaces, requireEntitledToServer, requireWorkspacesCreate, tunnelSettings, type NetworkKind, type WorkspacesInput } from "./workspaces.js";
+import { TunnelError, certificateRoom, hostsOf, makeTunnel,netName, orderCertificate, removeTunnel, tunnelHome, tunnelNames, type TunnelConfig, type TunnelHome } from "./tunnel.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, withScalewayCredential, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, newBootReportSecret, removeProjectsOnRunner, renderUserData, renderWorkspacesUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
@@ -176,7 +176,7 @@ export const bypassInput = (): { protectionBypass?: string } => {
   const v = machineServerDeps.getProtectionBypass?.();
   return v === undefined ? {} : { protectionBypass: v };
 };
-export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "tunnel" | "sshkey" | "server" | "finalize" | "audit" | "present" | "unwind_record";
+export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "tunnel" | "sshkey" | "server" | "certificate" | "finalize" | "audit" | "present" | "unwind_record";
 const checkpoint = async (step: CreateStep): Promise<void> => {
   if (process.env.NODE_ENV === "test") await machineServerDeps.checkpoint?.(step);
 };
@@ -220,7 +220,8 @@ export function toApiError(e: unknown): unknown {
   }
   // Cloudflare's words are never passed on.
   if (e instanceof TunnelError && e.code === "elsewhere") return new ApiError(409, "public_address_elsewhere", "This server's public address was made in a Cloudflare account or zone that the settings no longer lead to. Whoever runs this site has to set them back or, if that account or zone is gone, write its names off");
-  if (e instanceof TunnelError) return new ApiError(503, "public_address_failed", "The public address couldn't be made or removed. Try again in a minute");
+  if (e instanceof TunnelError && e.code === "unnamed") return new ApiError(409, "public_address_unnamed", "This server's public address was stored without its names, so it can't be removed from here. Whoever runs this site has to remove its records and tunnel in Cloudflare and write the names off, then press Delete");
+  if (e instanceof TunnelError) return new ApiError(503, "public_address_failed","The public address couldn't be made or removed. Try again in a minute");
   if (!(e instanceof HetznerError)) return e;
   if (e.extra.hetznerCode === "protected") return new ApiError(409, "hetzner_protected", "Hetzner shows delete protection on this, so it can't be deleted. Turn protection off in the Hetzner Console, then try again");
   // A code we don't know on a 4xx is an answer (delete protection, for one), not silence.
@@ -364,6 +365,13 @@ const viewOf = (r: Row): ServerView => ({
   ...(r.net_domain === null || r.net_gone_at !== null ? {} : { address: `https://${hostsOf(r.id, r.net_domain, r.net_hosts)[0]}` }),
 });
 
+/** The line we see when Cloudflare would not give a certificate, with the cause: the token lacks the right, Cloudflare refused, or it did not answer. */
+export function reportCertificate(e: unknown, route: string): void {
+  const status = e instanceof TunnelError ? e.status : undefined;
+  const cause = status === 401 || status === 403 ? "token_without_right" : status !== undefined && status < 500 ? "refused" : "no_answer";
+  reportError(e, { stage: "machine_server.certificate", branch: cause, ...(status === undefined ? {} : { status }), route });
+}
+
 /** The settings to remove a server's tunnel with: today's account and token, and the domain its names were made under. */
 export function tunnelConfigFor(netDomain: string): TunnelConfig {
   const config = tunnelSettings();
@@ -449,7 +457,26 @@ const REFUSED = new Set<HetznerCode>(["unauthorized", "forbidden", "resource_lim
 const DELETE_WAIT_MS = 60_000;
 
 /**
- * Undoes `made`, newest first: the server, then (once its delete has finished) the firewall, which Hetzner refuses to delete while it is applied, the token, and the row is marked failed.
+ * One server's address is changed by one caller at a time. Delete, the sweep, the undo of a create and the ordering of a certificate would otherwise cross, and a certificate ordered while the
+ * names go stays for good. The transaction that holds the lock does the database work too, so no second connection is needed while it is held.
+ */
+export function withAddressLock<T>(ctx: ServerCtx, serverId: string, work: (c: import("pg").PoolClient) => Promise<T>): Promise<T> {
+  return withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (c) => {
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`machine-server-address:${serverId}`]);
+    return work(c);
+  });
+}
+
+/** Removes one server's public names and marks its row, under the lock. */
+export async function removeNames(ctx: ServerCtx, serverId: string, netDomain: string, home: TunnelHome | null): Promise<void> {
+  await withAddressLock(ctx, serverId, async (c) => {
+    await removeTunnel(tunnelConfigFor(netDomain), serverId, home, machineServerDeps.cloudflareFetch);
+    await c.query("UPDATE managed_servers SET net_gone_at = now() WHERE account_id = $1 AND id = $2", [ctx.principal.accountId, serverId]);
+  });
+}
+
+/**
+ * Undoes `made`, newest first:the server, then (once its delete has finished) the firewall, which Hetzner refuses to delete while it is applied, the token, and the row is marked failed.
  * When the server create was sent and nothing says whether it landed (any answer but a plain refusal), an empty search by label proves nothing: a create Hetzner is still
  * processing appears later and bills. That row is stamped `cleanup_failed`, never a clean failure, so the sweep and the status worker look again by label.
  */
@@ -477,7 +504,8 @@ async function unwind(ctx: ServerCtx, client: HetznerClient, deps: RunnerCloudDe
     });
   }
   clean = serverGone;
-  if (made.netDomain !== undefined) clean = (await attempt(() => removeTunnel(tunnelConfigFor(made.netDomain!), serverId, made.netHome ?? null, machineServerDeps.cloudflareFetch))) && clean;
+  // Names that were removed are marked so: they no longer count against the account, and nobody asks Cloudflare about them again.
+  if (made.netDomain !== undefined) clean = (await attempt(() => removeNames(ctx, serverId, made.netDomain!, made.netHome ?? null))) && clean;
   if (made.firewallId !== undefined) clean = (serverGone ? await attempt(() => client.deleteFirewall(made.firewallId!)) : false) && clean;
   if (made.tokenId !== undefined) clean = (await attempt(() => revokeProvisioningToken(deps, ctx.principal, made.tokenId!).catch((e: unknown) => {
     // A token that is already used or revoked answers 404: it can no longer be redeemed, which is what the undo is for.
@@ -644,11 +672,20 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         if (!keys.some((k) => k.id === input.sshKeyId && !(EPHEMERAL_KEY_LABEL in k.labels))) throw new ApiError(422, "ssh_key_not_found", "That SSH key isn't in your Hetzner project. Choose one of your keys, or add one first");
         const tunnel = forWorkspaces?.input.network === "tunnel" ? tunnelSettings() : null;
         // Each public server takes a certificate, and the zone holds only so many: asked before anything is made, so a full zone never leaves half a server.
-        if (tunnel !== null && !(await certificateRoom(tunnel, machineServerDeps.cloudflareFetch))) {
+        if (tunnel !== null) {
+          // This account's own share first. One create per account runs at a time (the lock above), so the count holds until the row is written.
+          const limits = publicAddressLimits();
+          const had = await withTenant(ctx.pool, accountId, userId, async (cl) => (await cl.query<{ live: number; today: number }>(
+            `SELECT count(*) FILTER (WHERE status <> 'deleted' AND net_gone_at IS NULL)::int AS live, count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS today
+               FROM managed_servers WHERE account_id = $1 AND net_domain IS NOT NULL`, [accountId])).rows[0]!);
+          if (had.live >= limits.live) throw new ApiError(409, "public_address_account_full", publicAddressAccountFull(limits.live));
+          if (had.today >= limits.perDay) throw new ApiError(409, "public_address_daily_limit", publicAddressDailyLimit(limits.perDay));
+        }
+        if (tunnel !== null && !(await certificateRoom(tunnel, machineServerDeps.cloudflareFetch).catch((e: unknown) => { reportCertificate(e, "/api/v1/machine-servers"); throw e; }))) {
           reportError(new Error("public address refused: the zone holds its limit of certificates"), { stage: "machine_server.public_address_full", route: "/api/v1/machine-servers" });
           throw new ApiError(409, "public_address_full", PUBLIC_ADDRESS_FULL_MESSAGE);
         }
-        // 3. The firewall: SSH only (port 22), so the person can log in with their key. For a public address it is made only once the names and the certificate order are in.
+        // 3. The firewall: SSH only (port 22), so the person can log in with their key. For a public address it is made only once the names are in.
         const makeFirewall = async (): Promise<number> => {
           await checkpoint("firewall");
           const fw = await c.createFirewall({
@@ -713,6 +750,16 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         });
         made.hetznerServerId = created.server.id;
         const actionId = created.action?.id;
+        // The certificate last, now that there is a server to wait for it. Refused, everything made so far is taken back.
+        if (tunnel !== null) {
+          await checkpoint("certificate");
+          await withAddressLock(ctx, serverId, async (cl) => {
+            // A delete that got in first has removed the names, or is about to: no certificate for them.
+            const { rowCount } = await cl.query("SELECT 1 FROM managed_servers WHERE account_id = $1 AND id = $2 AND status = 'creating' AND net_gone_at IS NULL", [accountId, serverId]);
+            if (rowCount !== 1) throw new Error("the server's row is gone or is no longer being created");
+            await orderCertificate(tunnel, serverId, home!, machineServerDeps.cloudflareFetch).catch((e: unknown) => { reportCertificate(e, "/api/v1/machine-servers"); throw e; });
+          });
+        }
         // 6. The IP the token is bound to, and the audit row, together: either both are there or neither is and the whole create is undone.
         await checkpoint("finalize");
         const row = await withTenant(ctx.pool, accountId, userId, async (cl) => {

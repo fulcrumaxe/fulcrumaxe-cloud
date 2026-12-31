@@ -33,7 +33,9 @@ import {
  */
 
 /** The stages, in order. The last is reported when Workspaces answers over https and the kit's `check` is clean. */
-export const WORKSPACES_STAGE_NAMES = ["ws-kit", "ws-tools", "ws-network", "ws-setup", "ws-check", "ws-done"] as const;
+export const WORKSPACES_STAGE_NAMES = ["ws-kit", "ws-tools", "ws-network", "ws-address", "ws-setup", "ws-check", "ws-done"] as const;
+/** How long a server with a public address looks for its certificate before the step fails. */
+const ADDRESS_WAIT_SECONDS = 24 * 60 * 60;
 export const TAILSCALE_KEY_FILE = "/root/.fx-tailscale-key";
 export const WORKSPACES_ANSWERS_FILE = "/root/workspaces-answers.json";
 /** Where the fetched kit is unpacked; setup moves it to WORKSPACES_KIT_PLACE. */
@@ -122,8 +124,11 @@ function script(input: WorkspacesUserDataInput, bypass: boolean): string {
         `s_network() { fetch '${CLOUDFLARED_APT}/cloudflare-main.gpg' /usr/share/keyrings/cloudflare-main.gpg && echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] ${CLOUDFLARED_APT}/cloudflared any main' >/etc/apt/sources.list.d/cloudflared.list && apt-get update -y && apt-get install -y cloudflared; }`,
         `s_setup() { ( umask 077 && printf '{"origin":"https://${net.names.app}","filesOrigin":"https://${net.names.files}","editorOrigin":"https://${net.names.editor}",${tail}' >${WORKSPACES_ANSWERS_FILE} ) && ${runSetup}; }`,
         // The tunnel is opened only after setup, so nothing is reachable before the sign-in stands in front of it.
-        // Each server's certificate was only just ordered, so all three names are waited for first (up to 20 minutes). The other two may refuse a bare visit: a completed TLS answer is what counts there.
-        `s_check() { systemctl daemon-reload && systemctl enable --now fx-tunnel.service && ${[net.names.app, net.names.files, net.names.editor].map((h) => `curl -sS --retry 80 --retry-delay 15 --retry-all-errors -o /dev/null 'https://${h}/'`).join(" && ")} && ${runCheck(`https://${net.names.app}`)}; }`,
+        // Before setup, so that the sign-in code's time does not run out while we wait: the certificate is ordered once the server exists, and all three names are looked for together. Any answer over
+        // TLS counts, so nothing has to listen yet; the tunnel stays closed until setup is done.
+        `names_answer() { local h p ok=0 pids=(); for h in ${[net.names.app, net.names.files, net.names.editor].map((n) => `'${n}'`).join(" ")}; do curl -sS -m 10 -o /dev/null "https://$h/" & pids+=($!); done; for p in "\${pids[@]}"; do wait "$p" || ok=1; done; return $ok; }`,
+        `s_address() { local end=$((SECONDS + ${ADDRESS_WAIT_SECONDS})); until names_answer; do [ $SECONDS -lt $end ] || return 1; sleep 30; done; }`,
+        `s_check() { systemctl daemon-reload && systemctl enable --now fx-tunnel.service && ${runCheck(`https://${net.names.app}`)}; }`,
       ];
   const bypassLine = bypass ? ` [ -r ${BYPASS_FILE} ] && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})";` : "";
   return sh([
@@ -159,6 +164,7 @@ function script(input: WorkspacesUserDataInput, bypass: boolean): string {
     "stage ws-kit s_kit",
     "stage ws-tools s_tools",
     "stage ws-network s_network",
+    ...(net.kind === "tunnel" ? ["stage ws-address s_address"] : []),
     "stage ws-setup s_setup",
     "stage ws-check s_check",
     ': >"$STAGE/ws-done"',

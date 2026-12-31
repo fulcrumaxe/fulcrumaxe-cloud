@@ -672,8 +672,10 @@ const CREATE_BY_CODE = (where) => ({
   workspaces_details_needed: "Fill in the number of people and the sign-in code.",
   public_address_not_yet: "A public address isn't available here yet. Choose Private only.",
   tunnel_not_set: "A public address isn't set up here yet. Choose Private only.",
-  public_address_failed: "The public address couldn't be made, so no server was made. Close this and try again.",
+  public_address_failed: "The public address couldn't be made, so no server was kept. Close this and try again.",
   public_address_full: "No more public addresses are available here right now. Choose Private only.",
+  public_address_account_full: "This account already holds as many servers with a public address as it may. Delete one first, or choose Private only.",
+  public_address_daily_limit: "This account has asked for as many public addresses as it may in a day. Try again tomorrow, or choose Private only.",
   tailscale_key_invalid: "That isn't a Tailscale auth key. It starts with tskey-auth-.",
   owner_code_invalid: "The sign-in code wasn't made. Close this and try again.",
   server_too_small: "Choose a larger size: Workspaces needs at least 5 GB of memory.",
@@ -735,7 +737,7 @@ export const unlabelledText = (n) => "This Hetzner project has " + n + (n === 1 
 export function readServer(s) {
   if (!s || typeof s !== "object" || typeof s.id !== "string" || s.id === "") return null;
   const str = (v) => (typeof v === "string" ? v : "");
-  return { id: s.id, name: str(s.name).trim() || "Unnamed server", status: Object.hasOwn(SERVER_WORDS, s.status) ? SERVER_WORDS[s.status] : "Status not reported", size: str(s.server_type), location: str(s.location), created: str(s.created_at), why: s.status === "failed" ? failedWords(s.failure_code) : "" };
+  return { id: s.id, name: str(s.name).trim() || "Unnamed server", status: Object.hasOwn(SERVER_WORDS, s.status) ? SERVER_WORDS[s.status] : "Status not reported", size: str(s.server_type), location: str(s.location), created: str(s.created_at), why: s.status === "failed" && !(s.failure_code === "workspaces_unreachable" && s.boot && s.boot.stage === "ws-address") ? failedWords(s.failure_code) : "" };
 }
 /**
  * FU-536: the "Your server is being created" notice is over once a read of the list shows a server that was not in it when the create was accepted (`base`, the set of ids then),
@@ -851,7 +853,7 @@ export const SERVER_BEING_CREATED = "A server is already being created for this 
 export const CLEAN_REFUSALS = new Set([
   "hetzner_unauthorized", "hetzner_forbidden", "hetzner_resource_limit_exceeded", "hetzner_resource_unavailable", "hetzner_placement_error", "hetzner_invalid_input", "hetzner_uniqueness_error", "hetzner_not_found",
   "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found",
-  "workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed", "public_address_full",
+  "workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed", "public_address_full", "public_address_account_full", "public_address_daily_limit",
 ]);
 
 /**
@@ -1063,9 +1065,10 @@ export function placeState({ name, live, admin, adminKnown }) {
 export const SLOW_WORDS = "Taking longer than usual";
 // FU-471: the setup step a rented server last reported, in plain words. The cloud sends the closed stage name, `started` or `failed`, and `stalled` (derived there on each read,
 // 20 minutes without a report while the server is still being set up). Only a stage in the table is read; nothing the server wrote is ever shown.
-const BOOT_GROUP = { "01-metadata-drop": "prepare", "02-user": "prepare", "03-upgrades": "prepare", "04-packages": "prepare", "05-claude": "claude", "06-runner": "runner", "07-register": "register", "08-service": "finish", "09-ssh": "finish", "10-verify": "finish", "ws-kit": "kit", "ws-tools": "tools", "ws-network": "network", "ws-setup": "setup", "ws-check": "check", "ws-done": "done" };
-export const BOOT_STEP_WORDS = { prepare: "Preparing the server", claude: "Installing Claude", runner: "Installing the runner", register: "Registering", finish: "Finishing setup", kit: "Downloading Workspaces", tools: "Installing Node", network: "Setting up the network", setup: "Setting up Workspaces", check: "Checking Workspaces", done: "Finishing setup" };
-const BOOT_FAILED_STEP = { prepare: "preparing the server", claude: "installing Claude", runner: "installing the runner", register: "registering", finish: "finishing setup", kit: "downloading Workspaces", tools: "installing Node", network: "setting up the network", setup: "setting up Workspaces", check: "checking Workspaces", done: "finishing setup" };
+const BOOT_GROUP = { "01-metadata-drop": "prepare", "02-user": "prepare", "03-upgrades": "prepare", "04-packages": "prepare", "05-claude": "claude", "06-runner": "runner", "07-register": "register", "08-service": "finish", "09-ssh": "finish", "10-verify": "finish", "ws-kit": "kit", "ws-tools": "tools", "ws-network": "network", "ws-address": "address", "ws-setup": "setup", "ws-check": "check", "ws-done": "done" };
+export const BOOT_STEP_WORDS = { prepare: "Preparing the server", claude: "Installing Claude", runner: "Installing the runner", register: "Registering", finish: "Finishing setup", kit: "Downloading Workspaces", tools: "Installing Node", network: "Setting up the network", address: "Waiting for its public address", setup: "Setting up Workspaces", check: "Checking Workspaces", done: "Finishing setup" };
+const BOOT_FAILED_STEP = { prepare: "preparing the server", claude: "installing Claude", runner: "installing the runner", register: "registering", finish: "finishing setup", kit: "downloading Workspaces", tools: "installing Node", network: "setting up the network", address: "waiting for its public address", setup: "setting up Workspaces", check: "checking Workspaces", done: "finishing setup" };
+const TIMED_STAGES = ["ws-address", "ws-setup", "ws-check", "ws-done"];
 export const BOOT_FAILED_PREFIX = "Setup failed while ";
 export const BOOT_STALLED_WORDS = "Setup stalled";
 /** The server's last reported step as `{ group, failed, stalled }`, or null for no report, an unknown stage or any shape that is not the closed one. */
@@ -1073,8 +1076,8 @@ export function readBoot(b) {
   if (!b || typeof b !== "object" || typeof b.stage !== "string" || !Object.hasOwn(BOOT_GROUP, b.stage)) return null;
   if (b.status !== "started" && b.status !== "failed") return null;
   const failed = b.status === "failed";
-  // The time is kept for the last step of a Workspaces server alone: the first sign-in code is counted from it.
-  return { group: BOOT_GROUP[b.stage], failed, stalled: !failed && b.stalled === true, ...(b.stage === "ws-done" && typeof b.at === "string" ? { at: b.at } : {}) };
+  // The time is kept for a Workspaces server's later steps alone: the wait for its address and the first sign-in code are counted from it.
+  return { group: BOOT_GROUP[b.stage], failed, stalled: !failed && b.stalled === true, ...(TIMED_STAGES.includes(b.stage) && typeof b.at === "string" ? { at: b.at } : {}) };
 }
 /** The row's `boot`, present only once the server has reported a step (an absent key, never a null on the row). */
 const bootField = (b) => {
@@ -1110,7 +1113,9 @@ const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? Math.max(0, Math.floor((nowMs - t) / 60000)) : null;
 };
-export const isStuck = (s, nowMs) => Object.hasOwn(STUCK_MINS, s.state) && (minutesSince(s.statusAt, nowMs) ?? -1) >= STUCK_MINS[s.state];
+/** When the step being shown began: the status's own time, or the later time of a step the server reported (after a long wait for an address, the next step has only just started). */
+const stepSince = (s) => (s.boot && s.boot.at && !(Date.parse(s.boot.at) <= Date.parse(s.statusAt)) ? s.boot.at : s.statusAt);
+export const isStuck = (s, nowMs) => Object.hasOwn(STUCK_MINS, s.state) && (minutesSince(stepSince(s), nowMs) ?? -1) >= STUCK_MINS[s.state];
 /** The lines under a server's name: where it is in its step, or when it was last heard from. `offline` is true only when the runner's own liveness (the machine list) says it is not live. */
 /** FU-471: the one line a server being set up says about its last reported step, or "". A failure outranks a stall, and a stall outranks the step; only the four setup statuses show it. */
 export function bootLine(s) {
@@ -1123,7 +1128,7 @@ export const bootFailedLine = (t) => typeof t === "string" && t.startsWith(BOOT_
 export const bootFailed = (s) => Object.hasOwn(STUCK_MINS, s.state) && !!s.boot && s.boot.failed;
 export function serverLines(s, offline, nowMs) {
   const ago = (iso) => agoText(iso, nowMs);
-  if (Object.hasOwn(STUCK_MINS, s.state)) return [bootLine(s), ago(s.statusAt) ? "This step started " + ago(s.statusAt) : "", isStuck(s, nowMs) ? SLOW_WORDS : ""].filter(Boolean);
+  if (Object.hasOwn(STUCK_MINS, s.state)) return [bootLine(s), ago(stepSince(s)) ? "This step started " + ago(stepSince(s)) : "", isStuck(s, nowMs) ? SLOW_WORDS : ""].filter(Boolean);
   if (s.state === "ready" && offline) return [ago(s.lastSeen) ? "Last seen " + ago(s.lastSeen) : "Not heard from yet"];
   return s.state === "orphaned" && s.kept ? ["You chose to keep it. We leave it alone."] : [];
 }
@@ -1229,14 +1234,15 @@ export async function addEngine({ call = api, signal, shownPrice } = {}) {
     return cancelled(e) ? "" : statusOf(e) === 403 ? ENGINE_ONLY_OWNER : "That didn't work. Add an engine in Budget & Billing.";
   }
 }
-const ACTION_LABELS = { keep: "Keep it", "delete-orphan": "Delete it in Hetzner", retry: "Delete and retry", cancel: "Cancel and delete", delete: "Delete server", reboot: "Reboot", ...STOP_START_LABELS };
+const ACTION_LABELS = { "address-retry": "Try again", keep: "Keep it", "delete-orphan": "Delete it in Hetzner", retry: "Delete and retry", cancel: "Cancel and delete", delete: "Delete server", reboot: "Reboot", ...STOP_START_LABELS };
 /** FU-410: the delete box accepts the name in any case, with spaces round it (the page shows names in capitals, so that is what a person copies). */
 export const nameMatches = (typed, name) => String(typed).trim().toLowerCase() === String(name).trim().toLowerCase();
 /** FU-408: a server that is still starting can be cancelled (it is the ordinary Delete; the cloud stops following the server and removes it at Hetzner). */
 export const cancelSentence = (cost) => "This stops creating the server and deletes it and its firewall at Hetzner. It can't be undone." + COSTS(cost);
 /** The buttons a server row offers, in order: [{ id, label, why }]. `why` is non-empty (and the button is disabled) for anyone but an owner or admin. */
-export function serverActions(s, { stuck, isAdmin }) {
-  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : bootFailed(s) ? ["cancel"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : keylessParked(s) ? ["delete"] : stopStartActions(s);
+export function serverActions(s, { stuck, isAdmin, waiting = false }) {
+  // A server that waits for its certificate is not stuck: it can ask again, and it can still be cancelled.
+  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : waiting ? ["address-retry", "cancel"] : bootFailed(s) ? ["cancel"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : keylessParked(s) ? ["delete"] : stopStartActions(s);
   return ids.filter(Boolean).map((id) => ({ id, label: ACTION_LABELS[id], why: isAdmin ? "" : ONLY_ADMINS_ACT }));
 }
 
@@ -1263,6 +1269,10 @@ const ACTION_BY_CODE = {
   ...STOP_START_REFUSALS,
   server_not_rebootable: "This server can't be restarted in its current state",
   server_gone: "Hetzner no longer has this server. Refresh the list",
+  address_not_waiting: "This server isn't waiting for its public address. Refresh the list",
+  address_retry_soon: "A new certificate was just asked for. Give it half an hour",
+  public_address_failed: "Cloudflare didn't do what was asked. Try again later",
+  public_address_unnamed: "This server's public address was stored without its names. Whoever runs this site has to remove its records in Cloudflare and write the names off, then press Delete",
   not_an_orphan: "This server isn't an orphan any more. Refresh the list",
   credential_invalid: HETZNER_REFUSED + ". Remove it and add a new one",
   hetzner_unauthorized: HETZNER_REFUSED + ". Remove it and add a new one",

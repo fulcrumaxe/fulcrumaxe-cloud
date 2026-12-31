@@ -50,9 +50,17 @@ export async function answersFromOutside(hosts: readonly string[], fetchImpl: ty
   return hosts.length > 0 && answers.every(Boolean);
 }
 
-/** `taken`: a record for one of the names exists and is not ours. `failed`: Cloudflare did not do what was asked. `elsewhere`: the settings no longer lead to where the names were made. None carries what Cloudflare said. */
+/**
+ * `taken`: a record for one of the names exists and is not ours. `failed`: Cloudflare did not do what was asked. `elsewhere`: the settings no longer lead to where the names were made. `unnamed`: the
+ * row holds no names, so what to remove is not known. None carries what Cloudflare said; `status` is its HTTP status, absent when it did not answer.
+ */
 export class TunnelError extends Error {
-  constructor(readonly code: "taken" | "failed" | "elsewhere") {
+  constructor(
+    readonly code: "taken" | "failed" | "elsewhere" | "unnamed",
+    readonly status?: number,
+    /** Cloudflare's own error numbers. */
+    readonly numbers: readonly number[] = [],
+  ) {
     super(`tunnel_${code}`);
   }
 }
@@ -80,8 +88,8 @@ function client(config: TunnelConfig, fetchImpl: typeof fetch) {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15_000),
     }).catch(() => null);
-    const data = res ? ((await res.json().catch(() => null)) as { success?: boolean; result?: T } | null) : null;
-    if (!res?.ok || data?.success !== true) throw new TunnelError("failed");
+    const data = res ? ((await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number }[] } | null) : null;
+    if (!res?.ok || data?.success !== true) throw new TunnelError("failed", res?.status, (data?.errors ?? []).flatMap((e) => (typeof e?.code === "number" ? [e.code] : [])));
     return data.result as T;
   };
   const tunnels = `/accounts/${encodeURIComponent(config.accountId)}/cfd_tunnel`;
@@ -114,6 +122,10 @@ function client(config: TunnelConfig, fetchImpl: typeof fetch) {
 const tunnelName = (serverId: string) => `fx-${serverId}`;
 const target = (tunnelId: string) => `${tunnelId}.cfargotunnel.com`;
 
+/** The zone's apex has to be on every pack; the wildcard covers the two names under the server's own. */
+const orderPack = (api: ReturnType<typeof client>, config: TunnelConfig, zone: string, app: string) =>
+  api.call("POST", `/zones/${zone}/ssl/certificate_packs/order`, { type: "advanced", hosts: [config.domain, app, `*.${app}`], certificate_authority: "google", validation_method: "txt", validity_days: 90 });
+
 /** Where a server's names were made, and the names: kept with its row, because a lookup anywhere else finds nothing and would pass for a removal. */
 export interface TunnelHome {
   accountId: string;
@@ -137,8 +149,9 @@ export async function certificateRoom(config: TunnelConfig, fetchImpl: typeof fe
 }
 
 /**
- * Makes the tunnel, its routes, the three records and then orders the certificate, and returns the run token for the server. A name that already has a record is refused before anything is made. When a
- * later step fails, what was made is removed again; if that removal fails too, `removeTunnel` for the same server (delete, or the sweep) finds it by name.
+ * Makes the tunnel, its routes and the three records, and returns the run token for the server. The certificate is ordered apart (`orderCertificate`), once the server itself is there, so that a create
+ * that goes no further never costs one. A name that already has a record is refused before anything is made. When a later step fails, what was made is removed again; if that removal fails too,
+ * `removeTunnel` for the same server (delete, or the sweep) finds it by name.
  */
 export async function makeTunnel(config: TunnelConfig, serverId: string, home: TunnelHome, fetchImpl: typeof fetch = fetch): Promise<{ runToken: string; names: TunnelNames }> {
   const api = client(config, fetchImpl);
@@ -150,12 +163,55 @@ export async function makeTunnel(config: TunnelConfig, serverId: string, home: T
     const ingress = (Object.keys(PORTS) as (keyof TunnelNames)[]).map((k) => ({ hostname: names[k], service: `http://127.0.0.1:${PORTS[k]}` }));
     await api.call("PUT", `${api.tunnels}/${id}/configurations`, { config: { ingress: [...ingress, { service: "http_status:404" }] } });
     for (const host of Object.values(names)) await api.call("POST", `/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target(id), proxied: true });
-    // The zone's apex has to be on every pack; the wildcard covers the two names under the server's own.
-    await api.call("POST", `/zones/${zone}/ssl/certificate_packs/order`, { type: "advanced", hosts: [config.domain, names.app, `*.${names.app}`], certificate_authority: "google", validation_method: "txt", validity_days: 90 });
     return { runToken: await api.call<string>("GET", `${api.tunnels}/${id}/token`), names };
   } catch (e) {
-    await removeTunnel(config, serverId, home, fetchImpl).catch(() => {});
+    await removeTunnel(config, serverId, { ...home, hosts: Object.values(names) }, fetchImpl).catch(() => {});
     throw e;
+  }
+}
+
+/** Orders the certificate for one server's names. */
+export async function orderCertificate(config: TunnelConfig, serverId: string, home: TunnelHome, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await orderPack(client(config, fetchImpl), config, home.zoneId, hostsOf(serverId, config.domain, home.hosts)[0]!);
+}
+
+/**
+ * For a server that still waits: `there` when an active certificate already covers its name, else a new one is ordered and the old ones are deleted after it (`ordered`). The order comes first, so
+ * one that is refused leaves what was there. The same refusals as removal when the settings no longer lead to where the names are.
+ */
+export async function renewCertificate(config: TunnelConfig, home:TunnelHome | null, fetchImpl: typeof fetch = fetch): Promise<"there" | "ordered"> {
+  const api = client(config, fetchImpl);
+  const { zone, hosts } = await whereMade(api, config, home);
+  const packs = await api.packsFor(zone, hosts[0]!);
+  if (packs.some((p) => p.status === "active")) return "there";
+  await orderPack(api, config, zone, hosts[0]!);
+  for (const p of packs) {
+    try {
+      await api.call("DELETE", `/zones/${zone}/ssl/certificate_packs/${p.id}`);
+    } catch {
+      // fx-swallow-ok: the new one is ordered; an old one that stays is deleted with the server's names, where one that stays is a failure
+    }
+  }
+  return "ordered";
+}
+
+/** The zone and names of a server's row, or the refusal: nothing is asked for names we can't place or don't know. */
+async function whereMade(api: ReturnType<typeof client>, config: TunnelConfig, home: TunnelHome | null): Promise<{ zone: string; hosts: string[] }> {
+  if (home === null || home.accountId !== config.accountId) throw new TunnelError("elsewhere");
+  const zones = await api.zones();
+  if (zones.length !== 1 || zones[0]!.id !== home.zoneId) throw new TunnelError("elsewhere");
+  if (!home.hosts?.length) throw new TunnelError("unnamed");
+  return { zone: home.zoneId, hosts: home.hosts };
+}
+
+/** Whether a zone is still there, asked for by its id. Only a plain "no such zone" is `gone`; a refusal or silence is `unknown`. Read only. */
+export async function zoneState(config: TunnelConfig, zoneId: string, fetchImpl: typeof fetch = fetch): Promise<"exists" | "gone" | "unknown"> {
+  try {
+    await client(config, fetchImpl).call("GET", `/zones/${encodeURIComponent(zoneId)}`);
+    return "exists";
+  } catch (e) {
+    // fx-swallow-ok: the failure is the answer
+    return e instanceof TunnelError && (e.status === 404 || e.numbers.includes(1001)) ? "gone" : "unknown";
   }
 }
 
@@ -166,12 +222,8 @@ export async function makeTunnel(config: TunnelConfig, serverId: string, home: T
  */
 export async function removeTunnel(config: TunnelConfig, serverId: string, home: TunnelHome | null, fetchImpl: typeof fetch = fetch): Promise<void> {
   const api = client(config, fetchImpl);
-  if (home === null || home.accountId !== config.accountId) throw new TunnelError("elsewhere");
-  const zones = await api.zones();
-  if (zones.length !== 1 || zones[0]!.id !== home.zoneId) throw new TunnelError("elsewhere");
+  const { zone, hosts } = await whereMade(api, config, home);
   const found = await api.find(tunnelName(serverId));
-  const zone = home.zoneId;
-  const hosts = hostsOf(serverId, config.domain, home.hosts);
   const ours = (content: string) => (found.length === 0 ? content.endsWith(".cfargotunnel.com") : found.some(({ id }) => content === target(id)));
   for (const host of hosts) {
     for (const r of await api.records(zone, host)) if (ours(r.content)) await api.call("DELETE", `/zones/${zone}/dns_records/${r.id}`);

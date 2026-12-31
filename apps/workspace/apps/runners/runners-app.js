@@ -28,11 +28,6 @@ const loadPlace = () => (placeModule = placeModule || import("./runners-place.js
 let workspacesModule = null;
 const loadWorkspaces = () => (workspacesModule = workspacesModule || import("./runners-workspaces.js").catch((e) => { workspacesModule = null; throw e; }));
 
-const FULC = window.FULC;
-if (!FULC || typeof FULC.register !== "function") {
-  throw new Error("Runners app: the FULC SDK global is missing");
-}
-
 const UNAVAILABLE = "Runners aren't available right now.";
 /** The sentence to show instead of anything that starts something new in the engine, or "" (shell/core/entitlements.js). */
 const engineClosed = () => (typeof window !== "undefined" && window.FULCSurfaces?.engineClosed?.()) || "";
@@ -52,7 +47,8 @@ const copyText = async (value) => {
   }
 };
 
-function mountApp(contentEl, launchArg) {
+/** The window's contents. runners-entry.js, which is what a start loads, imports this file when the window is first opened. */
+export function mountApp(contentEl, launchArg) {
   const ac = new AbortController();
   let returnTo = ADD_ID; // the id of the control that opened the dialog now open
   let dialog = null; // { dlg, close }
@@ -743,6 +739,14 @@ function mountApp(contentEl, launchArg) {
     await servers.loadList();
     focusId(sid(s, "delete-orphan"));
   }
+  /** A server waiting for its certificate asks for a new one. Nothing is deleted or made at Hetzner, so there is no sheet. */
+  async function askAgain(s) {
+    let answer = null;
+    const said = await serverAct("address-retry", s.id, { signal: ac.signal, onAnswer: (a) => (answer = a) });
+    if (said) return note(s, said, true);
+    note(s, answer && answer.certificate === "there" ? "The certificate is there. Setup should go on shortly." : "A new certificate was asked for.");
+    await servers.loadList();
+  }
   function reboot(s, from) {
     confirmSheet({ from, title: "Reboot " + s.name + "?", body: h("p", null, REBOOT_SENTENCE), label: "Reboot", run: () => serverAct("reboot", s.id, { signal: ac.signal }), done: afterAction(s, "Reboot sent to Hetzner.") });
   }
@@ -921,10 +925,10 @@ function mountApp(contentEl, launchArg) {
     if (s.runnerId && s.state === "ready" && s.claudeIn === "yes" && !s.engineToken) signin.forget(s.runnerId); // the list shows it signed in: what was seen of its request is spent
     const stuck = isStuck(s, Date.now());
     const n = notes.get(s.id);
-    const offered = serverActions(s, { stuck, isAdmin: admin }).filter((a) => !solo || !/^(stop$|start|park-)/.test(a.id));
+    const offered = serverActions(s, { stuck, isAdmin: admin, waiting: !!W && W.addressWaiting(s, Date.now()) }).filter((a) => !solo || !/^(stop$|start|park-)/.test(a.id));
     const acts = offered.map((a) => {
       const from = sid(s, a.id);
-      const go = () => (a.id === "keep" ? keepIt(s) : a.id === "reboot" ? reboot(s, from) : a.id === "stop" || a.id === "start" ? stopStartSheet(s, a.id, from) : Object.hasOwn(PENDING, a.id) ? stopStartNow(s, a.id) : deleteSheet(s, a.id, from));
+      const go = () => (a.id === "address-retry" ? askAgain(s) : a.id === "keep" ? keepIt(s) :a.id === "reboot" ? reboot(s, from) : a.id === "stop" || a.id === "start" ? stopStartSheet(s, a.id, from) : Object.hasOwn(PENDING, a.id) ? stopStartNow(s, a.id) : deleteSheet(s, a.id, from));
       return h("span", { class: "runners-control" }, button(a.label, { id: from, "aria-disabled": a.why ? "true" : "false", "aria-describedby": a.why ? from + "-why" : null, "data-testid": "runners-srv-" + a.id }, () => !a.why && go()),
         a.why ? h("span", { id: from + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, a.why) : null);
     });
@@ -1205,24 +1209,3 @@ function mountApp(contentEl, launchArg) {
     },
   };
 }
-
-let current = null;
-
-FULC.register({
-  id: "runners",
-  title: "Machines",
-  keywords: ["Runners"],
-  icon: "▣",
-  defaultSize: { w: 900, h: 620 },
-  onOpen({ contentEl, launchArg }) {
-    if (current) current.destroy();
-    current = mountApp(contentEl, launchArg);
-  },
-  onLaunch({ launchArg }) {
-    if (current) current.launch(launchArg);
-  },
-  onClose() {
-    if (current) current.destroy();
-    current = null;
-  },
-});

@@ -5,9 +5,10 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { ApiError } from "../errors.js";
-import { WORKSPACES_TIMEOUT_SECONDS, getsWorkspaces } from "./workspaces.js";
-import { DELETE_REFUSAL_FRESH_MINUTES, DELETE_REFUSAL_GAP_HOURS, DELETE_REFUSAL_LASTS_HOURS,machineServerDeps, toApiError, tunnelConfigFor, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
-import { answersFromOutside, hostsOf, removeTunnel,type TunnelHome } from "./tunnel.js";
+import { ADDRESS_RETRY_MINUTES, ADDRESS_WAIT_SECONDS, WORKSPACES_TIMEOUT_SECONDS, getsWorkspaces } from "./workspaces.js";
+import { PUBLIC_MAX_AGE_SECONDS } from "./publicMaxAge.js";
+import { DELETE_REFUSAL_FRESH_MINUTES, DELETE_REFUSAL_GAP_HOURS, DELETE_REFUSAL_LASTS_HOURS,machineServerDeps, removeNames, reportCertificate, toApiError, tunnelConfigFor, withAddressLock, withHetznerClient,withHetznerServerClient, type ServerCtx } from "./servers.js";
+import { answersFromOutside, hostsOf, renewCertificate,type TunnelHome } from "./tunnel.js";
 
 /**
  * D#845 MC-7: what happens to a server after it is made. Three jobs, none of them in a request that a person waits on, except Delete, which is the person's own act.
@@ -31,7 +32,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface StatusRow {
   status: string; provider_server_id: string | null; create_action_id: string | null; runner_id: string | null; age_seconds: number; heartbeated: boolean; model_auth_present: boolean | null;
-  boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null; net_hosts: string[] | null;
+  boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null; net_hosts: string[] | null; stage_age_seconds: number | null;
+}
+
+/**
+ * Whether a Workspaces server has had its time. One with a public address may wait up to a day for its certificate (`ws-address`), and what comes after that wait gets its hour from when the server
+ * last reported a step, up to a limit on its whole age, so one that goes on reporting is still given up.
+ */
+function outOfTime(r: { age_seconds: number; stage_age_seconds: number | null; boot_stage: string | null; net_domain: string | null }): boolean {
+  if (r.net_domain !== null && r.age_seconds > PUBLIC_MAX_AGE_SECONDS) return true;
+  if (r.net_domain !== null && r.boot_stage === "ws-address") return r.age_seconds > ADDRESS_WAIT_SECONDS;
+  return r.age_seconds > WORKSPACES_TIMEOUT_SECONDS && (r.net_domain === null || r.stage_age_seconds === null || r.stage_age_seconds > WORKSPACES_TIMEOUT_SECONDS);
 }
 
 /**
@@ -46,14 +57,14 @@ async function workspacesVerdict(id: string, row: { runner_id: string | null; bo
   return row.boot_stage_status === "failed" ? { to: "failed", failure: "workspaces_step_failed" } : null;
 }
 /** Why a Workspaces server that ran out of time did. */
-const silentOrUnreachable = (bootStage: string | null): string => (bootStage === "ws-done" ? "workspaces_unreachable" : "workspaces_silent");
+const silentOrUnreachable = (bootStage: string | null): string => (bootStage === "ws-done" || bootStage === "ws-address" ? "workspaces_unreachable" : "workspaces_silent");
 
 /** One look at one server. `final` is true once the worker has nothing more to do; `delaySeconds` is how long it sleeps before the next look. */
 export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{ final: boolean; status: string; delaySeconds: number }> {
   const { accountId, userId } = ctx.principal;
   const read = () => withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<StatusRow>(
     `SELECT s.status, s.provider_server_id, s.create_action_id, s.runner_id, extract(epoch FROM now() - s.created_at)::float8 AS age_seconds,
-            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain, s.net_hosts
+            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain, s.net_hosts, extract(epoch FROM now() - s.boot_stage_at)::float8 AS stage_age_seconds
        FROM managed_servers s LEFT JOIN runners r ON r.account_id = s.account_id AND r.id = s.runner_id
       WHERE s.account_id = $1 AND s.id = $2`, [accountId, serverId])).rows[0]);
   /** Moves the status only from the one the worker saw, so a delete that began in between is never overwritten. */
@@ -95,11 +106,13 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
   const now = await read();
   if (!now || FINAL.has(now.status)) return { final: true, status: now?.status ?? "deleted", delaySeconds: 0 };
   const workspaces = getsWorkspaces() && now.runner_id === null;
-  if (now.age_seconds > (workspaces ? WORKSPACES_TIMEOUT_SECONDS : REGISTRATION_TIMEOUT_SECONDS)) {
+  if (workspaces ? outOfTime(now) : now.age_seconds > REGISTRATION_TIMEOUT_SECONDS) {
     await move(now.status, "failed", workspaces ? silentOrUnreachable(now.boot_stage) : "registration_timeout");
     return { final: true, status: "failed", delaySeconds: 0 };
   }
-  return { final: false, status: now.status, delaySeconds: now.age_seconds < 300 ? 15 : 60 };
+  // A wait that has already gone on for long is looked at less often.
+  const longWait = now.boot_stage === "ws-address" && now.age_seconds > 1200;
+  return { final: false, status: now.status, delaySeconds: now.age_seconds < 300 ? 15 : longWait ? 300 : 60 };
 }
 
 export const runnerDeps = (ctx: ServerCtx): RunnerCloudDeps => ({ appUserPool: ctx.pool, origin: machineServerDeps.getOrigin() ?? "", failRunnerLeases: machineServerDeps.failRunnerLeases ?? null });
@@ -399,7 +412,7 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   // 3c. D#6: the public address. After the server, so that a delete stopped by Cloudflare leaves nothing billed; the row is not `deleted` until the names are gone, and Delete can be pressed again.
   if (row.net_domain !== null && row.net_gone_at === null) {
     try {
-      await removeTunnel(tunnelConfigFor(row.net_domain), id, homeOf(row), machineServerDeps.cloudflareFetch);
+      await removeNames(ctx, id, row.net_domain, homeOf(row));
     } catch (e) {
       throw toApiError(e);
     }
@@ -433,10 +446,47 @@ async function rebindToCredential(ctx: ServerCtx, row: { id: string; credential_
   });
 }
 
-/** The sweep's removal of a server's public names: false, and reported, when it could not be done this time. */
-async function removeAddress(serverId: string, netDomain: string, home: TunnelHome | null): Promise<boolean> {
+/**
+ * "Try again" for a server that waits for its public address: a certificate is asked for anew (unless an active one is there), and the server is followed again. Nothing at Hetzner is touched: the
+ * server itself goes on looking for its names. Owner or admin.
+ */
+export async function retryPublicAddress(ctx: ServerCtx, id: string): Promise<{ id: string; certificate: "there" | "ordered" }> {
+  if (!UUID.test(id)) throw new ApiError(400, "invalid_request", "the server id is not valid");
+  const { accountId, userId } = ctx.principal;
+  const inTx = <T>(f: (c: import("pg").PoolClient) => Promise<T>): Promise<T> => withTenant(ctx.pool, accountId, userId, f);
+  const row = await inTx(async (c) => (await c.query<{ status: string; boot_stage: string | null; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null; net_gone_at: Date | null }>(
+    "SELECT status, boot_stage, net_domain, net_account_id, net_zone_id, net_hosts, net_gone_at FROM managed_servers WHERE account_id = $1 AND id = $2", [accountId, id])).rows[0]);
+  if (!row) throw new ApiError(404, "not_found", "no such server");
+  const notWaiting = () => new ApiError(409, "address_not_waiting", "This server isn't waiting for its public address. Refresh the list");
+  const waiting = (r: { status: string; boot_stage: string | null; net_gone_at: Date | null }) => r.net_gone_at === null && r.boot_stage === "ws-address" && ["creating", "booting", "installing", "registering"].includes(r.status);
+  if (!getsWorkspaces() || row.net_domain === null || !waiting(row)) throw notWaiting();
+  const domain = row.net_domain;
+  let certificate: "there" | "ordered";
   try {
-    await removeTunnel(tunnelConfigFor(netDomain), serverId, home, machineServerDeps.cloudflareFetch);
+    // Read again under the lock: a Delete that began since has marked the row or removed the names, and one that begins now waits and takes this certificate with it. Two presses at once order one.
+    certificate = await withAddressLock(ctx, id, async (c) => {
+      const now = (await c.query<{ status: string; boot_stage: string | null; net_gone_at: Date | null; recent: boolean }>(
+        "SELECT status, boot_stage, net_gone_at, COALESCE(address_retry_at > now() - make_interval(mins => $3::int), false) AS recent FROM managed_servers WHERE account_id = $1 AND id = $2", [accountId, id, ADDRESS_RETRY_MINUTES])).rows[0];
+      if (!now || !waiting(now)) throw notWaiting();
+      if (now.recent) throw new ApiError(409, "address_retry_soon", "A new certificate was just asked for. Give it half an hour");
+      const asked = await renewCertificate(tunnelConfigFor(domain), homeOf(row), machineServerDeps.cloudflareFetch);
+      // Only an order that was taken starts the half hour: after a refused one the next press asks again.
+      if (asked === "ordered") await c.query("UPDATE managed_servers SET address_retry_at = now() WHERE account_id = $1 AND id = $2", [accountId, id]);
+      return asked;
+    });
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    reportCertificate(e,"/api/v1/machine-servers/{id}/address-retry");
+    throw toApiError(e);
+  }
+  try { await machineServerDeps.startStatusWorker?.({ accountId, userId, serverId: id }); } catch (e) { reportError(e, { stage: "machine_server.start_status_worker", route: "/api/v1/machine-servers/{id}/address-retry" }); }
+  return { id, certificate };
+}
+
+/** The sweep's removal of a server's public names: false, and reported, when it could not be done this time. */
+async function removeAddress(ctx: ServerCtx, serverId: string, netDomain: string, home: TunnelHome | null): Promise<boolean> {
+  try {
+    await removeNames(ctx, serverId, netDomain, home);
     return true;
   } catch (e) {
     reportError(e, { stage: "machine_server.sweep_public_address", route: "sweep" });
@@ -457,8 +507,8 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
     // Ours means both labels, checked here as well as asked of Hetzner: nothing else in the project is looked at again.
     const mine = (await client.listServers({ labelSelector: `${MANAGED_LABEL}=${MANAGED_LABEL_VALUE}` })).filter((s) => s.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE);
     // PH-4.10a: every row of the account, of any credential: a token reconnect leaves the account's servers on the old credential's rows, and they are still held.
-    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean; boot_stage: string | null; boot_stage_status: string | null; overdue: boolean; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null; net_gone_at: Date | null }>(
-      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old, boot_stage, boot_stage_status, created_at < now() - interval '${WORKSPACES_TIMEOUT_SECONDS} seconds' AS overdue, net_domain, net_account_id, net_zone_id, net_hosts, net_gone_at FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
+    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean; boot_stage: string | null; boot_stage_status: string | null; age_seconds: number; stage_age_seconds: number | null; overdue: boolean; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null; net_gone_at: Date | null }>(
+      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old, boot_stage, boot_stage_status, extract(epoch FROM now() - created_at)::float8 AS age_seconds, extract(epoch FROM now() - boot_stage_at)::float8 AS stage_age_seconds, created_at < now() - interval '${WORKSPACES_TIMEOUT_SECONDS} seconds' AS overdue, net_domain, net_account_id, net_zone_id, net_hosts, net_gone_at FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
     const rows = all.filter((r) => r.credential_id === credentialId);
     const listed = new Set(mine.map((s) => String(s.id)));
     let orphaned = 0;
@@ -501,7 +551,7 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
         orphaned += back.rowCount ?? 0;
       } else if (getsWorkspaces() && held.runner_id === null && held.provider_server_id !== null && ["creating", "booting", "installing", "registering"].includes(held.status)) {
         // D#6: the status worker was lost (this site was down, or its run ended). Hetzner still lists the server, so it is billed: the row is settled here and says so.
-        const said = (await workspacesVerdict(held.id, held)) ?? (held.overdue ? { to: "failed", failure: silentOrUnreachable(held.boot_stage) } : null);
+        const said = (await workspacesVerdict(held.id, held)) ?? (outOfTime(held) ? { to: "failed", failure: silentOrUnreachable(held.boot_stage) } : null);
         if (said !== null) await withTenant(ctx.pool, accountId, userId, (c) => c.query(
           `UPDATE managed_servers SET status = $4, failure_code = $5, status_at = now() WHERE account_id = $1 AND id = $2 AND status = $3`, [accountId, held.id, held.status, said.to, said.failure]));
       } else if (held.status === "creating" && held.provider_server_id === null && held.old) {
@@ -531,7 +581,7 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
         if (!(e instanceof HetznerError && e.code === "not_found")) throw e;
       }
       // D#6: its public names go first. A failure leaves the row as it was for the next sweep.
-      if (r.net_domain !== null && r.net_gone_at === null && !(await removeAddress(r.id, r.net_domain, homeOf(r)))) continue;
+      if (r.net_domain !== null && r.net_gone_at === null && !(await removeAddress(ctx, r.id,r.net_domain, homeOf(r)))) continue;
       // The machine is gone, so its runner is revoked before the row says so (a failure leaves the row as it was for the next sweep).
       if (r.runner_id !== null) await revokeQuietly(() => revokeRunner(runnerDeps(ctx), ctx.principal, r.runner_id!), true);
       const gone = await withTenant(ctx.pool, accountId, userId, (c) => c.query(
@@ -541,7 +591,8 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
     // D#6: a create that was killed after it asked for a tunnel, and whose server never appeared: the names are removed and the row says it failed, so that nothing is left public.
     for (const r of rows) {
       if (r.net_domain === null || r.net_gone_at !== null || r.provider_server_id !== null ||!r.overdue || !["creating", "failed"].includes(r.status) || mine.some((s) => s.labels["fx-server"] === r.id)) continue;
-      if (!(await removeAddress(r.id, r.net_domain, homeOf(r)))) continue;
+      // The removal marks the row, so the next sweep does not ask Cloudflare about these names (and list its certificates) again.
+      if (!(await removeAddress(ctx, r.id, r.net_domain, homeOf(r)))) continue;
       await withTenant(ctx.pool, accountId, userId, (c) => c.query(
         `UPDATE managed_servers SET status = 'failed', failure_code = 'create_failed', status_at = now() WHERE account_id = $1 AND id = $2 AND status = 'creating' AND provider_server_id IS NULL`, [accountId, r.id]));
     }

@@ -1,6 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WS_BILLED, WS_MAY_RUN, WS_PUBLIC_RISK, cardLines, createForm, formNodes, removeAnywayWords, removedWords, stuckDeleting, unreachedRefusal, unreachedRow } from "../apps/runners/runners-workspaces.js";
+import { WS_BILLED, WS_MAY_RUN, WS_PUBLIC_RISK, cardLines, createForm, formNodes, removeAnywayWords, removedWords, stuckDeleting, unreachedRefusal, unreachedRow, WS_ADDRESS_WAITING, WS_CERTIFICATE_WAIT, WS_NO_CERTIFICATE, WS_WHAT_TO_DO, addressWaiting } from "../apps/runners/runners-workspaces.js";
+import { isStuck, readServer, serverActions, serverLines } from "../apps/runners/runners-fleet.js";
 
 /** D#6: the choice between a public address and private only, in the create dialog and on the card. */
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(Infinity).filter(Boolean) });
@@ -66,6 +67,31 @@ describe("remove it here anyway", () => {
     const refusedCard = (over) => cardLines({ state: "failed", name: "fx-1", created: "2026-12-31T00:00:00Z", failureCode: "hetzner_forbidden", number: "4711", boot: null, ...over }, 0).map((l) => l.text).join(" ");
     expect(refusedCard({})).toContain("comes after a day only for a locked or protected server");
     expect(refusedCard({})).toContain("enter one that may write, or remove the token");
+    // A wait for the certificate is said after 20 minutes, offers "Try again" and is not "not heard from"; a failed kit check doesn't talk about certificates.
+    const at = (min) => new Date(Date.parse("2026-12-31T00:00:00Z") + min * 60000).toISOString();
+    const waiting = (more) => ({ state: "registering", name: "fx-1", created: at(0), address: "https://w1.example.test", number: "4711", boot: { group: "address", failed: false, at: at(0) }, ...more });
+    const linesAt = (s, min) => cardLines(s, Date.parse(at(min))).map((l) => l.text);
+    expect(linesAt(waiting(), 10)).toEqual([WS_CERTIFICATE_WAIT]);
+    expect(linesAt(waiting(), 180)).toEqual([WS_ADDRESS_WAITING]);
+    expect([addressWaiting(waiting(), Date.parse(at(19))), addressWaiting(waiting(), Date.parse(at(20)))]).toEqual([false, true]);
+    expect(serverActions(waiting(), { stuck: true, isAdmin: true, waiting: true }).map((a) => a.label)).toEqual(["Try again", "Cancel and delete"]);
+    // After the wait the hour counts from the last step.
+    expect(linesAt(waiting({ boot: { group: "setup", failed: false, at: at(170) } }), 180)).toEqual([]);
+    const failedAt = (group) => linesAt(waiting({ state: "failed", failureCode: "workspaces_step_failed", boot: { group, failed: true, at: at(0) } }), 0);
+    expect(failedAt("address")).toContain(WS_NO_CERTIFICATE);
+    expect(failedAt("check")).toContain(WS_WHAT_TO_DO.check);
+    expect(failedAt("check")).not.toContain(WS_NO_CERTIFICATE);
+    // Given up while it still waited: setup never ran, so only the certificate is named.
+    const gaveUp = waiting({ state: "failed", failureCode: "workspaces_unreachable" });
+    expect(linesAt(gaveUp, 24 * 60)).toContain(WS_NO_CERTIFICATE);
+    const why = (stage) => readServer({ id: "1", status: "failed", failure_code: "workspaces_unreachable", boot: { stage, status: "started" } }).why;
+    expect(why("ws-address")).toBe("");
+    expect(why("ws-done")).toContain("public address");
+    // Once setup runs the certificate is no longer talked about, and the step's time is its own, not the status's.
+    for (const group of ["setup", "check", "done"]) expect(linesAt(waiting({ boot: { group, failed: false, at: at(0) } }), 5)).toEqual([]);
+    const long = { state: "registering", statusAt: at(0), boot: { group: "setup", failed: false, at: at(360) } };
+    expect(isStuck(long, Date.parse(at(362)))).toBe(false);
+    expect(serverLines(long, false, Date.parse(at(362))).join(" ")).toContain("This step started 2");
     // A create that failed with the same code made no server: there is nothing to remove.
     expect(refusedCard({ number: "" })).not.toContain("may only read");
     expect(removeAnywayWords({ name: "fx-1" }, "stuck")[0]).toBe("Deleting this server has not finished. It may still be running and cost money there.");

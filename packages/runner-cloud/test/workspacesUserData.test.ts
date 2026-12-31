@@ -24,7 +24,7 @@ const scriptOf = (c: Config): string => c.write_files.find((f) => f.path === "/u
  * Runs the first-start script for real, with every absolute path moved under a temporary directory and every program that would touch the machine or the network replaced by a stub that writes
  * down how it was called. `fail` makes the named stub answer 1.
  */
-function run(fail = "", over: Partial<WorkspacesUserDataInput> = {}): { code: number | null; calls: string; reports: string[]; answers: string | null; keyLeft: boolean; secretLeft: boolean; done: boolean } {
+function run(fail = "", over: Partial<WorkspacesUserDataInput> = {}, editScript: (text: string) => string = (t) => t):{ code: number | null; calls: string; reports: string[]; answers: string | null; keyLeft: boolean; secretLeft: boolean; done: boolean } {
   const root = mkdtempSync(path.join(tmpdir(), "fx-ws-"));
   try {
     const c = config(over);
@@ -36,11 +36,12 @@ function run(fail = "", over: Partial<WorkspacesUserDataInput> = {}): { code: nu
       chmodSync(path.join(root, "bin", name), 0o755);
     };
     for (const name of ["apt-get", "systemctl", "sha256sum", "tar", "sleep"]) stub(name, "");
-    stub("curl", `for a in "$@"; do case "$a" in '{"stage"'*) echo "$a" >>'${root}/reports';; esac; done`);
+    // `editor-late`: the third name has no certificate the first two times it is asked.
+    stub("curl", `for a in "$@"; do case "$a" in '{"stage"'*) echo "$a" >>'${root}/reports';; https://editor.*) [ '${fail}' = editor-never ] && exit 35; if [ '${fail}' = editor-late ]; then echo x >>'${root}/tries'; [ $(wc -l <'${root}/tries') -le 2 ] && exit 35; fi;; esac; done`);
     stub("tailscale", `[ "$1" = status ] && echo '{"BackendState":"Running","Self":{"DNSName":"fx-0a1b2c3d.tail1234.ts.net."}}'`);
     // `node` is the kit's program here, and the real one for the one-liner that reads the tailnet name.
     stub("node", `case "$1" in -e) exec '${process.execPath}' "$@";; --version) echo v24.1.2;; host/*) [ "$3" = --answers ] && echo 'setup done' >'${root}/root/workspaces-setup-progress'; [ '${fail}' = "kit-$3" ] && exit 1;; esac`);
-    writeFileSync(path.join(root, "bootstrap"), move(scriptOf(c)));
+    writeFileSync(path.join(root, "bootstrap"), editScript(move(scriptOf(c))));
     const out = spawnSync("bash", [path.join(root, "bootstrap")], { env: { PATH: `${root}/bin:${process.env.PATH}` }, timeout: 30_000 });
     const read = (p: string): string => (existsSync(path.join(root, p)) ? readFileSync(path.join(root, p), "utf8") : "");
     return {
@@ -61,7 +62,8 @@ describe("the first-start script of a Workspaces server", () => {
   it("runs the steps in order, writes the answers, and reports ready only after the kit's check", () => {
     const out = run();
     expect(out.code, out.calls).toBe(0);
-    expect(out.reports).toEqual([...WORKSPACES_STAGE_NAMES.slice(0, 5).map((s) => `${s} started`), "ws-done started"]);
+    // A private server has no address to wait for.
+    expect(out.reports).toEqual(WORKSPACES_STAGE_NAMES.filter((s) => s !== "ws-address").map((s) => `${s} started`));
     expect(JSON.parse(out.answers!)).toEqual({ origin: "https://fx-0a1b2c3d.tail1234.ts.net", people: 3, proxy: "tailscale", agree: "yes", ownerCodeFingerprint: "c".repeat(64) });
     expect(out.calls).toMatch(/tailscale up --auth-key=file:\S+\.fx-tailscale-key --hostname=fx-0a1b2c3d/);
     expect(out.calls).not.toContain("tskey-auth-");
@@ -117,17 +119,35 @@ describe("the first-start script of a Workspaces server", () => {
     it("installs the tunnel, opens it only after setup, and tells the kit the three addresses", () => {
       const out = run("", { network });
       expect(out.code, out.calls).toBe(0);
-      expect(out.reports).toEqual([...WORKSPACES_STAGE_NAMES.slice(0, 5).map((s) => `${s} started`), "ws-done started"]);
+      expect(out.reports).toEqual(WORKSPACES_STAGE_NAMES.map((s) => `${s} started`));
       expect(JSON.parse(out.answers!)).toEqual({ origin: "https://w1.example.test", filesOrigin: "https://files.w1.example.test", editorOrigin: "https://editor.w1.example.test", people: 3, proxy: "public", agree: "yes", ownerCodeFingerprint: "c".repeat(64) });
-      // The certificate is new, so every name is waited for after the tunnel is up and before the kit's own check looks.
+      // The certificate is new, so every name is looked for before setup starts the sign-in code's time.
       const at = (part: string) => out.calls.indexOf(part);
       for (const host of ["w1.example.test", "files.w1.example.test", "editor.w1.example.test"]) {
-        expect(at(`-o /dev/null https://${host}/`), host).toBeGreaterThan(at("enable --now fx-tunnel.service"));
-        expect(at(`-o /dev/null https://${host}/`), host).toBeLessThan(at("cli.mjs check"));
+        expect(at(`-o /dev/null https://${host}/`), host).toBeGreaterThan(-1);
+        expect(at(`-o /dev/null https://${host}/`), host).toBeLessThan(at("setup --answers"));
       }
       expect(out.calls.indexOf("enable --now fx-tunnel.service")).toBeGreaterThan(out.calls.indexOf("setup --answers"));
       expect(out.calls).not.toContain(network.runToken);
       expect(out.calls).not.toContain("tailscale");
+    });
+
+    it("goes on looking until all three names answer, and only then sets Workspaces up", () => {
+      const out = run("editor-late", { network });
+      expect(out.code, out.calls).toBe(0);
+      expect(out.calls.split("\n").filter((l) => l.startsWith("sleep 30"))).toHaveLength(2);
+      expect(out.reports.at(-1)).toBe("ws-done started");
+    });
+
+    it("gives up after a day with the address step named, without setting up or opening the tunnel", () => {
+      const c = config({ network });
+      expect(scriptOf(c)).toContain("SECONDS + 86400");
+      // The day is shortened to nothing; everything else is the script as made.
+      const out = run("editor-never", { network }, (t) => t.replace("SECONDS + 86400", "SECONDS + 0"));
+      expect(out.code, out.calls).toBe(1);
+      expect(out.reports.at(-1)).toBe("ws-address failed");
+      expect(out.calls).not.toContain("setup --answers");
+      expect(out.calls).not.toContain("fx-tunnel.service");
     });
 
     it("holds the token in one root-only file and on no command line", () => {

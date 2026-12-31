@@ -9,7 +9,7 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
   let next = 0;
   const packs = new Map<string, { id: string; status: string; hosts: string[] }>();
   /** `allocated`: what the zone's certificate add-on allows. `stuck`: a delete is accepted and the pack stays. */
-  const state = { failOn: "", allocated: 100, stuck: false };
+  const state = { failOn: "", forbidOn: "", allocated: 100, stuck: false };
   const reply = (status: number, result: unknown) => new Response(JSON.stringify({ success: status < 300, result, errors: [] }), { status });
   const runToken = (id: string) => `invented-run-token-of-${id}`;
   const fetchImpl = (async (input: string, init: RequestInit) => {
@@ -21,10 +21,14 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
     const call = `${method} ${path}`;
     log.push(call);
     if (state.failOn && call.includes(state.failOn)) return reply(500, null);
+    if (state.forbidOn && call.includes(state.forbidOn)) return reply(403, null);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     // Another account of ours: it answers, and knows none of this account's zone or tunnels.
     if (path.startsWith("/accounts/") && !path.startsWith(`/accounts/${want.accountId}/`)) return reply(200, []);
     if (path === "/zones") return reply(200, url.searchParams.get("name") === want.domain ? [{ id: "z1" }] : []);
+    // One zone by its id, as the documented request. What the real service answers for a zone that is gone is not documented: here it is 404.
+    const one = /^\/zones\/([^/]+)$/.exec(path);
+    if (one && method === "GET") return one[1] === "z1" ? reply(200, { id: "z1" }) : reply(404, null);
     if (path === "/zones/z1/dns_records" && method === "GET") return reply(200, [...records.values()].filter((r) => r.name === url.searchParams.get("name")));
     if (path === "/zones/z1/dns_records") {
       if ([...records.values()].some((r) => r.name === body.name)) return reply(400, null);

@@ -43,10 +43,30 @@ export const getsWorkspaces = (): boolean => deployProfile() === "machines";
 export const TUNNEL_DOMAIN_ENV = "FX_TUNNEL_DOMAIN";
 export const TUNNEL_ACCOUNT_ID_ENV = "FX_TUNNEL_ACCOUNT_ID";
 export const TUNNEL_API_TOKEN_ENV = "FX_TUNNEL_API_TOKEN";
-/** How many advanced certificates the zone may hold before no new public address is offered. Cloudflare documents 100 per zone. */
+/**
+ * How many advanced certificates the zone may hold before no new public address is offered, one per public server. The default is set by DNS records, which run out first: a free zone made since
+ * September 2024 holds 200 records and each server takes three. Raise it only for a zone whose plan holds more records and whose certificate quota allows it.
+ */
 export const TUNNEL_CERT_LIMIT_ENV = "FX_TUNNEL_CERT_LIMIT";
-export const DEFAULT_CERT_LIMIT = 90;
+export const DEFAULT_CERT_LIMIT = 60;
 export const PUBLIC_ADDRESS_FULL_MESSAGE = "No more public addresses are available here right now. Choose Private only.";
+/** How many servers with a public address one account may hold, and how many it may ask for in a day: each takes a certificate from the one zone everybody shares. */
+export const TUNNEL_PER_ACCOUNT_ENV = "FX_TUNNEL_SERVERS_PER_ACCOUNT";
+export const TUNNEL_PER_DAY_ENV = "FX_TUNNEL_CREATES_PER_DAY";
+export function publicAddressLimits(env: Record<string, string | undefined> = process.env): { live: number; perDay: number } {
+  const read = (name: string, fallback: number): number => {
+    const n = Number(env[name]?.trim() || fallback);
+    return Number.isInteger(n) && n >= 0 ? n : fallback;
+  };
+  return { live: read(TUNNEL_PER_ACCOUNT_ENV, 3), perDay: read(TUNNEL_PER_DAY_ENV, 5) };
+}
+export const publicAddressAccountFull = (limit: number): string => `This account already has ${limit} or more servers with a public address. Delete one first, or choose Private only.`;
+export const publicAddressDailyLimit = (limit: number): string => `This account has asked for ${limit} or more public addresses in the last day. Try again tomorrow, or choose Private only.`;
+/** How long a server with a public address waits for its certificate before it is given up. */
+export const ADDRESS_WAIT_SECONDS = 24 * 60 * 60;
+/** "Try again" asks for a new certificate at most this often. */
+export const ADDRESS_RETRY_MINUTES = 30;
+
 export const TUNNEL_NOT_SET_MESSAGE ="A public address isn't set up here yet. Choose Private only.";
 
 const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
