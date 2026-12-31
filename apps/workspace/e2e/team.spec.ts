@@ -1469,18 +1469,29 @@ test.describe("Team app", () => {
     await page.clock.runFor(121_000);
     await expect.poll(() => mock.reads.filter((r) => r.endsWith("/lanes")).length).toBeGreaterThan(before);
     await expect(t(page, "tm-dial-select").first()).toHaveValue("act");
+    // Apply is held while the choice is the saved one, and says why; a different choice frees it.
+    await expect(t(page, "tm-dial-apply").nth(1)).toHaveAttribute("aria-disabled", "true");
+    await expect(t(page, "tm-dial-apply").nth(1)).toHaveAttribute("aria-describedby", /tm-dial-same-/);
     // Apply the middle one.
     await t(page, "tm-dial-select").nth(1).selectOption("act");
+    await expect(t(page, "tm-dial-apply").nth(1)).toHaveAttribute("aria-disabled", "false");
     await press(t(page, "tm-dial-apply").nth(1));
     await expect(t(page, "tm-live")).toHaveText("Dial saved.");
+    // The status sits in the same row as the button, only on that row, and is polite.
+    await expect(t(page, "tm-dial").nth(1).getByTestId("tm-dial-status")).toHaveText("Saved");
+    await expect(t(page, "tm-dial").nth(1).getByTestId("tm-dial-status")).toHaveAttribute("aria-live", "polite");
+    await expect(t(page, "tm-dial").nth(0).getByTestId("tm-dial-status")).toHaveText("");
+    await expect(t(page, "tm-dial-apply").nth(1)).toHaveAttribute("aria-disabled", "true");
     expect(mock.posts).toEqual([{ path: `/api/v1/repos/${REPO_A}/decision-settings/dial`, body: { decision_type: "engine_merge", disposition: "act" } }]);
     await expect(t(page, "tm-dial-select").nth(1)).toHaveValue("act");
     expect(await activeId(page)).toBe("tm-dial-apply");
     // A refusal.
     mock.dialStatus = 422;
     mock.dialCode = "validation_failed";
+    await t(page, "tm-dial-select").nth(2).evaluate((el: HTMLSelectElement) => { el.value = [...el.options].find((o) => o.value !== el.value)!.value; el.dispatchEvent(new Event("change", { bubbles: true })); });
     await press(t(page, "tm-dial-apply").nth(2));
     await expect(t(page, "tm-live")).toHaveText("That setting isn't allowed for this dial.");
+    await expect(t(page, "tm-dial").nth(2).getByTestId("tm-dial-status")).toHaveText("That setting isn't allowed for this dial.");
     await clean(page, errors);
   });
 
