@@ -30,6 +30,9 @@ const createBody = z.strictObject({
   name: z.string().regex(NAME).optional(),
   ssh_key_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   quoted: priceSchema,
+  // D#6: the machines profile only, where the server gets Workspaces. The full product refuses it.
+  // `network` absent means private only (Tailscale): a public address is never made without being asked for.
+  workspaces: z.strictObject({ network: z.enum(["tunnel", "tailscale"]).optional(), tailscale_auth_key: z.string().min(1).max(220).optional(), owner_code_sha256: z.string().length(64), people: z.number().int().min(1).max(100) }).optional(),
 });
 /** Scaleway offer names are upper case (`EM-A115X-SSD`) and longer than Hetzner's. */
 const SCALEWAY_TYPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
@@ -37,13 +40,13 @@ const PROVIDER = z.enum(["hetzner_cloud", "scaleway_elastic_metal"]).optional();
 const quoteQuery = z.strictObject({ server_type: z.string(), location: z.string().regex(LOCATION), provider: PROVIDER }).refine((q) => (q.provider === "scaleway_elastic_metal" ? SCALEWAY_TYPE : TYPE).test(q.server_type), { path: ["server_type"], message: "not a server type of this provider" });
 const catalogQuery = z.strictObject({ location: z.string().regex(LOCATION).optional(), provider: PROVIDER });
 const idParams = z.object({ id: z.string() });
-const deleteQuery = z.strictObject({ remove_projects: z.enum(["true", "false"]).optional() });
+const deleteQuery = z.strictObject({ remove_projects: z.enum(["true", "false"]).optional(), remove_anyway: z.enum(["true", "false"]).optional() });
 export const rebootResultSchema = z.object({ id: z.string().uuid(), status: z.string(), rebooting: z.literal(true) });
 export const keepResultSchema = z.object({ id: z.string().uuid(), status: z.literal("orphaned"), kept: z.literal(true), already_kept: z.boolean() });
 const listQuery = z.strictObject({ repo_id: z.string().regex(UUID).optional() });
 const deleteWithProjectBody = z.strictObject({ repo_id: z.string().regex(UUID), removal_pr: z.boolean() });
 const deleteWithProjectResult = z.object({ id: z.string().uuid(), repo_id: z.string().uuid(), status: z.literal("deleting") });
-export const deleteResultSchema = z.object({ id: z.string().uuid(), status: z.literal("deleted"), already_deleted: z.boolean() });
+export const deleteResultSchema = z.object({ id: z.string().uuid(), status: z.enum(["deleted", "removed"]), already_deleted: z.boolean() });
 
 export const serverQuoteSchema = priceSchema.extend({
   // A Scaleway price has up to 9 decimals; every Hetzner price fits this too, and the create body's `quoted` keeps the stricter MONEY.
@@ -81,6 +84,9 @@ export const serverSchema = z.object({
   status_at: z.string(),
   kept: z.boolean(),
   last_seen_at: z.string().nullable(),
+  network: z.enum(["tunnel", "tailscale"]).optional(),
+  address: z.string().optional(),
+  hetzner_number: z.string().optional(),
   job: z.object({ direction: z.enum(["park", "unpark"]), step: z.string(), failed_step: z.string().nullable(), cancel_requested: z.boolean() }).nullable(),
   boot: z.object({ stage: z.string(), status: z.enum(["started", "failed"]), error_class: z.enum(["stage_failed"]).nullable(), at: z.string(), stalled: z.boolean() }).nullable(),
   placed_projects: z.array(z.object({ repo_id: z.string().uuid(), name: z.string() })).optional(),
@@ -104,7 +110,7 @@ export const serverListSchema = z.object({ servers: z.array(serverSchema) });
 
 /** D#6: a verification run reads the page, and what it reads reaches a model: a machine's public address is left out. */
 const forViewer = <T extends { public_ipv4: string | null }>(ctx: RouteContext, server: T): T =>
-  ctx.principal.kind === "session" && ctx.principal.verify ? { ...server, public_ipv4: null } : server;
+  ctx.principal.kind === "session" && ctx.principal.verify ? { ...server, public_ipv4: null, address: undefined } : server;
 const serverCtx = (ctx: RouteContext): ServerCtx => ({ pool: ctx.pool, principal: { accountId: ctx.principal.accountId, userId: ctx.principal.userId, role: ctx.principal.role } });
 const CREATE_409 = "Error `server_creating`: another server is already being made for this account (any key); wait and try again.";
 const EXTRA = {
@@ -201,6 +207,7 @@ export const machineServerRoutes: RouteEntry[] = [
         const out = await createServer(serverCtx(ctx), {
           idempotencyKey: ctx.idempotencyKey, serverType: b.server_type, location: b.location, quoted: b.quoted,
           sshKeyId: b.ssh_key_id, ...(b.name === undefined ? {} : { name: b.name }),
+          ...(b.workspaces === undefined ? {} : { workspaces: { network: b.workspaces.network ?? "tailscale", ...(b.workspaces.tailscale_auth_key === undefined ? {} : { tailscaleAuthKey: b.workspaces.tailscale_auth_key }), ownerCodeSha256: b.workspaces.owner_code_sha256, people: b.workspaces.people } }),
         });
         if (out.reused) ctx.markReplayed?.();
         return out.server;
@@ -236,7 +243,9 @@ export const machineServerRoutes: RouteEntry[] = [
     description:
       "Session only, owner or admin. Safe to repeat: a repeat finishes what an earlier call left, and a server already deleted answers `already_deleted: true` without calling Hetzner. " +
       "Refused with 409 `projects_placed` while projects are placed on the server's runner, unless `remove_projects=true`, which first removes them (their cloud parts only: the server's disk takes the sandbox and snapshots with it). " +
-      "A server or firewall Hetzner no longer has counts as deleted. A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
+      "A server or firewall Hetzner no longer has counts as deleted. " +
+      "`remove_anyway=true` (machines profile only, else 422) is for a server we cannot reach: it deletes as usual where Hetzner can be asked, and where it cannot (dead, removed or other-project token, Hetzner not answering) it removes our public names, retires the row and answers `removed`: the server may still exist at Hetzner. " +
+      "A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
     minRole: "admin",
     idempotency: "never",
     rateClass: "write",
@@ -255,7 +264,7 @@ export const machineServerRoutes: RouteEntry[] = [
       // request made is failed (by its own `status_at`): a row that a run or another request owns, or one this request refused before marking, is left alone.
       let markedAt: string | undefined;
       try {
-        return await deleteManagedServer(serverCtx(ctx), id.toLowerCase(), { removeProjects: q.remove_projects === "true", onMarked: (at) => { markedAt = at; } });
+        return await deleteManagedServer(serverCtx(ctx), id.toLowerCase(), { removeProjects: q.remove_projects === "true", removeAnyway: q.remove_anyway === "true", onMarked: (at) => { markedAt = at; } });
       } catch (err) {
         const mapped = mapError(err);
         if (markedAt !== undefined) await markDeleteFailed(serverCtx(ctx), id.toLowerCase(), mapped instanceof ApiError ? mapped.code : "delete_failed", markedAt);

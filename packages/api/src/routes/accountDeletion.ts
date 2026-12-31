@@ -2,7 +2,8 @@ import { z } from "zod";
 import { cancelAccountDeletion, DELETION_GRACE_DAYS, requestAccountDeletion, type DeletionResult } from "@fx/billing";
 import { ForbiddenError } from "@fx/core/src/tenancy/errors.js";
 import { reportError } from "@fx/telemetry";
-import { ApiError, ConfirmationMismatchError, DeletionBillingUnconfirmedError, DeletionChangedError, DeletionPendingError, NoDeletionPendingError, ReauthRequiredError } from "../errors.js";
+import { ApiError, ConfirmationMismatchError, DeletionBillingUnconfirmedError, DeletionChangedError, DeletionPendingError, NoDeletionPendingError, PublicServersExistError, ReauthRequiredError } from "../errors.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import type { RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { EXPORT_MAX_SESSION_AGE_MS } from "../account/export.js";
@@ -35,6 +36,8 @@ function refusal(r: Extract<DeletionResult, { ok: false }>["reason"]): Error {
   switch (r) {
     case "deletion_pending":
       return new DeletionPendingError();
+    case "public_servers_exist":
+      return new PublicServersExistError();
     case "stripe_unconfirmed":
       return new DeletionBillingUnconfirmedError();
     case "deletion_changed":
@@ -70,8 +73,8 @@ export const accountDeletionRoutes: RouteEntry[] = [
       "`deletion_confirm_text` of `GET /api/v1/account` (422 `confirmation_mismatch` otherwise; nothing is changed). At most 5 an hour per account. " +
       `Starts a ${DELETION_GRACE_DAYS}-day window: the account is paused, the model key, Vercel token and Hetzner token are removed (a part that failed says so; use disconnect-all to retry it), ` +
       "the Stripe subscription is set to end with its paid period, and one `account.delete_requested` audit row is written. Nothing on GitHub is removed: `installations` lists them with GitHub's own page. " +
-      "409 `deletion_pending` when a request is already open (nothing is changed); 502 `internal_error` when billing refused the change (nothing is changed, try again); 502 `billing_unconfirmed` when billing did not answer: the deletion IS pending, and cancelling it undoes whatever billing applied.",
-    extraResponses: { "409": "Error `deletion_pending`.", "422": "Error `confirmation_mismatch`.", "502": "Error `internal_error` (nothing changed) or `billing_unconfirmed` (the deletion is pending)." },
+      "409 `public_servers_exist` while a server with a public address is not deleted (nothing is changed); 409 `deletion_pending` when a request is already open (nothing is changed);502 `internal_error` when billing refused the change (nothing is changed, try again); 502 `billing_unconfirmed` when billing did not answer: the deletion IS pending, and cancelling it undoes whatever billing applied.",
+    extraResponses: { "409": "Error `deletion_pending` or `public_servers_exist`.", "422": "Error `confirmation_mismatch`.", "502": "Error `internal_error` (nothing changed) or `billing_unconfirmed` (the deletion is pending)." },
     principals: ["session"],
     minRole: "owner",
     idempotency: "never",
@@ -82,6 +85,10 @@ export const accountDeletionRoutes: RouteEntry[] = [
       const { accountId, userId, sessionStartMs } = ctx.principal;
       if (sessionStartMs === undefined || accountDeletionDeps.now() - sessionStartMs > EXPORT_MAX_SESSION_AGE_MS) throw new ReauthRequiredError("sign in again to delete the account");
       const body = input.body as z.infer<typeof requestBodySchema>;
+      // D#6: the Hetzner token goes with the request, so a server with a public address could not be deleted afterwards and its names would stay.
+      const publicServers = await withTenant(ctx.pool, accountId, userId, async (c) =>
+        (await c.query("SELECT 1 FROM managed_servers WHERE account_id = $1 AND net_domain IS NOT NULL AND status <> 'deleted' LIMIT 1", [accountId])).rowCount);
+      if (publicServers) throw new PublicServersExistError();
       const result = await requestAccountDeletion({ pool: accountDeps.getPlatformOpsPool(), principal: { accountId, userId } }, { accountId, confirm: body.confirm, stripe: billingLinkDeps.getStripe });
       if (!result.ok) throw refusal(result.reason);
       // The window is open. Removing the keys is the same set as disconnect-all; a failure here never undoes the request, and the person sees each part's result.

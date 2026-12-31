@@ -42,7 +42,8 @@ async function serve(page: Page, signedIn = true): Promise<Seen> {
     const res = await route.fetch();
     return route.fulfill({ response: res, json: { ...(await res.json()), is_admin: true, workspace_access: "open", deploy_profile: "machines" } });
   });
-  await answer("/api/entitlements/me", { default: "allow", entitlements: {}, surfaces: { machines: true, engine: false, pipeline: false }, engine_new: false, engine_app: false });
+  // `servers_new: false`: what a server would be built from is not set, so none is offered.
+  await answer("/api/entitlements/me", { default: "allow", entitlements: {}, surfaces: { machines: true, engine: false, pipeline: false }, engine_new: false, engine_app: false, servers_new: false });
   await answer("/api/v1/account", fx("getAccount", "200-ok.json"));
   await answer("/api/v1/account/notices", { notices: [] });
   await answer("/api/v1/machine-credentials/hetzner", fx("getHetznerCredential", "200-connected.json"));
@@ -51,7 +52,8 @@ async function serve(page: Page, signedIn = true): Promise<Seen> {
   return seen;
 }
 
-const app = (page: Page) => page.locator('#windows-container .fulc-window[data-app-id="runners"]');
+const answer = (page: Page, path: string, json: unknown) => page.route((u) => u.pathname === path, (route) => route.fulfill({ json }));
+const app = (page: Page) =>page.locator('#windows-container .fulc-window[data-app-id="runners"]');
 const ids = (page: Page) => page.evaluate(() => (window as unknown as { FULCApps: { ids(): string[] } }).FULCApps.ids().sort());
 const allowed = (calls: string[]) => calls.filter((c) => { const [method, path] = c.split(" "); return !machinesAllowsRequest(method!, path!); });
 
@@ -66,7 +68,7 @@ test.describe("machines-only deployment", () => {
     await expect(page).toHaveTitle(NAME);
     await expect(app(page).getByRole("tab")).toHaveText(["Servers"]);
     await expect(app(page).getByTestId("runners-server")).toHaveCount(2);
-    await expect(app(page).getByTestId("runners-srv-closed")).toHaveText("New servers are not offered here yet. What you already have keeps working.");
+    await expect(app(page).getByTestId("runners-srv-closed")).toHaveText("New servers can't be made here yet: the Workspaces download isn't set up.");
 
     // Nothing on a card leads to a runner, a sign-in on the server, a project or stop and start.
     for (const id of ["runners-srv-stop", "runners-srv-start", "runners-srv-signout", "runners-srv-gh-signout", "runners-srv-place", "runners-srv-switch", "runners-srv-remove", "runners-srv-move", "runners-srv-projects", "runners-signin", "runners-gh", "runners-srv-create"]) {
@@ -104,6 +106,69 @@ test.describe("machines-only deployment", () => {
     await expect(page.locator('#windows-container .fulc-window[data-app-id="account"]').getByTestId("ac-delete-button")).toBeAttached();
 
     expect(allowed(seen.calls), "calls this deployment refuses").toEqual([]);
+  });
+
+  test("a public address is greyed out with its reason until it is offered, then chosen first with what it means", async ({ page }) => {
+    for (const offered of [false, true]) {
+      await serve(page);
+      await page.route((u) => u.pathname === "/api/entitlements/me", (route) => route.fulfill({ json: { default: "allow", entitlements: {}, surfaces: { machines: true, engine: false, pipeline: false }, engine_new: false, engine_app: false, servers_new: true, servers_public: offered } }));
+      await answer(page, "/api/v1/machine-servers/catalog", fx("getHetznerCatalog", "200-fsn1.json"));
+      await answer(page, "/api/v1/machine-servers/quote", fx("quoteHetznerServer", "200-cx32-fsn1.json"));
+      await page.goto("/");
+      await waitForDesktop(page);
+      await app(page).getByTestId("runners-srv-create").click();
+      // The dialog is not inside the app's window.
+      const form = page.getByTestId("runners-ws-form");
+      const key = page.getByTestId("runners-ws-key");
+      const tunnel = page.getByTestId("runners-ws-net-tunnel");
+      const risk = form.getByText("Cloudflare and whoever holds our Cloudflare account");
+      if (offered) {
+        await expect(tunnel).toBeChecked();
+        await expect(risk).toBeVisible();
+        await expect(key).toHaveCount(0);
+        await page.getByTestId("runners-ws-net-tailscale").check();
+        await expect(key).toBeVisible();
+        await expect(risk).toHaveCount(0);
+      } else {
+        await expect(tunnel).toBeDisabled();
+        await expect(form).toContainText("A public address isn't available here yet.");
+        await expect(key).toBeVisible();
+      }
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  });
+
+  test("a server we cannot reach offers a second choice that names it and its number and never says it is deleted", async ({ page }) => {
+    await serve(page);
+    const one = { ...(servers()[0] as Record<string, unknown>), runner_id: null, placed_projects: [], name: "lost-one", hetzner_number: "4711" };
+    let listed = [one];
+    await page.route((u) => u.pathname === "/api/v1/machine-servers", (route) => route.fulfill({ json: { servers: listed } }));
+    const asked: string[] = [];
+    await page.route((u) => u.pathname === "/api/v1/machine-servers/" + one["id"], (route) => {
+      const url = new URL(route.request().url());
+      asked.push(route.request().method() + " " + url.search);
+      if (url.searchParams.get("remove_anyway") !== "true") return route.fulfill({ status: 409, json: { error: { code: "server_not_in_token_project", message: "no" } } });
+      listed = [];
+      return route.fulfill({ json: { id: one["id"], status: "removed", already_deleted: false } });
+    });
+    await page.goto("/");
+    await waitForDesktop(page);
+    await expect(app(page).getByTestId("runners-srv-remove-anyway")).toHaveCount(0);
+    await app(page).getByTestId("runners-srv-delete").click();
+    await page.getByTestId("runners-del-name").fill("lost-one");
+    await page.getByTestId("runners-confirm-yes").click();
+    await expect(page.getByTestId("runners-confirm-error")).toBeVisible();
+    await page.getByTestId("runners-confirm-cancel").click();
+
+    await app(page).getByTestId("runners-srv-remove-anyway").click();
+    const words = page.getByTestId("runners-remove-anyway-words");
+    await expect(words).toContainText("We could not reach this server at Hetzner. It may still be running and cost money there.");
+    await expect(words).toContainText("lost-one, and its number, 4711");
+    await page.getByTestId("runners-del-name").fill("lost-one");
+    await page.getByTestId("runners-confirm-yes").click();
+    await expect(app(page).getByTestId("runners-removed-note")).toHaveText("Removed here. lost-one (number 4711) may still be running at Hetzner and cost money. Delete it in the Hetzner Console.");
+    await expect(app(page).getByTestId("runners-server")).toHaveCount(0);
+    expect(asked).toEqual(["DELETE ", "DELETE ?remove_anyway=true"]);
   });
 
   test("the sign-in page carries the deployment's own name", async ({ page }) => {

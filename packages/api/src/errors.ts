@@ -74,6 +74,13 @@ export class DeletionPendingError extends ApiError {
   }
 }
 
+/** D#6: the names of a server's public address are ours to remove, and only deleting the server removes them. */
+export class PublicServersExistError extends ApiError {
+  constructor(message = "delete the servers that have a public address first, then delete the account") {
+    super(409, "public_servers_exist", message);
+  }
+}
+
 /** PH-3.13 H6c: there is no open deletion request to cancel. */
 export class NoDeletionPendingError extends ApiError {
   constructor(message = "this account has no deletion request to cancel") {

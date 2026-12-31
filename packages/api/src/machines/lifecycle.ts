@@ -1,10 +1,13 @@
 import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
-import { RunnerHttpError, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
+import { MachineOpsError } from "@fx/model-connection";
+import { RunnerHttpError,revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { ApiError } from "../errors.js";
-import { machineServerDeps, toApiError, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
+import { WORKSPACES_TIMEOUT_SECONDS, getsWorkspaces } from "./workspaces.js";
+import { machineServerDeps, toApiError, tunnelConfigFor, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
+import { answersFromOutside, removeTunnel } from "./tunnel.js";
 
 /**
  * D#845 MC-7: what happens to a server after it is made. Three jobs, none of them in a request that a person waits on, except Delete, which is the person's own act.
@@ -28,14 +31,29 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface StatusRow {
   status: string; provider_server_id: string | null; create_action_id: string | null; runner_id: string | null; age_seconds: number; heartbeated: boolean; model_auth_present: boolean | null;
+  boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null;
 }
+
+/**
+ * D#6: what is known about a Workspaces server, which has no runner. Its `ws-done` says setup finished. A private-only server can be reached by nothing outside its owner's network, so that is all there
+ * is. A public address is ready only once it has also answered from here. Null while neither is so and no step has failed.
+ */
+async function workspacesVerdict(id: string, row: { runner_id: string | null; boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null }): Promise<{ to: "ready" | "failed"; failure: string | null } | null> {
+  if (!getsWorkspaces() || row.runner_id !== null) return null;
+  if (row.boot_stage === "ws-done") {
+    return row.net_domain === null || (await answersFromOutside(id, row.net_domain, machineServerDeps.publicFetch)) ? { to: "ready", failure: null } : null;
+  }
+  return row.boot_stage_status === "failed" ? { to: "failed", failure: "workspaces_step_failed" } : null;
+}
+/** Why a Workspaces server that ran out of time did. */
+const silentOrUnreachable = (bootStage: string | null): string => (bootStage === "ws-done" ? "workspaces_unreachable" : "workspaces_silent");
 
 /** One look at one server. `final` is true once the worker has nothing more to do; `delaySeconds` is how long it sleeps before the next look. */
 export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{ final: boolean; status: string; delaySeconds: number }> {
   const { accountId, userId } = ctx.principal;
   const read = () => withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<StatusRow>(
     `SELECT s.status, s.provider_server_id, s.create_action_id, s.runner_id, extract(epoch FROM now() - s.created_at)::float8 AS age_seconds,
-            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present
+            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain
        FROM managed_servers s LEFT JOIN runners r ON r.account_id = s.account_id AND r.id = s.runner_id
       WHERE s.account_id = $1 AND s.id = $2`, [accountId, serverId])).rows[0]);
   /** Moves the status only from the one the worker saw, so a delete that began in between is never overwritten. */
@@ -49,6 +67,11 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
     const to = row.model_auth_present ? "ready" : "needs_claude_login";
     await move(row.status, to);
     return { final: true, status: to, delaySeconds: 0 };
+  }
+  const said = await workspacesVerdict(serverId, row);
+  if (said !== null) {
+    await move(row.status, said.to, said.failure);
+    return { final: true, status: said.to, delaySeconds: 0 };
   }
   if (row.provider_server_id !== null && (row.status === "creating" || row.status === "booting")) {
     const providerId = Number(row.provider_server_id);
@@ -71,8 +94,9 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
   }
   const now = await read();
   if (!now || FINAL.has(now.status)) return { final: true, status: now?.status ?? "deleted", delaySeconds: 0 };
-  if (now.age_seconds > REGISTRATION_TIMEOUT_SECONDS) {
-    await move(now.status, "failed", "registration_timeout");
+  const workspaces = getsWorkspaces() && now.runner_id === null;
+  if (now.age_seconds > (workspaces ? WORKSPACES_TIMEOUT_SECONDS : REGISTRATION_TIMEOUT_SECONDS)) {
+    await move(now.status, "failed", workspaces ? silentOrUnreachable(now.boot_stage) : "registration_timeout");
     return { final: true, status: "failed", delaySeconds: 0 };
   }
   return { final: false, status: now.status, delaySeconds: now.age_seconds < 300 ? 15 : 60 };
@@ -179,11 +203,19 @@ export interface DeleteInput {
   fromRun?: boolean;
   /** Called with the `status_at` text of this call's own mark, when it made one. The route uses it to fail only that mark. */
   onMarked?: (markedAt: string) => void;
+  /** D#6, machines profile: "Remove it here anyway". Deleted as usual where Hetzner can be asked; where it cannot, our names are removed and the row is retired without saying the server is gone. */
+  removeAnyway?: boolean;
 }
-export interface DeleteResult { id: string; status: "deleted"; already_deleted: boolean }
+/** `removed`: taken off the account without being able to ask Hetzner, so the server may still be there. */
+export interface DeleteResult { id: string; status: "deleted" | "removed"; already_deleted: boolean }
+
+/** The ways Hetzner's side of a delete can be out of reach: the token is dead, gone or another project's, Hetzner does not answer, or what is there cannot be shown to be ours. */
+const UNREACHED_CODES = new Set(["credential_changed", "credential_invalid", "server_not_in_token_project", "not_an_orphan", "not_connected"]);
+const cannotReach = (e: unknown): boolean =>
+  e instanceof HetznerError || e instanceof MachineOpsError || (e instanceof ApiError && (UNREACHED_CODES.has(e.code) || e.code.startsWith("hetzner_")));
 interface DeleteRow {
   status: string; credential_id: string; provider_server_id: string | null; provider_firewall_id: string | null; runner_id: string | null; provisioning_token_id: string | null;
-  failure_code: string | null; idempotency_key: string | null; run_owned: boolean;
+  failure_code: string | null; idempotency_key: string | null; run_owned: boolean; net_domain: string | null;
 }
 
 /** Owner or admin (the route enforces it, and opening the token checks it again). Returns once the server and its firewall are gone from Hetzner and the row says so. */
@@ -192,7 +224,7 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   const { accountId, userId } = ctx.principal;
   const inTx = <T>(f: (c: import("pg").PoolClient) => Promise<T>): Promise<T> => withTenant(ctx.pool, accountId, userId, f);
   const row = await inTx(async (c) => (await c.query<DeleteRow>(
-    `SELECT status, credential_id, provider_server_id, provider_firewall_id, runner_id, provisioning_token_id, failure_code, idempotency_key,
+    `SELECT status, credential_id, provider_server_id, provider_firewall_id, runner_id, provisioning_token_id, failure_code, idempotency_key, net_domain,
             (status = 'deleting' AND status_at > now() - make_interval(mins => $3::int)) AS run_owned FROM managed_servers WHERE account_id = $1 AND id = $2`, [accountId, id, DELETE_RUN_MAX_MINUTES])).rows[0]);
   if (!row) throw new ApiError(404, "not_found", "no such server");
   if (row.status === "deleted") return { id, status: "deleted", already_deleted: true };
@@ -209,12 +241,20 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   // While the create is still running there is nothing to delete here, and a delete now would leave the server it is about to make without a row. A create that was killed
   // (a timeout, a crash, a deploy) leaves the row `creating` with no id and no lock held: then Delete goes on and finds the server by its label.
   if (row.status === "creating" && row.provider_server_id === null && (await createInFlight(ctx, row.idempotency_key))) throw new ApiError(409, "server_creating", "This server is still being created. Try again in a minute");
+  if (input.removeAnyway && !getsWorkspaces()) throw new ApiError(422, "validation_failed", "This deployment doesn't remove a server without deleting it.");
+  // D#6: set once Hetzner turns out to be out of reach; nothing more is asked of it after that.
+  let unreached = false;
+  const orUnreached = (e: unknown): void => {
+    if (!input.removeAnyway || !cannotReach(e)) throw toApiError(e);
+    unreached = true;
+  };
   const ownedBy = (l: { labels: Record<string, string> }): boolean => l.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && l.labels["fx-server"] === id;
   const byLabel = row.provider_server_id === null && row.provider_firewall_id === null && row.provisioning_token_id !== null && (row.status === "creating" || row.status === "deleting" || row.failure_code === "cleanup_failed");
 
   // An orphan that is linked to a Hetzner server: the sweep found it by our label, but the label may have been taken off since. A server that no longer says it is ours is not
   // deleted from here, by either route (this one and delete-orphan). Gone at Hetzner is fine (404 is done).
-  if (row.status === "orphaned" && row.provider_server_id !== null) {
+  const checkOrphan = async (): Promise<void> => {
+    if (row.status !== "orphaned" || row.provider_server_id === null) return;
     // A live row of this account holds the same Hetzner server (a token reconnect can leave the real machine behind a second, orphaned row): the real row owns it, and Delete on the copy would kill the machine.
     const holder = await inTx((c) => c.query(
       `SELECT 1 FROM managed_servers WHERE account_id = $1 AND provider_server_id = $2 AND id <> $3 AND status NOT IN ('deleted', 'orphaned') LIMIT 1`, [accountId, row.provider_server_id, id]));
@@ -242,9 +282,12 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
     }
   }
 
+  await checkOrphan().catch(orUnreached);
+
   // 0. The token. The server belongs to the Hetzner project of the credential that made it; another token (or none) must never be used to delete it. This is checked before anything
   // is changed (projects, runner, token), so a refusal leaves everything as it was and the person can connect the right token and try again.
-  if (row.provider_server_id !== null || row.provider_firewall_id !== null || byLabel || snapshots.length > 0) await ensureCredential(ctx, { id, credential_id: row.credential_id, provider_server_id: row.provider_server_id });
+  // orUnreached rethrows everything but "we cannot reach Hetzner" on a removal the person asked for anyway.
+  if (!unreached && (row.provider_server_id !== null || row.provider_firewall_id !== null || byLabel || snapshots.length > 0)) await ensureCredential(ctx, { id, credential_id: row.credential_id, provider_server_id: row.provider_server_id }).then(() => {}, orUnreached);
 
   // 1. Projects. A server whose runner holds a placement is not deleted unless the person said to remove them too.
   if (row.runner_id !== null) {
@@ -273,7 +316,7 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   if (row.provisioning_token_id !== null) await revokeQuietly(() => revokeProvisioningToken(deps, ctx.principal, row.provisioning_token_id!));
 
   // 3. Hetzner: the server, then the firewall (Hetzner refuses to delete a firewall that is still applied). A 404 on either is deleted.
-  if (row.provider_server_id !== null || row.provider_firewall_id !== null || byLabel) {
+  if (!unreached && (row.provider_server_id !== null || row.provider_firewall_id !== null || byLabel)) {
     try {
       const door = row.provider_server_id !== null ? (f: (client: HetznerClient) => Promise<void>) => withHetznerServerClient(ctx, row.provider_server_id!, f) : (f: (client: HetznerClient) => Promise<void>) => withHetznerClient(ctx, f);
       // A row with a Hetzner server id opens the token for that server through the machine-ops reader, which refuses an id that is not this account's.
@@ -297,14 +340,14 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
         }
         for (const firewallId of firewalls) await client.deleteFirewall(firewallId);
       });
-    } catch (e) {
-      throw toApiError(e);
+    } catch (e) { // fx-swallow-ok: orUnreached rethrows all but "Hetzner cannot be reached" on a removal asked for anyway
+      orUnreached(e);
     }
   }
 
   // 3b. The snapshots (MC-6a2). Only an image id the account's own rows hold for THIS server, and only while it still carries this server's label: an image that lost it is no longer ours to delete, and its row is retired
   // without touching it. A 404 is gone. A repeat finds the rows already marked and does nothing; a failure leaves the rest for the next try (the row is still `deleting` or unchanged).
-  if (snapshots.length > 0) {
+  if (!unreached && snapshots.length > 0) {
     try {
       await withHetznerClient(ctx, async (client) => {
         for (const snap of snapshots) {
@@ -316,6 +359,15 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
           await inTx((c) => c.query("UPDATE machine_snapshots SET deleted_at = now() WHERE account_id = $1 AND server_id = $2 AND id = $3 AND deleted_at IS NULL", [accountId, id, snap.id]));
         }
       });
+    } catch (e) { // fx-swallow-ok: orUnreached rethrows all but "Hetzner cannot be reached" on a removal asked for anyway
+      orUnreached(e);
+    }
+  }
+
+  // 3c. D#6: the public address. After the server, so that a delete stopped by Cloudflare leaves nothing billed; the row is not `deleted` until the names are gone, and Delete can be pressed again.
+  if (row.net_domain !== null) {
+    try {
+      await removeTunnel(tunnelConfigFor(row.net_domain), id, machineServerDeps.cloudflareFetch);
     } catch (e) {
       throw toApiError(e);
     }
@@ -323,10 +375,14 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
 
   // 4. The row and the audit entry, together.
   await inTx(async (c) => {
-    await c.query(`UPDATE managed_servers SET status = 'deleted', status_at = now(), deleted_at = now(), deleted_by = $3 WHERE account_id = $1 AND id = $2 AND status <> 'deleted'`, [accountId, id, userId]);
-    await c.query("SELECT audit_write('server.deleted', $1::jsonb)", [JSON.stringify({ server_id: id })]);
+    const retired = await c.query(`UPDATE managed_servers SET status = 'deleted', status_at = now(), deleted_at = now(), deleted_by = $3 WHERE account_id = $1 AND id = $2 AND status <> 'deleted'`, [accountId, id, userId]);
+    // Another request finished first: its audit row stands.
+    if (retired.rowCount !== 1) return;
+    await c.query("SELECT audit_write($1, $2::jsonb)", unreached
+      ? ["server.removed_unconfirmed", JSON.stringify({ server_id: id, hetzner_id: row.provider_server_id })]
+      : ["server.deleted", JSON.stringify({ server_id: id })]);
   });
-  return { id, status: "deleted", already_deleted: false };
+  return { id, status: unreached ? "removed" : "deleted", already_deleted: false };
 }
 
 /**
@@ -345,6 +401,17 @@ async function rebindToCredential(ctx: ServerCtx, row: { id: string; credential_
   });
 }
 
+/** The sweep's removal of a server's public names: false, and reported, when it could not be done this time. */
+async function removeAddress(serverId: string, netDomain: string): Promise<boolean> {
+  try {
+    await removeTunnel(tunnelConfigFor(netDomain), serverId, machineServerDeps.cloudflareFetch);
+    return true;
+  } catch (e) {
+    reportError(e, { stage: "machine_server.sweep_public_address", route: "sweep" });
+    return false;
+  }
+}
+
 /** Hetzner's side of what the sweep found. */
 export interface SweepResult { orphaned: number; deleted: number }
 
@@ -358,8 +425,8 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
     // Ours means both labels, checked here as well as asked of Hetzner: nothing else in the project is looked at again.
     const mine = (await client.listServers({ labelSelector: `${MANAGED_LABEL}=${MANAGED_LABEL_VALUE}` })).filter((s) => s.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE);
     // PH-4.10a: every row of the account, of any credential: a token reconnect leaves the account's servers on the old credential's rows, and they are still held.
-    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean }>(
-      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
+    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean; boot_stage: string | null; boot_stage_status: string | null; overdue: boolean; net_domain: string | null }>(
+      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old, boot_stage, boot_stage_status, created_at < now() - interval '${WORKSPACES_TIMEOUT_SECONDS} seconds' AS overdue, net_domain FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
     const rows = all.filter((r) => r.credential_id === credentialId);
     const listed = new Set(mine.map((s) => String(s.id)));
     let orphaned = 0;
@@ -400,6 +467,11 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
           `UPDATE managed_servers SET status = 'orphaned', status_at = now(), deleted_at = NULL, deleted_by = NULL, kept_at = NULL, kept_by = NULL, provider_server_id = $3
             WHERE account_id = $1 AND id = $2 AND status = 'deleted'`, [accountId, held.id, sid]));
         orphaned += back.rowCount ?? 0;
+      } else if (getsWorkspaces() && held.runner_id === null && held.provider_server_id !== null && ["creating", "booting", "installing", "registering"].includes(held.status)) {
+        // D#6: the status worker was lost (this site was down, or its run ended). Hetzner still lists the server, so it is billed: the row is settled here and says so.
+        const said = (await workspacesVerdict(held.id, held)) ?? (held.overdue ? { to: "failed", failure: silentOrUnreachable(held.boot_stage) } : null);
+        if (said !== null) await withTenant(ctx.pool, accountId, userId, (c) => c.query(
+          `UPDATE managed_servers SET status = $4, failure_code = $5, status_at = now() WHERE account_id = $1 AND id = $2 AND status = $3`, [accountId, held.id, held.status, said.to, said.failure]));
       } else if (held.status === "creating" && held.provider_server_id === null && held.old) {
         // A create that was killed after its row was inserted (the request limit is far below ten minutes): the server it made is stamped on the row, which says so, and Delete can remove it.
         await withTenant(ctx.pool, accountId, userId, (c) => c.query(
@@ -418,11 +490,20 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
       try { await client.getServer(Number(r.provider_server_id)); continue; } catch (e) {
         if (!(e instanceof HetznerError && e.code === "not_found")) throw e;
       }
+      // D#6: its public names go first. A failure leaves the row as it was for the next sweep.
+      if (r.net_domain !== null && !(await removeAddress(r.id, r.net_domain))) continue;
       // The machine is gone, so its runner is revoked before the row says so (a failure leaves the row as it was for the next sweep).
       if (r.runner_id !== null) await revokeQuietly(() => revokeRunner(runnerDeps(ctx), ctx.principal, r.runner_id!), true);
       const gone = await withTenant(ctx.pool, accountId, userId, (c) => c.query(
         `UPDATE managed_servers SET status = 'deleted', status_at = now(), deleted_at = now() WHERE account_id = $1 AND id = $2 AND status <> 'deleted'`, [accountId, r.id]));
       deleted += gone.rowCount ?? 0;
+    }
+    // D#6: a create that was killed after it asked for a tunnel, and whose server never appeared: the names are removed and the row says it failed, so that nothing is left public.
+    for (const r of rows) {
+      if (r.net_domain === null || r.provider_server_id !== null || !r.overdue || !["creating", "failed"].includes(r.status) || mine.some((s) => s.labels["fx-server"] === r.id)) continue;
+      if (!(await removeAddress(r.id, r.net_domain))) continue;
+      await withTenant(ctx.pool, accountId, userId, (c) => c.query(
+        `UPDATE managed_servers SET status = 'failed', failure_code = 'create_failed', status_at = now() WHERE account_id = $1 AND id = $2 AND status = 'creating' AND provider_server_id IS NULL`, [accountId, r.id]));
     }
     await markOrphanSnapshots(ctx, client, credentialId);
     await deleteStrayEphemeralKeys(client, accountId, all);

@@ -43,6 +43,7 @@ const DELETE_SENTENCES = {
   insufficient_role: "Only an owner can delete the account.",
   confirmation_mismatch: "That is not the text we asked for.",
   deletion_pending: "This account is already waiting to be deleted.",
+  public_servers_exist: "Delete your servers that have a public address first, in Machines. Then delete the account.",
   billing_unconfirmed: "The deletion is pending, but we could not confirm billing. Cancel it from the banner to undo it, or leave it.",
   no_deletion_pending: "There is no deletion to cancel.",
 };

@@ -76,6 +76,15 @@ export {
   type IssuedServerToken,
   type UserDataInput,
 } from "./userData.js";
+export {
+  KIT_URL,
+  NODE_PIN,
+  OWNER_CODE_SHA256,
+  TAILSCALE_AUTH_KEY,
+  WORKSPACES_STAGE_NAMES,
+  renderWorkspacesUserData,
+  type WorkspacesUserDataInput,
+} from "./workspacesUserData.js";
 export { hashBootReportSecret, newBootReportSecret } from "./bootReport.js";
 export {
   mintServerProvisioningToken,

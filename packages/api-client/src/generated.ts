@@ -2095,6 +2095,9 @@ export interface Operations {
         status_at: string;
         kept: boolean;
         last_seen_at: string | null;
+        network?: "tunnel" | "tailscale";
+        address?: string;
+        hetzner_number?: string;
         job: ({
           direction: "park" | "unpark";
           step: string;
@@ -2133,6 +2136,12 @@ export interface Operations {
         monthly_gross: string;
         ipv4_monthly_gross: string;
       };
+      workspaces?: {
+        network?: "tunnel" | "tailscale";
+        tailscale_auth_key?: string;
+        owner_code_sha256: string;
+        people: number;
+      };
     };
     response: {
       id: string;
@@ -2159,6 +2168,9 @@ export interface Operations {
       status_at: string;
       kept: boolean;
       last_seen_at: string | null;
+      network?: "tunnel" | "tailscale";
+      address?: string;
+      hetzner_number?: string;
       job: ({
         direction: "park" | "unpark";
         step: string;
@@ -2282,6 +2294,9 @@ export interface Operations {
       status_at: string;
       kept: boolean;
       last_seen_at: string | null;
+      network?: "tunnel" | "tailscale";
+      address?: string;
+      hetzner_number?: string;
       job: ({
         direction: "park" | "unpark";
         step: string;
@@ -2311,11 +2326,12 @@ export interface Operations {
     };
     query: {
       remove_projects?: "true" | "false";
+      remove_anyway?: "true" | "false";
     };
     body: undefined;
     response: {
       id: string;
-      status: "deleted";
+      status: "deleted" | "removed";
       already_deleted: boolean;
     };
   };
@@ -2352,7 +2368,7 @@ export interface Operations {
     body: undefined;
     response: {
       id: string;
-      status: "deleted";
+      status: "deleted" | "removed";
       already_deleted: boolean;
     };
   };
@@ -9520,7 +9536,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: ["id"],
-    queryParams: ["remove_projects"],
+    queryParams: ["remove_projects","remove_anyway"],
     hasBody: false,
   },
   rebootHetznerServer: {
