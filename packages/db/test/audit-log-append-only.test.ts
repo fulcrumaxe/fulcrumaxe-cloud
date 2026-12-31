@@ -626,6 +626,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1270_boot_report_workspaces_stages.sql',
         // 1271 (D#6) adds columns on 1035's managed_servers, so it goes with them.
         '1271_server_tunnel_home.sql',
+        // 1274 (D#6) adds columns and a policy on the same table.
+        '1274_server_refusal_and_written_off_names.sql',
         // 1233 (D#7) restates 1217's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
         '1233_receipt_reviews.sql',
         // 1240 restates role_settings' and agent_runs' model checks, and 0645 (held back) adds the first of them, so it goes after them.

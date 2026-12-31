@@ -65,6 +65,7 @@ describe("remove it here anyway", () => {
     expect([stuckDeleting({ state: "deleting", statusAt: "2026-12-31T00:00:00Z" }, Date.parse("2026-12-31T00:31:00Z")), stuckDeleting({ state: "deleting", statusAt: "2026-12-31T00:00:00Z" }, Date.parse("2026-12-31T00:29:00Z"))]).toEqual([true, false]);
     expect(removeAnywayWords({ name: "fx-1" }, "stuck")[0]).toBe("Deleting this server has not finished. It may still be running and cost money there.");
     expect(removeAnywayWords({ name: "fx-1" }, "refused")[0]).toContain("Hetzner refused to delete this server");
+    expect(removeAnywayWords({ name: "fx-1", failureCode: "hetzner_protected" }, "refused")[0]).toContain("Turn delete protection off in the Hetzner Console");
     const words = [...removeAnywayWords({ name: "fx-1", number: "4711" }), removedWords({ name: "fx-1", number: "4711" })].join(" ");
     expect(words).toContain("We could not reach this server at Hetzner. It may still be running and cost money there.");
     expect(words).toContain("fx-1 (number 4711) may still be running");

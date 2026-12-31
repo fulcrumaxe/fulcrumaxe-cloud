@@ -16,6 +16,7 @@ import { accountDeps } from '../src/routes/account.js';
 import { PUBLIC_ADDRESS_KITS, publicAddressRefusal, sharesOurSite, workspacesSource } from '../src/machines/workspaces.js';
 import { ACCOUNT_CONFIRM_NAME_SQL, requestAccountDeletion } from '@fx/billing';
 import { netName } from '../src/machines/tunnel.js';
+import { writeOffAddresses } from '../src/machines/writeOffAddresses.js';
 import { fakeCloudflare } from './helpers/fakeCloudflare.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 
@@ -385,7 +386,7 @@ describe('machine servers that get Workspaces', () => {
     });
 
     const ANSWERS: Array<[number, string, string]> = [
-      [423, 'locked', 'hetzner_locked'], [403, 'protected', 'hetzner_refused'], [429, 'rate_limit_exceeded', 'hetzner_rate_limit_exceeded'],
+      [423, 'locked', 'hetzner_locked'], [403, 'protected', 'hetzner_protected'], [429, 'rate_limit_exceeded', 'hetzner_rate_limit_exceeded'],
       [422, 'invalid_input', 'hetzner_invalid_input'], [403, 'forbidden', 'hetzner_forbidden'],
     ];
     for (const [status, code, said] of ANSWERS) {
@@ -408,6 +409,97 @@ describe('machine servers that get Workspaces', () => {
         gone();
       });
     }
+
+    const protect = (kind: 'locked' | 'protected') => Object.assign(world.servers[0]!, kind === 'locked' ? { locked: true } : { protection: { delete: true, rebuild: true } });
+    /** Moves the recorded refusals into the past, as if that much time had gone by. */
+    const later = (id: string, since: string, last: string) => admin.query('UPDATE managed_servers SET delete_refused_since = now() - $2::interval, delete_refused_last = now() - $3::interval WHERE id = $1', [id, since, last]);
+    const offeredNow = async (who: Who) => ((await (await call(who, 'GET', '')).json()) as { servers: Array<{ remove_offered?: boolean }> }).servers[0]!.remove_offered;
+    const sweep = async (who: Who, id: string) => sweepOrphans(ctx(who), (await row(id)).credential_id);
+    const answer = async (res: Response) => { const b = (await res.json()) as Body; return [res.status, b.status ?? b.error?.code]; };
+
+    for (const [kind, said] of [['locked', 'hetzner_locked'], ['protected', 'hetzner_protected']] as const) {
+      it(`a server that stays ${kind} for days while the sweep runs still gets the choice`, async () => {
+        const { who, id } = await madePublic();
+        protect(kind);
+        expect(await answer(await remove(who, id))).toEqual([409, said]);
+        for (let day = 0; day < 2; day++) {
+          await later(id, '30 hours', '30 hours');
+          await sweep(who, id);
+          expect((await row(id)).delete_refused_since).not.toBeNull();
+        }
+        // Refused a day ago, but not within the last hour: one more refusal first.
+        expect(await offeredNow(who)).toBeUndefined();
+        expect(await answer(await remove(who, id))).toEqual([409, said]);
+        expect(await offeredNow(who)).toBe(true);
+        expect(await answer(await remove(who, id))).toEqual([200, 'removed']);
+      });
+    }
+
+    it('a sweep that reads the server neither locked nor protected ends the refusal', async () => {
+      const { who, id } = await madePublic();
+      protect('locked');
+      await remove(who, id);
+      Object.assign(world.servers[0]!, { locked: false });
+      await later(id, '30 hours', '5 minutes');
+      await sweep(who, id);
+      expect(await row(id)).toMatchObject({ delete_refused_since: null, delete_refused_last: null });
+    });
+
+    it('a refusal long ago plus one today is not a refusal that lasted', async () => {
+      const { who, id } = await madePublic();
+      await later(id, '60 days', '60 days');
+      for (let press = 0; press < 2; press++) {
+        world.failNext.push({ status: 429, code: 'rate_limit_exceeded', method: 'DELETE' });
+        expect((await remove(who, id)).status).toBe(429);
+      }
+      expect(await offeredNow(who)).toBeUndefined();
+      expect([world.servers.length, (await row(id)).status]).toEqual([1, 'failed']);
+    });
+
+    /** A create that ended unclearly after the firewall was made: its id is kept, the server's is not. */
+    const unclear = (id: string) => admin.query("UPDATE managed_servers SET status = 'failed', failure_code = 'cleanup_failed', provider_server_id = NULL WHERE id = $1", [id]);
+
+    it('looks a server up by label when only the firewall id was kept, and deletes it', async () => {
+      const { who, id } = await madePublic();
+      await unclear(id);
+      expect((await row(id)).provider_firewall_id).not.toBeNull();
+      expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([200, 'deleted']);
+      expect([world.servers.length, world.firewalls.length]).toEqual([0, 0]);
+    });
+
+    it('keeps such a create unclear through a refused delete, and finds a server that appears late', async () => {
+      const { who, id } = await madePublic();
+      await unclear(id);
+      const late = world.servers.splice(0);
+      const firewalls = world.firewalls.map((f) => ({ ...f }));
+      world.failNext.push({ status: 403, code: 'forbidden', method: 'DELETE' });
+      expect((await call(who, 'DELETE', `/${id}`)).status).not.toBe(200);
+      expect(await row(id)).toMatchObject({ status: 'failed', failure_code: 'cleanup_failed' });
+      world.servers.push(...late);
+      expect(firewalls).toHaveLength(1);
+      expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([200, 'deleted']);
+      expect([world.servers.length, world.firewalls.length]).toEqual([0, 0]);
+    });
+
+    it('writes off the names of a Cloudflare account that is gone: a dry run first, then one audit entry, and the server can be removed', async () => {
+      const { who, id } = await madePublic();
+      const old = TUNNEL_ENV.FX_TUNNEL_ACCOUNT_ID;
+      const current = 'f'.repeat(32);
+      await expect(writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: old, apply: true })).rejects.toThrow('can still be removed');
+      process.env.FX_TUNNEL_ACCOUNT_ID = current;
+      expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([409, 'public_address_elsewhere']);
+      const names = (await writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: current, apply: false })).filter((s) => s.id === id);
+      expect(names).toEqual([expect.objectContaining({ accountId: who.accountId, domain: 'ws.example.test' })]);
+      expect((await row(id)).net_gone_at).toBeNull();
+      expect((await writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: current, apply: true })).map((s) => s.id)).toContain(id);
+      expect((await row(id)).net_gone_at).not.toBeNull();
+      const audit = await admin.query("SELECT actor, payload FROM audit_log WHERE action = 'server.public_address_written_off' AND payload->>'server_id' = $1", [id]);
+      expect(audit.rows).toEqual([{ actor: 'system:operator', payload: { server_id: id, cloudflare_account_id: old } }]);
+      expect((await writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: current, apply: true })).map((s) => s.id)).not.toContain(id);
+      const calls = cf.log.length;
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      expect(cf.log).toHaveLength(calls);
+    });
 
     it('removes at once when Hetzner does not answer at all', async () => {
       for (const failure of [{ drop: true }, { status: 500, code: 'server_error' }]) {

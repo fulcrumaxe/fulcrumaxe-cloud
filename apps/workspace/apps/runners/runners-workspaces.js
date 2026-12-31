@@ -28,6 +28,8 @@ const WHY = {
   stuck: "Deleting this server has not finished.",
 };
 export const removeAnywayWords = (s, why = "unreached") => [
+  // A protected server can still be deleted properly, so how is said first.
+  ...(s.failureCode === "hetzner_protected" ? ["Hetzner shows this server as protected. Turn delete protection off in the Hetzner Console and press Delete: that deletes it properly."] : []),
   WHY[why] + " It may still be running and cost money there.",
   "Find it in the Hetzner Console by its name, " + s.name + (s.number ? ", and its number, " + s.number : "") + ", and delete it there.",
   "This takes its card and any public address off your account. If Hetzner answers after all, the server is deleted as usual.",

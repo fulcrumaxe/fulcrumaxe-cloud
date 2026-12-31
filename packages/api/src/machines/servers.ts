@@ -125,6 +125,9 @@ export interface BootView {
 export const BOOT_STALL_MINUTES = 20;
 /** D#6: how long Hetzner has to keep refusing a delete before "remove it here anyway" is allowed: nobody is locked in for good. */
 export const DELETE_REFUSAL_LASTS_HOURS = 24;
+/** It counts only when Hetzner also refused within this long before the person asks to remove the server here; and two refusals further apart than the gap below are not one refusal that lasted. */
+export const DELETE_REFUSAL_FRESH_MINUTES = 60;
+export const DELETE_REFUSAL_GAP_HOURS = 48;
 
 /** Staging only, and only when set and not blank: a production deployment never renders a bypass even if the variable were somehow present there. */
 export function protectionBypassFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
@@ -219,6 +222,7 @@ export function toApiError(e: unknown): unknown {
   if (e instanceof TunnelError && e.code === "elsewhere") return new ApiError(409, "public_address_elsewhere", "This server's public address was made with other Cloudflare settings, so it can't be removed with these. Whoever runs this site has to set them back");
   if (e instanceof TunnelError) return new ApiError(503, "public_address_failed", "The public address couldn't be made or removed. Try again in a minute");
   if (!(e instanceof HetznerError)) return e;
+  if (e.extra.hetznerCode === "protected") return new ApiError(409, "hetzner_protected", "Hetzner shows delete protection on this, so it can't be deleted. Turn protection off in the Hetzner Console, then try again");
   // A code we don't know on a 4xx is an answer (delete protection, for one), not silence.
   if (e.code === "unavailable" && e.status !== undefined && e.status >= 400 && e.status < 500) return new ApiError(409, "hetzner_refused", "Hetzner refused this. Check the server in the Hetzner Console (delete protection, for one), then try again");
   const a = HETZNER_ANSWER[e.code];
@@ -333,7 +337,7 @@ interface Row {
   price_hourly_gross: string | null; price_monthly_gross: string | null; ipv4_monthly_gross: string | null; currency: string; claude_signed_in: boolean | null; gh_login: boolean; engine_token_login: boolean; gh_signed_in_login: string | null; created_at: Date;
   runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null;
   boot_stage: string | null; boot_stage_status: "started" | "failed" | null; boot_error_class: "stage_failed" | null; boot_stage_at: Date | null; boot_stalled: boolean;
-  net_kind: NetworkKind | null; net_domain: string | null; provider_server_id: string | null; remove_offered: boolean;
+  net_kind: NetworkKind | null; net_domain: string | null; net_gone_at: Date | null; provider_server_id: string | null; remove_offered: boolean;
 }
 const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS public_ipv4, failure_code, price_hourly_gross::text, price_monthly_gross::text, ipv4_monthly_gross::text, currency,
   (SELECT r.model_auth_present FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS claude_signed_in,
@@ -342,8 +346,8 @@ const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS p
   (SELECT f.github_login FROM runner_facts f JOIN runners r ON r.id = f.runner_id AND r.account_id = f.account_id WHERE f.account_id = managed_servers.account_id AND f.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL AND f.github_state = 'ok') AS gh_signed_in_login, created_at,
   runner_id, status_at, (kept_at IS NOT NULL) AS kept, (SELECT r.last_seen_at FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS last_seen_at,
   (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id,
-  boot_stage, boot_stage_status, boot_error_class, boot_stage_at, net_kind, net_domain, provider_server_id::text AS provider_server_id,
-  COALESCE(delete_refused_since < now() - make_interval(hours => ${DELETE_REFUSAL_LASTS_HOURS}), false) AS remove_offered,
+  boot_stage, boot_stage_status, boot_error_class, boot_stage_at, net_kind, net_domain, net_gone_at, provider_server_id::text AS provider_server_id,
+  COALESCE(delete_refused_since < now() - make_interval(hours => ${DELETE_REFUSAL_LASTS_HOURS}) AND delete_refused_last >= now() - make_interval(mins => ${DELETE_REFUSAL_FRESH_MINUTES}), false) AS remove_offered,
   -- A Workspaces step may rightly take most of the hour; its own limit is what fails it.
   COALESCE(boot_stage_status = 'started' AND boot_stage NOT LIKE 'ws-%' AND boot_stage_at < now() - interval '${BOOT_STALL_MINUTES} minutes' AND status IN ('creating', 'booting', 'installing', 'registering'), false) AS boot_stalled`;
 const viewOf = (r: Row): ServerView => ({
@@ -356,7 +360,8 @@ const viewOf = (r: Row): ServerView => ({
   ...(getsWorkspaces() && r.provider_server_id !== null ? { hetzner_number: r.provider_server_id } : {}),
   ...(getsWorkspaces() && r.remove_offered ? { remove_offered: true } : {}),
   ...(r.net_kind === null ? {} : { network: r.net_kind }),
-  ...(r.net_domain === null ? {} : { address: `https://${tunnelNames(netName(r.id), r.net_domain).app}` }),
+  // Names an operator has written off (their Cloudflare account is gone) are not shown as an address.
+  ...(r.net_domain === null || r.net_gone_at !== null ? {} : { address: `https://${tunnelNames(netName(r.id), r.net_domain).app}` }),
 });
 
 /** The settings to remove a server's tunnel with: today's account and token, and the domain its names were made under. */
