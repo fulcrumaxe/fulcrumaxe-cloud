@@ -158,6 +158,10 @@ export function createIssuePanel({ call = api } = {}) {
       asked = null;
       draw();
     },
+    /** The card was closed: a read that brought nothing is made again when it is opened again. */
+    closed() {
+      if (!data) asked = null;
+    },
     /** Called on every paint of the detail: the read is made once per card, and again when the item's stage moves. */
     show(item) {
       if (!item) return;
@@ -181,7 +185,8 @@ export function createIssuePanel({ call = api } = {}) {
 /** Fills the detail's slot for `item`. Every repaint of the detail keeps the slot, so an open box and its text stay; the panel starts again only for another item. */
 export function show(slot, item) {
   // Not where the window has closed while this module was still loading.
-  if (!item || !slot.isConnected) return;
+  if (!item) return slot.issuePanel?.closed();
+  if (!slot.isConnected) return;
   const panel = (slot.issuePanel ??= createIssuePanel());
   // dom-insert-ok: createIssuePanel always returns a panel with its el set
   if (!slot.firstChild) slot.replaceChildren(panel.el);

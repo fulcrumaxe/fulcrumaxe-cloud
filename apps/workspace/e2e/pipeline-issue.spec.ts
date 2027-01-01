@@ -182,6 +182,15 @@ test.describe("a GitHub issue for a work item with none (mocked API)", () => {
     expect(mock.reads).toBe(0);
   });
 
+  test("a read that failed is made again when the same card is opened again", async ({ page }) => {
+    const { mock } = await setup(page, (m) => (m.get = refused(502, "github_unavailable")));
+    await expect.poll(() => mock.reads).toBeGreaterThan(0);
+    mock.get = offered();
+    await tid(page, "pl-back").click();
+    await page.locator(`${WIN} [data-testid="pl-card"][data-id="${ID}"]`).click();
+    await expect(tid(page, "pl-issue-create")).toBeVisible();
+  });
+
   test("a refused read shows no button", async ({ page }) => {
     const { mock } = await setup(page, (m) => (m.get = refused(403, "insufficient_role")));
     // A card that is opened again reads again, so this is not a count of one.

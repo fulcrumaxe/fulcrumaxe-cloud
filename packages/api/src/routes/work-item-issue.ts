@@ -3,7 +3,7 @@ import { z } from "zod";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { hasRefusedShape } from "@fulcrumaxe/runner-protocol/redact";
-import { SEARCH_LAG_MS, claimOpenedIssue,issueBodySha, issueText, recordOpenedIssue, releaseOpenedIssue, retextOpenedIssue, storedIssueNumbers } from "@fx/core/src/work-items/openedIssue.js";
+import { SEARCH_LAG_MS, claimOpenedIssue, giveBackLostIssue,issueBodySha, issueText, recordOpenedIssue, releaseOpenedIssue, retextOpenedIssue, storedIssueNumbers } from "@fx/core/src/work-items/openedIssue.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { ApiError } from "../errors.js";
 import type { RouteEntry } from "../registry.js";
@@ -155,7 +155,8 @@ async function press(ctx: Ctx, id: string, input: z.infer<typeof bodySchema>): P
     if (claim.outcome === "busy") throw new ApiError(409, "issue_busy", "this issue is being opened now");
     if (claim.outcome === "not_offered") throw new ApiError(409, "issue_not_offered", "this item can't get a GitHub issue of its own");
     if (claim.outcome === "lost") {
-      const matching = await findLost(http, item.owner, item.name, claim).catch(() => {
+      const matching = await findLost(http, item.owner, item.name, claim).catch(async () => {
+        await tx((client) => giveBackLostIssue(client, accountId, id, now));
         throw unanswered();
       });
       // Another item may have been asked for with the same words: its issue is its own.
@@ -166,9 +167,11 @@ async function press(ctx: Ctx, id: string, input: z.infer<typeof bodySchema>): P
         return made(await readItem(ctx, id));
       }
       if (now.getTime() - claim.since.getTime() < SEARCH_LAG_MS) {
+        await tx((client) => giveBackLostIssue(client, accountId, id, now));
         throw new ApiError(409, "issue_not_listed_yet", "GitHub may not list the first issue yet, so nothing was posted: try again ten minutes after the first try");
       }
-      await tx((client) => retextOpenedIssue(client, accountId, id, text, now));
+      // The first issue's delivery may have stored its number while GitHub was being searched: then there is nothing to post.
+      if (!(await tx((client) => retextOpenedIssue(client, accountId, id, text, now)))) return made(await readItem(ctx, id));
     }
 
     // From here the press stays held unless GitHub says no: an answer that never came may still have made the issue.
