@@ -87,6 +87,8 @@ interface World {
   fixPushes: string | null;
   /** The head `fixPushes` names is only a merge of the base branch into the earlier head (the platform's, before the round). */
   baseMergeOnly?: boolean;
+  /** With `baseMergeOnly`: the head each new head is a merge of the base onto. Without an entry it is the first head. */
+  parentOf?: Map<string, string>;
   fixOutcome: AdvanceRunOutcome;
   gates: Array<{ outcome: string; reasons?: string[]; status?: string; headSha?: string }>;
   /** D#6 PUBLIC-MERGE PR2b: where the item's merge order stands at each look (the last one repeats). Absent: no order. */
@@ -257,7 +259,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
       }
       if (req.method === "GET" && req.path === `${base}/pulls/41/commits`) return { status: 200, body: (w.commits ?? []).map((message) => ({ commit: { message } })) };
       // The reads that decide whether a new head is only a merge of the base (readMergeOnly): a commit, two compares of counts, four trees.
-      if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/git/commits/`)) return { status: 200, body: { parents: [{ sha: H1 }, { sha: "b".repeat(40) }], tree: { sha: "c".repeat(40) } } };
+      if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/git/commits/`)) return { status: 200, body: { parents: [{ sha: w.parentOf?.get(req.path.slice(`${base}/git/commits/`.length)) ?? H1 }, { sha: "b".repeat(40) }], tree: { sha: "c".repeat(40) } } };
       if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/compare/`)) return { status: 200, body: { status: "ahead", ahead_by: 1, total_commits: 1, merge_base_commit: { sha: "d".repeat(40) } } };
       if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/git/trees/`)) return { status: 200, body: { truncated: false, tree: [] } };
       return { status: 404, body: { message: "Not Found" } };
@@ -809,6 +811,58 @@ describe("D#598 P7c: a head that is only a merge of the base branch gets the del
     expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("ready_human_merges");
     expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
     expect(t.worker.advanceRecordRound).toHaveBeenCalledTimes(1);
+  });
+
+  // The gate misses the runs because main was merged in again, `times` times over; then it merges. The new head is a merge of the base onto the one before.
+  const baseMovesUnder = (times: number) => {
+    const w = fresh({ baseMergeOnly: true, parentOf: new Map() });
+    const t = setup(w);
+    let moves = 0;
+    t.worker.advanceMergeGate.mockImplementation(async () => {
+      if (moves === times) return { outcome: "merged", reasons: [], status: "posted" };
+      const next = (++moves).toString(16).repeat(40);
+      w.parentOf!.set(next, w.head);
+      w.head = next;
+      return behind;
+    });
+    return t;
+  };
+
+  // The gate asked again from inside a merge order is judged by the same look at the head: its answer comes back through the one call.
+  it("a gate asked again from inside a merge order, with the head moved meanwhile, reviews the new head", async () => {
+    const w = fresh({ orders: [{ state: "blocked", code: "merge_repo_busy", gateRecorded: true }] });
+    const t = setup(w);
+    let asked = 0;
+    t.worker.advanceMergeGate.mockImplementation(async () => {
+      asked++;
+      if (asked === 1) return { outcome: "merge_delegated", reasons: [], status: "posted" };
+      if (asked === 2) { w.head = H2; return behind; }
+      return { outcome: "merged", reasons: [], status: "posted" };
+    });
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+    expect(asked).toBe(3);
+  });
+
+  it("a turn that only follows a base update does not use up a review round", async () => {
+    const t = baseMovesUnder(8);
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(9);
+  });
+
+  it("base updates have a bound of their own: after five the rest count, so a main that never stops moving ends too", async () => {
+    const t = baseMovesUnder(15);
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "review_rounds_used" });
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(11);
+  });
+
+  it("no fix is started that no round is left to review", async () => {
+    let k = 0;
+    const w = fresh({ verdict: () => ({ status: "succeeded", envelope: { verdict: "needs-fix", findings: ["x"], summary: "" } }), rounds: [{ decision: "fix", round: 0, nextRound: 1 }] });
+    Object.defineProperty(w, "fixPushes", { get: () => `${(k++).toString(16).padStart(2, "0")}${"d".repeat(38)}`, configurable: true });
+    const t = setup(w);
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "review_rounds_used" });
+    expect(t.worker.advanceRecordRound).toHaveBeenCalledTimes(6);
+    expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(5);
   });
 
   it("a head that moves under every round stops after the review-round limit, not never", async () => {

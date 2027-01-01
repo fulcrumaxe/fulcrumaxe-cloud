@@ -123,6 +123,11 @@ function reviewerEnvironmentWords(button: string): string {
   return `A reviewer could not run the tests, so the review stopped. Once the tests can run, press ${button}: that reviewer starts again on the same commit, up to 3 runs in all. If an earlier review round on this commit asked for changes, those come first, in a fix round. If it reported findings, or has used its 3 runs, press Request changes or push a commit instead. This item gives up its build slot while it waits, and counts toward the limit again when you go on.`;
 }
 
+/** The card's words when one start's review rounds are used up; `button` is what a person presses for new ones. */
+function reviewRoundsUsedWords(button: string): string {
+  return `The review used up all its rounds for one start, so it stopped without building anything more that it could not review. Press ${button} to go on with new rounds.`;
+}
+
 /** Code words that read badly as a sentence; every other code is shown with its underscores as spaces. */
 export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   hold_owner_unknown: "This item is held, but we could not tell who set its pull request to merge on GitHub, so we left it. Open the pull request and remove it from the queue or turn off auto-merge.",
@@ -169,6 +174,7 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   reviewer_no_verdict: 'A reviewer kept ending without a verdict.',
   reviewer_unverifiable: 'A reviewer could not check some of the criteria in its environment.',
   reviewer_environment: reviewerEnvironmentWords("this item's review button (Approve and review, Continue the review or Check the merge)"),
+  review_rounds_used: reviewRoundsUsedWords("this item's review button (Approve and review, Continue the review or Check the merge)"),
   wait_timeout: 'A fix round ran out of time and was stopped.',
   check_not_run_sandbox_fix: 'A fix round could not be checked: the computer could not start the closed-off area the check runs in. The review button starts it again.',
   check_not_run_sandbox_changes: CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE,
@@ -369,6 +375,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (noCover !== null) return `${STOP_WORDS.reviewer_unverifiable} ${noCover} Press Continue the review to read the checks again (no reviewer runs again), or verify it yourself and merge or close the pull request on GitHub, or press Request changes on its card.`;
     // The sentence names the one button this stage really shows (Needs a person only gets here held for the review).
     if (code === 'reviewer_environment') return reviewerEnvironmentWords(STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
+    if (code === 'review_rounds_used') return reviewRoundsUsedWords(STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
     if (code === 'check_not_run_sandbox_fix') return checkNotRunSandboxFixSentence(f.stage) ?? STOP_WORDS[code]!;
     if (code !== null && STOP_WORDS[code] !== undefined) return STOP_WORDS[code]!;
     // `not_started_<reason>`: a reviewer was refused at the start (older facts end in the reviewer's role instead of a reason).
