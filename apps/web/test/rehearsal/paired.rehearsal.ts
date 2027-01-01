@@ -297,6 +297,30 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     expect(Object.keys(out.files)).toEqual(expect.arrayContaining(["src/loaded.ts", "src/fixed.ts"]));
   });
 
+  // A reviewer that does as its prompt says: told that a test gap on unchanged code is a follow-up, it passes and notes it; not told, it would ask for another round.
+  it.skipIf(RECORD)("the second review puts a test gap on unchanged code into follow_ups, and the item merges", async () => {
+    const [first, second, builder, , tester] = recorded.steps as [Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number]];
+    const fix = "diff --git a/src/fixed.ts b/src/fixed.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/fixed.ts\n@@ -0,0 +1 @@\n+export const fixed = 1;\n";
+    const asks = handStep("code-reviewer", { verdict: "needs-fix", summary: "one change wanted", findings: ["src/loaded.ts:1 - the list loses its error"] });
+    const gap = "No test for the heading of src/loaded.ts";
+    const steps = [first, second, builder, asks, { ...builder, round: 2, patch: fix }, tester, { ...tester, round: 2 }, handStep("security-reviewer", { verdict: "pass", summary: "ok" }), { ...handStep("security-reviewer", { verdict: "pass", summary: "ok" }), round: 2 }];
+    const played = replay({ ...recorded, steps: steps.map((s) => ({ ...s, promptHash: "" })) });
+    const told = new Map<number, string>();
+    const agentSteps: NonNullable<Scenario["agentSteps"]> = async (ask) => {
+      if (ask.role !== "code-reviewer") return played(ask);
+      told.set(ask.round, ask.prompt);
+      if (ask.round === 1) return played(ask);
+      const narrowed = ask.prompt.includes("goes into `follow_ups` and not into `findings`");
+      const value = narrowed ? { verdict: "pass", summary: "the error is kept: fixed", follow_ups: [{ title: gap, why: "" }] } : { verdict: "needs-fix", summary: gap, findings: [gap] };
+      return { exit: "answer", answer: answer(value), patch: "" };
+    };
+    const out = await rehearse(db, CASES.length + 5, { items: [{ ...one, text: recorded.item }], agentSteps });
+    expect(out.done, out.at).toBe(true);
+    expect([...told.keys()]).toEqual([1, 2]);
+    expect(told.get(2)).toContain("the list loses its error");
+    expect((await db.admin.query("SELECT title, disposition FROM work_item_follow_ups WHERE title = $1", [gap])).rows).toEqual([{ title: gap, disposition: "note" }]);
+  });
+
   // The panel of a feature item, as the product seats it: a UI word adds the designer, an outside-dependency word the researcher.
   const PANEL = ["technical-architect", "product-owner", "performance-expert"];
   it.skipIf(RECORD).each([

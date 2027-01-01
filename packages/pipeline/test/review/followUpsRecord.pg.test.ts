@@ -88,6 +88,11 @@ describe("follow-ups recorded with a review round [pg]", () => {
       { title: "Fix the retry", disposition: "child", source_role: "code-reviewer" },
       { title: "Run the suite", disposition: "note", source_role: "code-reviewer" },
     ]);
+    // The fourth is not lost without a word: the run's log says one was left out, once however often the run is recorded.
+    const said = async () => (await db.admin.query("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'review.follow_ups_left_out'", [runId])).rows.map((r) => r.payload);
+    expect(await said()).toEqual([{ left_out: 1 }]);
+    await recordRunFollowUps(db.runWriterPool, accountId, runId);
+    expect(await said()).toEqual([{ left_out: 1 }]);
   });
 
   it("emoji text: a good item beside an over-long emoji item is recorded, the over-long one is dropped, and nothing fails (no 22P02)", async () => {
