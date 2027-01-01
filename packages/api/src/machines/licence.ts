@@ -8,6 +8,7 @@ import { ApiError } from "../errors.js";
 export const LICENCE_GATED_OPERATIONS: readonly string[] = ["createHetznerServer"];
 export const LICENCE_FREE_OPERATIONS: readonly string[] = [
   "getAccount", "requestAccountDeletion", "cancelAccountDeletion", "disconnectAllAccount", "exportAccountData", "listAccountNotices", "dismissAccountNotice", "listEvents",
+  "listMachineLicences", "createMachineLicenceCheckout",
   "getHetznerCredential", "connectHetznerCredential", "removeHetznerCredential", "listHetznerSshKeys", "addHetznerSshKey", "deleteHetznerSshKey",
   "listHetznerServers", "getHetznerCatalog", "quoteHetznerServer", "getHetznerServer", "deleteHetznerServer", "rebootHetznerServer", "keepOrphanedServer", "retryServerPublicAddress", "deleteOrphanedServer",
 ];

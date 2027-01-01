@@ -37,6 +37,7 @@ const EXPECTED_OPEN = [
   "POST /api/csp-report",
   "GET /api/health",
   "POST /api/machine-boot/report",
+  "POST /api/stripe/webhook",
   "GET /api/mode",
   "POST /api/rum",
   "POST /api/runner/claim",
@@ -163,7 +164,10 @@ describe("D#6: the machines profile's entry points", () => {
   });
 
   it("webhooks, the parts left out and near misses are refused", async () => {
-    for (const url of ["/api/github/webhook", "/api/stripe/webhook", "/.well-known/workflow/v1/webhook/t1", "/api/v1/openapi.json", "/usercontent", "/site-kit", "/link", "/api/plans", "/api/machines", "/api/runners", "/api/v1/repos", "/api/v1/machine-servers/x1/park", "/api/v1/machine-credentials/scaleway", "/api/_fake/scaleway/x", "/API/health", "/api/health/", "/api/health/x", "/api/mode/../github/webhook", "/api/auth/github/callback%2F..%2Fx"]) {
+    // Of the webhooks only Stripe's is open, and only to POST: it gives and takes back licences.
+    expect(await ask("POST", "/api/stripe/webhook")).toBe("open");
+    expect(await ask("GET", "/api/stripe/webhook")).toBe("refused");
+    for (const url of ["/api/github/webhook", "/api/billing/portal", "/api/billing/checkout", "/api/stripe/webhook/x", "/.well-known/workflow/v1/webhook/t1", "/api/v1/openapi.json", "/usercontent", "/site-kit", "/link", "/api/plans", "/api/machines", "/api/runners", "/api/v1/repos", "/api/v1/machine-servers/x1/park", "/api/v1/machine-credentials/scaleway", "/api/_fake/scaleway/x", "/API/health", "/api/health/", "/api/health/x", "/api/mode/../github/webhook", "/api/auth/github/callback%2F..%2Fx"]) {
       for (const method of ["GET", "POST"]) expect(await ask(method, url), `${method} ${url}`).toBe("refused");
     }
   });

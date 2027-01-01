@@ -49,6 +49,9 @@ export async function createMachineLicenceCheckout(ctx: BillingCtx, input: Machi
   const successUrl = buildValidatedReturnUrl(input.successPath, appOrigin);
   const cancelUrl = buildValidatedReturnUrl(input.cancelPath, appOrigin);
   if (!successUrl || !cancelUrl) return { ok: false, reason: 'invalid_return_url' };
+  // An account on its way out buys nothing: the licence would go with it.
+  const leaving = await ctx.pool.query('SELECT 1 FROM accounts WHERE id = $1 AND deletion_requested_at IS NOT NULL', [accountId]);
+  if (leaving.rowCount) return { ok: false, reason: 'deletion_pending' };
 
   const lease = randomUUID();
   const claim = await ctx.pool.query(

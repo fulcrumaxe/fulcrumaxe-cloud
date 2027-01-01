@@ -49,6 +49,7 @@ const ALLOW_READ = [
   "listEvents listRunEvents", // events
   "getFollowUpSetting listWorkItemFollowUps", // followUps
   "listInterviewManifests listInterviewSessions getInterviewSession getInterviewQuestion getInterviewPrd getInterviewSettings", // interview-sessions
+  "listMachineLicences", // machine-licences
   "listHetznerServers getHetznerServer", // machine-servers
   "listMemory getMemoryQueue getMemoryPendingCounts listMemoryRuns getMemoryHistory getMemorySyncStatus", // memory
   "listMergeReady", // mergeReady
@@ -161,6 +162,7 @@ const REFUSE = [
   "runVisualQaProbe", // labs-visual-qa
   "parkHetznerServer cancelHetznerServerPark retryHetznerServerPark", // machine-park
   "createHetznerServer deleteHetznerServer rebootHetznerServer keepOrphanedServer deleteOrphanedServer deleteHetznerServerWithProject retryServerPublicAddress", // machine-servers
+  "createMachineLicenceCheckout", // machine-licences: a run never buys
   "addHetznerSshKey deleteHetznerSshKey", // machine-ssh-keys
   "startParkedHetznerServer cancelParkedHetznerServerStart retryParkedHetznerServerStart", // machine-unpark
   "openMemoryCard decideMemory editMemory decideMemoryBatch revertMemory deleteMemory restoreMemory restorePreviousMemory keepMemoryRemovedOnServer", // memory

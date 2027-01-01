@@ -2103,6 +2103,39 @@ export interface Operations {
     body: undefined;
     response: null;
   };
+  listMachineLicences: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      for_sale: {
+        personal: boolean;
+        business: boolean;
+      };
+      data: Array<{
+        id: string;
+        kind: "personal" | "business";
+        people: number;
+        servers: number;
+        servers_used: number;
+        granted_at: string;
+        expires_at: string | null;
+        taken_back: boolean;
+      }>;
+    };
+  };
+  createMachineLicenceCheckout: {
+    path: undefined;
+    query: undefined;
+    body: {
+      kind: "personal" | "business";
+      success_path: string;
+      cancel_path: string;
+    };
+    response: {
+      url: string;
+    };
+  };
   listHetznerServers: {
     path: undefined;
     query: {
@@ -9549,6 +9582,28 @@ export const operations = {
     pathParams: [],
     queryParams: [],
     hasBody: false,
+  },
+  listMachineLicences: {
+    method: "GET",
+    path: "/api/v1/machine-licences",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  createMachineLicenceCheckout: {
+    method: "POST",
+    path: "/api/v1/machine-licences/checkout",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
   },
   listHetznerServers: {
     method: "GET",
