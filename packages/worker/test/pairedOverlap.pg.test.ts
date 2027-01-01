@@ -42,7 +42,7 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
   const noRuntime = { start: async () => undefined, stop: async () => undefined, resume: async () => undefined } as unknown as AgentRuntime;
 
   /** `api` passed review, its public pull request is open, and the merge check holds it for shared files only. */
-  async function world() {
+  async function world(o: { approver?: string | null } = {}) {
     const f: PlannedFixture = await plannedFixture(admin, appPool, { dial: null, weeklyUsd: null });
     const account = f.t.accountId;
     const id = f.kids.api!;
@@ -64,10 +64,18 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
     await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, $3, $4)", [account, run, PRIVATE_PR_MARKER, JSON.stringify({ pr: 90 })]);
     await withTenant(appPool, account, f.t.userId, (c) => stampPlanePush(c, { accountId: account, workItemId: id, repoId: repo }));
     await admin.query("UPDATE plane_pushes SET state = 'pr_opened', head_sha = $2, tip_sha = $3, source_head = $4, pr_number = 9, pr_url = 'https://github.com/acme/widgets-public/pull/9' WHERE work_item_id = $1", [id, STAMP, TIP, HEAD]);
-    await admin.query(
-      `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
-       VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
-      [randomUUID(), account, id, `session:${f.t.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: id, advance: "started" })]);
+    // `approver: null` is an item nobody approved; another id is an approval by somebody who is no owner or admin here (any more).
+    if (o.approver !== null) {
+      await admin.query(
+        `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+         VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+        [randomUUID(), account, id, `session:${o.approver ?? f.t.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: id, advance: "started" })]);
+    }
+    /** A renumber round that ended in a whole review of `head` (the run failed after pushing, so nothing was published). */
+    const renumbered = (head: string) =>
+      admin.query(
+        "INSERT INTO merge_conflict_rounds (account_id, repo_id, work_item_id, round, from_sha, base_sha, base_ref, conflict_files, kind, to_sha, outcome, ended_at) VALUES ($1, $2, $3, 1, $4, $5, 'main', ARRAY['migrations/0002_api.sql'], 'renumber', $6, 'paired_renumber', now())",
+        [account, repo, id, HEAD, MAIN, head]);
     let checks = 0;
     /** The merge check's answer about a private head. */
     const gate = (head: string, reasons: string[] = ["overlap_unreviewed"]) =>
@@ -118,7 +126,7 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
     const listed = () => refusedPublishItems(writerPool, { accountId: account, repoId: repo });
     const stage = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [id])).rows[0].stage as string;
     const stop = (code: string) => admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', $3, $4)", [account, id, code, `stop:${++checks}`]);
-    return { id, repo, git, started, asked, gate, stop,pass, sandboxes, sourceHead, due, card, listed, stage };
+    return { id, repo, git, started, asked, gate, stop, renumbered, pass,sandboxes, sourceHead, due, card, listed, stage };
   }
 
   it("waits for the private repository and says so, then takes what merged in at once, publishes and starts one review of exactly that head", async () => {
@@ -189,6 +197,42 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
     w.git.main = merged(7);
     await w.pass();
     expect(w.started).toEqual([HEAD, HEAD]);
+  });
+
+  it("publishes a head the whole review passed that never reached the public pull request, and asks only the merge check", async () => {
+    const w = await world();
+    const head = merged(5);
+    w.git.head = head;
+    w.git.behind = false;
+    await w.gate(head, ["public_head_not_reviewed", "ordered_resource_out_of_order"]);
+    // Without the round's record this is some other unpublished head: nothing is sent for it.
+    expect(await w.due()).toBeNull();
+    await w.renumbered(head);
+    expect([await w.due(), await w.listed()]).toEqual(["publish", [w.id]]);
+    expect(await w.pass()).toMatchObject({ kind: "updated" });
+    expect([await w.sandboxes(), await w.sourceHead(), w.asked.length, w.started]).toEqual([1, head, 1, []]);
+    await w.pass();
+    expect(await w.sandboxes()).toBe(1);
+  });
+
+  it("publishes once for each answer of the merge check: a slow answer is asked for again, with nothing sent and no attempt counted", async () => {
+    const w = await world();
+    w.git.behind = false;
+    for (let n = 0; n < 4; n++) await w.pass();
+    expect([await w.sandboxes(), w.asked.length]).toEqual([1, 4]);
+    await w.gate(HEAD);
+    await w.pass();
+    expect(await w.sandboxes()).toBe(2);
+  });
+
+  it.each([
+    ["nobody approved it", null],
+    ["the approval is by somebody who may not approve here", randomUUID()],
+  ])("sends nothing to the public pull request where %s, and the card says a person has to approve", async (_name, approver) => {
+    const w = await world({ approver });
+    await w.pass();
+    expect([await w.sandboxes(), w.git.merges, w.started, w.asked]).toEqual([0, 0, [], []]);
+    expect(await w.card()).toBe("A person has to approve this again before the public pull request is brought up to date.");
   });
 
   it("does not wait on a number once the round has stopped for a person", async () => {

@@ -168,7 +168,9 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
     ["GET", /^\/commits\/([0-9a-f]{40})$/, (r, m) => {
       if (!head(r, m[1]!)) return missing();
       const parents = git(r.dir, "show", "-s", "--format=%P", m[1]!).split(" ").filter(Boolean);
-      const files = git(r.dir, "diff-tree", "--root", "--no-commit-id", "--name-only", "--first-parent", "-r", "-m", m[1]!).split("\n").filter(Boolean).map((filename) => ({ filename, status: "modified" }));
+      // As GitHub lists a merge: against its first parent only (`diff-tree -m` lists every parent's side, whatever else it is given).
+      const diff = parents[0] ? [parents[0], m[1]!] : ["--root", "--no-commit-id", m[1]!];
+      const files = git(r.dir, "diff-tree", "--name-only", "-r", ...diff).split("\n").filter(Boolean).map((filename) => ({ filename, status: "modified" }));
       return ok({ sha: m[1], parents: parents.map((sha) => ({ sha })), author: { login: "fulcrumaxe[bot]" }, committer: { login: "fulcrumaxe[bot]" }, commit: { verification: { verified: false, reason: "unsigned" } }, files });
     }],
     ["PUT", /^\/pulls\/(\d+)\/merge$/, (r, m, req) => {
