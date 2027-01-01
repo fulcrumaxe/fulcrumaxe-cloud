@@ -126,8 +126,18 @@ export interface StripeWorld {
   taxUnavailable: boolean;
   /** G2: the parameters (decoded form fields) of each Checkout Session the fake accepted. */
   checkoutSessions: Record<string, string>[];
+  /** D#6: where each of those sessions stands, by id. */
+  sessionStates: Map<string, FakeSessionState>;
   /** Run before each answer is built; lets a test land a webhook write "while the fetch is in flight". */
   onRequest?: (req: SeenRequest) => void | Promise<void>;
+}
+
+export interface FakeSessionState {
+  status: 'open' | 'complete' | 'expired';
+  payment_status: 'paid' | 'unpaid';
+  payment_intent: string | null;
+  /** The parameters the session was made with (`line_items`, `client_reference_id`, ...). */
+  params: Record<string, string>;
 }
 
 export interface SeenRequest {
@@ -198,7 +208,7 @@ function itemsOf(s: FakeSubscription): FakeItem[] {
 }
 
 export function newWorld(): StripeWorld {
-  return { customers: new Set(), prices: new Set(), subscriptions: [], failNext: [], paymentOutcome: 'paid', invoices: [], ignoreWrites: false, dropWriteReplies: 0, priceProducts: new Map(), portalConfigurations: [], portalSessions: [], taxUnavailable: false, checkoutSessions: [] };
+  return { customers: new Set(), prices: new Set(), subscriptions: [], failNext: [], paymentOutcome: 'paid', invoices: [], ignoreWrites: false, dropWriteReplies: 0, priceProducts: new Map(), portalConfigurations: [], portalSessions: [], taxUnavailable: false, checkoutSessions: [], sessionStates: new Map() };
 }
 
 export interface StrictStripeOptions {
@@ -246,6 +256,8 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     const item = /^\/v1\/subscription_items\/(si_[A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'POST' && item) return writeItem(req, item[1]!);
     if (req.path === '/v1/checkout/sessions') return req.method === 'GET' ? { status: 200, body: { object: 'list', url: req.path, data: [], has_more: false } } : req.method === 'POST' ? createCheckoutSession(req) : err(405, 'invalid_request_error', 'Method not allowed.');
+    const session = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire|\/line_items)?$/.exec(req.path);
+    if (session) return oneSession(req, session[1]!, session[2] ?? '');
     // PH-3.4: the account read the health check makes. A restricted key never gets here: it is refused above, as a key with no account permission is.
     if (req.method === 'GET' && req.path === '/v1/account') return { status: 200, body: { id: 'acct_fake', object: 'account', charges_enabled: true } };
     if (kind === 'restricted') return err(403, 'invalid_request_error', 'The provided key does not have the required permissions for this endpoint.');
@@ -405,7 +417,32 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     }
     world.checkoutSessions.push(Object.fromEntries(params));
     const id = `cs_test_${world.checkoutSessions.length}`;
+    // Stripe takes an expiry from 30 minutes to 24 hours ahead.
+    const expires = params.get('expires_at');
+    if (expires !== null) {
+      const ahead = Number(expires) - Math.floor(Date.now() / 1000);
+      if (!(ahead >= 30 * 60 - 5 && ahead <= 24 * 60 * 60)) return err(400, 'invalid_request_error', 'The `expires_at` timestamp must be between 30 minutes and 24 hours from Checkout Session creation.', { param: 'expires_at' });
+    }
+    world.sessionStates.set(id, { status: 'open', payment_status: 'unpaid', payment_intent: null, params: Object.fromEntries(params) });
     return { status: 200, body: { id, object: 'checkout.session', url: `https://checkout.stripe.test/c/pay/${id}`, status: 'open' } };
+  }
+
+  /** D#6: one session read, expired or asked for its line items. Stripe expires only an open session. */
+  function oneSession(req: SeenRequest, id: string, action: string) {
+    const state = world.sessionStates.get(id);
+    if (!state) return err(404, 'invalid_request_error', `No such checkout.session: '${id}'`, { code: 'resource_missing', param: 'session' });
+    const body = () => ({ id, object: 'checkout.session', status: state.status, payment_status: state.payment_status, payment_intent: state.payment_intent, client_reference_id: state.params.client_reference_id ?? null });
+    if (action === '' && req.method === 'GET') return { status: 200, body: body() };
+    if (action === '/expire' && req.method === 'POST') {
+      if (state.status !== 'open') return err(400, 'invalid_request_error', 'Only Checkout Sessions with a status of open can be expired.');
+      state.status = 'expired';
+      return { status: 200, body: body() };
+    }
+    if (action === '/line_items' && req.method === 'GET') {
+      const data = [{ id: `li_${id}`, object: 'item', price: priceObject(state.params['line_items[0][price]'] ?? ''), quantity: Number(state.params['line_items[0][quantity]'] ?? 0) }];
+      return { status: 200, body: { object: 'list', url: req.path, data, has_more: false } };
+    }
+    return err(405, 'invalid_request_error', 'Method not allowed.');
   }
 
   /** Stripe's pending-updates page: with `payment_behavior=pending_if_incomplete` a subscription update accepts only these top-level parameters (`automatic_tax` is not one: set tax in a write of its own). */

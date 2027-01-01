@@ -28,7 +28,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "engine_session_leases", "engine_sessions", "engine_update_auto_apply", "engine_updates", "engine_watch_leases", "env_builds",
   "env_secret_access", "env_secret_refs", "env_versions", "envelope_margin_settings", "envelope_pause_asks",
   "envelope_run_charges", "follow_up_settings", "head_refreshes", "idempotency_keys", "installation_pending_claims",
-  "interview_session_holds", "interview_turns", "invitations", "machine_cleanups",
+  "interview_session_holds", "interview_turns", "invitations", "machine_checkouts", "machine_cleanups",
   "machine_commands", "machine_jobs", "machine_login_requests", "machine_orphan_snapshots", "machine_park_jobs",
   "machine_provider_credentials", "machine_snapshots", "machine_usage_daily", "managed_servers", 
   "memory_entry_evidence", "memory_entry_local_deletes", "memory_entry_opens", "memory_sync_notices", "merge_conflict_rounds", "merge_queue_entries", "notify_deliveries",

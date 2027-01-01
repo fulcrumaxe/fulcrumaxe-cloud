@@ -1,0 +1,58 @@
+/**
+ * D#6 (M4): turning a paid licence checkout into a licence. Used by the webhook and by the checkout itself (when an earlier session turns out to have been paid). Internal to @fx/billing: it takes a
+ * platform_ops transaction and believes that the caller has seen the session paid at Stripe.
+ *
+ * One lock per payment intent serialises it with the refund and dispute events, so a payment and its refund told at the same moment, in either order, never leave a licence that is held.
+ */
+import type { PoolClient } from 'pg';
+
+export interface MachineCheckoutRow {
+  session_id: string;
+  account_id: string;
+  kind: string;
+  price_id: string;
+  people_included: number;
+  licence_id: string | null;
+}
+export const MACHINE_CHECKOUT_COLUMNS = 'session_id, account_id, kind, price_id, people_included, licence_id';
+
+export type FulfilOutcome = 'made' | 'reversed' | 'account_closed' | 'gone';
+
+export const lockPayment = (client: PoolClient, paymentIntentId: string) =>
+  client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`machine_payment:${paymentIntentId}`]);
+
+/** One audit entry per key: a row in the webhook ledger is the marker. The account reads its audit log. */
+export async function noteOnce(client: PoolClient, accountId: string, key: string, action: string, payload: Record<string, unknown>): Promise<void> {
+  const { rows } = await client.query(
+    `INSERT INTO stripe_webhook_events (stripe_event_id, stripe_event_type, account_id) VALUES ($1, $2, $3)
+     ON CONFLICT (stripe_event_id) DO NOTHING RETURNING id`,
+    [key, action, accountId],
+  );
+  if (rows.length > 0) await client.query(`SELECT audit_write_system($1, 'stripe_webhook', $2, $3::jsonb)`, [accountId, action, JSON.stringify(payload)]);
+}
+
+export async function fulfilMachineCheckout(client: PoolClient, sessionId: string, paymentIntentId: string): Promise<FulfilOutcome> {
+  await lockPayment(client, paymentIntentId);
+  const { rows } = await client.query<MachineCheckoutRow>(`SELECT ${MACHINE_CHECKOUT_COLUMNS} FROM machine_checkouts WHERE session_id = $1`, [sessionId]);
+  const row = rows[0];
+  if (!row) return 'gone';
+  if (row.licence_id) return 'made';
+  const account = await client.query('SELECT 1 FROM accounts WHERE id = $1 AND deleted_at IS NULL', [row.account_id]);
+  if (account.rows.length === 0) {
+    // Money and no account to give the licence to: noted for a person, once.
+    await noteOnce(client, row.account_id, `machine_unfulfilled:${sessionId}`, 'licence.payment_unfulfilled', { session_id: sessionId, reason: 'the account is closed', resolution: 'manual_refund_needed' });
+    return 'account_closed';
+  }
+  const reversed = await client.query('SELECT 1 FROM machine_payment_reversals WHERE payment_intent_id = $1', [paymentIntentId]);
+  if (reversed.rows.length > 0) {
+    await client.query('UPDATE machine_checkouts SET payment_intent_id = $2 WHERE session_id = $1', [sessionId, paymentIntentId]);
+    await noteOnce(client, row.account_id, `machine_reversed:${sessionId}`, 'licence.not_made_reversed', { session_id: sessionId });
+    return 'reversed';
+  }
+  const granted = await client.query<{ id: string }>(
+    "SELECT machine_licence_grant($1, $2, $3, 1, 'checkout', $4, NULL, 'checkout', 'the payment arrived') AS id",
+    [row.account_id, row.kind, row.people_included, sessionId],
+  );
+  await client.query('UPDATE machine_checkouts SET payment_intent_id = $2, licence_id = $3 WHERE session_id = $1', [sessionId, paymentIntentId, granted.rows[0]!.id]);
+  return 'made';
+}

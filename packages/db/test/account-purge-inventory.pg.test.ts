@@ -24,7 +24,7 @@ const CASCADE_CHILDREN = ['aap_idempotency', 'app_install_scopes'];
 const USER_SCOPED = ['users', 'revoked_sessions'];
 /** Platform-wide tables: nothing in them belongs to one customer account (staff, partners, routing, reconcile state, global settings, installer facts keyed by GitHub ids). */
 const PLATFORM = [
-  'app_blobs', 'capacity_queue_settings', 'cron_last_tick', 'engine_releases', 'error_events', 'fake_provider_state', 'installation_installers', 'partner_audit_log', 'partner_branding',
+  'app_blobs', 'capacity_queue_settings', 'cron_last_tick', 'engine_releases', 'error_events', 'fake_provider_state', 'installation_installers', 'machine_payment_disputes', 'machine_payment_reversals', 'partner_audit_log', 'partner_branding',
   'partner_domains', 'partner_members', 'partner_retail_prices', 'partners', 'plan_kind_switch_audit', 'plan_kind_switches', 'platform_staff', 'rate_limit_windows',
   'reconcile_breaker_holds', 'reconcile_jobs', 'routing_rows', 'routing_tables', 'sandbox_reap_settings', 'sandbox_reap_settings_audit', 'schema_migrations',
   'sitekit_preview_stamps', 'staff_auth_rate', 'staff_enrollment_tokens', 'staff_used_challenges', 'staff_webauthn_credentials', 'surface_settings',
