@@ -112,10 +112,10 @@ export interface PlanePublishDeps {
   stackBase?: StackBasePort;
   now?: () => number;
   /**
-   * Ask the merge gate once about a public head that a refused update has just reached (`reaskMergeGate` with `publishedHead`). Nothing else asks: the gate had
-   * stopped because that head was not reviewed, which no later delivery clears. Absent: the card's own buttons remain.
+   * Ask the merge gate once about a public head the platform has just put there (`reaskMergeGate` with `publishedHead`): the gate had stopped because that head was
+   * not reviewed, or (`opened`, a first publish) because there was no public pull request. Absent: the card's own buttons remain.
    */
-  askGate?: (input: { accountId: string; workItemId: string; publicHead: string }) => Promise<void>;
+  askGate?: (input: { accountId: string; workItemId: string; publicHead: string; opened?: boolean }) => Promise<void>;
   /**
    * Start the one review of a held part of a paired repository, once its public pull request shows `privateHead` (`lookUpdate`). `prNumber` is that pull request,
    * `mergedPr` the other part's. Absent: such a part is left to a person.
@@ -502,7 +502,7 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
     logPublishRefused(facts.workItemId, outcome.code!, outcome.refusals?.find((r) => r.kind === PRIVATE_READ_REFUSAL_KIND)?.rule_key);
     return { kind: "refused", code: outcome.code!, attemptNo };
   }
-  return { kind: "published", state: outcome.state as "pr_opened" | "pushed_pr_not_opened" | "no_public_change", attemptNo };
+  return askGateAbout(deps, accountId, facts.workItemId, { kind: "published", state: outcome.state as "pr_opened" | "pushed_pr_not_opened" | "no_public_change", attemptNo });
 }
 
 interface Finish {
@@ -1067,14 +1067,19 @@ async function recordedMerges(pool: Pool, accountId: string, workItemId: string)
   return rows.map((r) => r.head_sha);
 }
 
-/** After a refused update has reached the public pull request: one ask of the merge gate, about that head. A failure is logged; the card's buttons remain. */
+/**
+ * After a refused update has reached the public pull request, or a first publish has opened it: one ask of the merge gate, about that head. A first publish can come
+ * after the item's review has ended (the private main was behind for longer), and then nothing else asks. A failure is logged; a later check result or the card's
+ * buttons remain.
+ */
 async function askGateAbout(deps: PlanePublishDeps, accountId: string, workItemId: string, result: PublishResult): Promise<PublishResult> {
-  if (result.kind !== "updated" || !deps.askGate) return result;
+  const opened = result.kind === "published" && result.state === "pr_opened";
+  if ((result.kind !== "updated" && !opened) || !deps.askGate) return result;
   try {
     const { rows } = await withTenant(deps.pool, accountId, (c) =>
       c.query<{ head_sha: string }>("SELECT head_sha FROM plane_pushes WHERE account_id = $1 AND work_item_id = $2 AND state = 'pr_opened' AND head_sha IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", [accountId, workItemId]),
     );
-    if (rows[0]) await deps.askGate({ accountId, workItemId, publicHead: rows[0].head_sha });
+    if (rows[0]) await deps.askGate({ accountId, workItemId, publicHead: rows[0].head_sha, ...(opened ? { opened } : {}) });
   } catch {
     // fx-swallow-ok: the push is made and recorded; only the ask failed, and it is logged
     console.warn(JSON.stringify({ event: "plane.gate_ask_failed", work_item_id: workItemId }));

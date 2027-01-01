@@ -1533,6 +1533,56 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       expect(started).toEqual([A.workItemId]);
     });
 
+    // The private main stays behind longer than the item's review takes (the sync watcher is down): the reviewers finish, the merge check says the public pull request
+    // is not open, and only then can the first publish go through. Nothing but the platform can ask about the item again.
+    describe("a first publish that goes through after the review has ended", () => {
+      const started: string[] = [];
+      const deps = () => ({ startAdvance: async (args: { workItemId: string }) => void started.push(args.workItemId), log: () => undefined });
+      const realAsk: PlanePublishDeps["askGate"] = async (i) => void (await reaskMergeGate(writerPool, deps(), { accountId: i.accountId, workItemId: i.workItemId, publishedHead: i.publicHead, opened: i.opened }));
+      beforeEach(() => void (started.length = 0));
+
+      async function reviewedWhileRefused(gate = true): Promise<string> {
+        await refused();
+        await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+        await admin.query(
+          `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+           VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+          [randomUUID(), A.accountId, A.workItemId, `session:${A.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: A.workItemId, advance: "started" })],
+        );
+        const reviewed = rev(priv, BRANCH);
+        if (gate) await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, dedupe_key) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', ARRAY['public_pr_not_open'], $3, $4)", [A.accountId, A.workItemId, reviewed, randomUUID()]);
+        caughtUp();
+        return reviewed;
+      }
+
+      it("asks about the item once, which starts the look at the new head", async () => {
+        const reviewed = await reviewedWhileRefused();
+        expect(await wake(A.workItemId, { askGate: realAsk })).toMatchObject({ kind: "published", state: "pr_opened" });
+        // The head moved: the platform's own merge of main on the reviewed commit.
+        expect(git(priv, "log", "-1", "--format=%P", BRANCH).split(" ")).toEqual([reviewed, rev(priv, "main")]);
+        expect(started).toEqual([A.workItemId]);
+      });
+
+      it("while the review still runs (no answer of the merge check yet) nothing is started beside it", async () => {
+        await reviewedWhileRefused(false);
+        expect(await wake(A.workItemId, { askGate: realAsk })).toMatchObject({ kind: "published" });
+        expect(started).toEqual([]);
+      });
+
+      it("a person's press asks too, whatever refused the first publish", async () => {
+        await reviewedWhileRefused();
+        expect(await worker({ askGate: realAsk }).retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published" });
+        expect(started).toEqual([A.workItemId]);
+      });
+
+      it("the ask failed: a finished check of the public pull request still gets the item looked at", async () => {
+        await reviewedWhileRefused();
+        expect(await wake(A.workItemId, { askGate: async () => { throw new Error("GitHub is not reachable"); } })).toMatchObject({ kind: "published" });
+        expect(started).toEqual([]);
+        expect(await reaskMergeGate(writerPool, deps(), { accountId: A.accountId, workItemId: A.workItemId, checkRunId: "1" })).toEqual({ started: true });
+      });
+    });
+
     it("an item that something else stopped since stays where it is when the refused update is sent", async () => {
       await publicRepoRow();
       const round = await fixRoundReady();

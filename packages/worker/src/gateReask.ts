@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { BASE_SYNCED } from "@fx/core/src/work-items/baseSync.js";
 import { ACTOR_YOU } from "@fx/core/src/work-items/queueIntent.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
@@ -94,7 +95,7 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
  * Where the platform took the arm back itself (`readTakeBack`), that record is what is asked from, whether or not GitHub's removal arrives and whatever it says, and
  * the sweep and the delivery share one claim.
  */
-export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; labelCheck?: boolean; status?: string; checkRunId?: string; publishedHead?: string }): Promise<GateReaskOutcome> {
+export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; labelCheck?: boolean; status?: string; checkRunId?: string; publishedHead?: string; opened?: boolean }): Promise<GateReaskOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): GateReaskOutcome => {
@@ -114,7 +115,8 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
     const published = input.publishedHead !== undefined;
     // After a publish there may be no answer of the gate to go by: the item was just brought back to PR open (resumeAfterRefusedUpdate), or the gate never judged it.
     // The stage check below still decides, and the review driver and the gate judge everything.
-    const unjudged = published && (!gate || (await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND stage = 'pr_opened'", [accountId, workItemId])).rows.length > 0);
+    // Not after a FIRST publish: without an answer of the gate the review is still running (a publish comes before it), and a second advance would review beside it.
+    const unjudged = published && input.opened !== true && (!gate ||(await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND stage = 'pr_opened'", [accountId, workItemId])).rows.length > 0);
     if (takeBack !== null || unjudged) {
       // Nothing about a delivery, or about an earlier answer, is asked.
     } else if (input.dequeued === true) {
@@ -123,6 +125,8 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // The platform has just put a new commit on the public pull request. Only a stop that this commit, or time, can clear is asked about again; the gate then judges everything itself.
       const blocking = blockingReasons(gate?.reasons ?? []);
       if (!gate || gate.code !== "ready_human_merges" || blocking.length === 0) return { skip: "not_at_gate" };
+      // A first publish clears one thing: the gate had found no public pull request.
+      if (input.opened === true && !blocking.includes("public_pr_not_open")) return { skip: "not_cleared_by_publish" };
       if (!blocking.every((r) => AFTER_PUBLISH_REASONS.includes(r) || TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r))) return { skip: "not_cleared_by_publish" };
     } else if (input.status !== undefined) {
       // Asked only so that the gate writes the commit's status again: any answer of its own will do.
@@ -140,10 +144,11 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
     }
     if (!unjudged) {
       // Sending a refused update records the merge of the default branch and, before that, the refusal itself: neither means the item moved on. Any other stop does.
-      const movedKinds = published ? MOVED_ON_KINDS.filter((k) => k !== "pr_head_pushed") : MOVED_ON_KINDS;
+      // The platform's own merge of the default branch (`base_synced`) means that for no caller: the gate and the review driver judge the merged head themselves.
+      const movedKinds =published ? MOVED_ON_KINDS.filter((k) => k !== "pr_head_pushed") : MOVED_ON_KINDS;
       const moved = await client.query(
-        "SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 AND NOT (kind = 'escalated' AND code IS NOT NULL AND code = ANY($5::text[])) AND " + notJobFailedSql("code") + " LIMIT 1",
-        [accountId, workItemId, [...movedKinds, ...(input.dequeued === true ? ["merge_enqueued"] : []), ...(takeBack !== null ? ["merge_gate"] : [])], gate!.seq, published ? PUBLISH_STOP_CODES : []],
+        "SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 AND NOT (kind = 'escalated' AND code IS NOT NULL AND code = ANY($5::text[])) AND NOT (kind = 'pr_head_pushed' AND code IS NOT DISTINCT FROM $6::text) AND " + notJobFailedSql("code") + " LIMIT 1",
+        [accountId, workItemId, [...movedKinds, ...(input.dequeued === true ? ["merge_enqueued"] : []), ...(takeBack !== null ? ["merge_gate"] : [])], gate!.seq, published ? PUBLISH_STOP_CODES : [], BASE_SYNCED],
       );
       if (moved.rows.length > 0) return { skip: "moved_on" };
     }
