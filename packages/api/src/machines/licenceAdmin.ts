@@ -1,5 +1,6 @@
-// D#6 (M4): the operator's two steps on licences: give one for a while, and take one back. Never a customer's route. They run on the operator's login (platform_ops), which alone may write the table,
-// and each writes one audit entry in the same transaction: who, why and, for a grant, until when; the entry's own time says when. The account reads its audit log, so the words are written for it too.
+// D#6 (M4): the operator's steps on licences: give one for a while, take one back, and give a bought one again after a dispute was won. Never a customer's route. They run on the operator's login
+// (platform_ops), which may not write the table itself: it calls 1281's functions, and each of those writes one audit entry in the same transaction: who, why and, for a grant, until when; the entry's
+// own time says when. The account reads its audit log, so the words are written for it too.
 import type { Pool, PoolClient } from "pg";
 import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 import { WORKSPACES_MAX_PEOPLE } from "./workspaces.js";
@@ -38,8 +39,8 @@ async function inTransaction<T>(pool: Pool, work: (c: PoolClient) => Promise<T>)
   }
 }
 
-const audit = (c: PoolClient, accountId: string, action: string, payload: Record<string, unknown>) =>
-  c.query("SELECT audit_write_system($1, 'operator', $2, $3::jsonb)", [accountId, action, JSON.stringify(payload)]);
+/** Why a licence was taken back. Only one taken back because of a dispute can be given again. */
+export type RevokeCause = "operator" | "refund" | "dispute";
 
 /** Gives an account a licence until a day. Returns its id. */
 export async function grantLicence(pool: Pool, input: Grant): Promise<string> {
@@ -51,22 +52,30 @@ export async function grantLicence(pool: Pool, input: Grant): Promise<string> {
   const by = said("by", input.by), reason = said("reason", input.reason);
   return inTransaction(pool, async (c) => {
     const { rows } = await c.query<{ id: string }>(
-      "INSERT INTO machine_licences (account_id, kind, people_included, servers_included, source, expires_at) VALUES ($1, $2, $3, $4, 'grant', $5) RETURNING id",
-      [input.accountId, input.kind, input.people, input.servers, input.until]);
-    const id = rows[0]!.id;
-    await audit(c, input.accountId, "licence.granted", { licence_id: id, kind: input.kind, people: input.people, servers: input.servers, until: input.until.toISOString(), by, reason });
-    return id;
+      "SELECT machine_licence_grant($1, $2, $3, $4, 'grant', NULL, $5, $6, $7) AS id",
+      [input.accountId, input.kind, input.people, input.servers, input.until, by, reason]);
+    return rows[0]!.id;
   });
 }
 
-/** Takes a licence back, whatever it came from. Servers made under it are not touched. */
-export async function revokeLicence(pool: Pool, input: { licenceId: string; by: string; reason: string }): Promise<{ accountId: string }> {
+/** Takes a licence back, whatever it came from. Servers made under it are not touched, and nothing gives it back. */
+export async function revokeLicence(pool: Pool, input: { licenceId: string; by: string; reason: string; cause?: RevokeCause }): Promise<{ accountId: string }> {
   if (!UUID.test(input.licenceId)) throw new Error("that is not a licence id");
   const by = said("by", input.by), reason = said("reason", input.reason);
   return inTransaction(pool, async (c) => {
-    const { rows } = await c.query<{ accountId: string }>('UPDATE machine_licences SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING account_id AS "accountId"', [input.licenceId]);
-    if (rows.length === 0) throw new Error("there is no licence with that id that is still held");
-    await audit(c, rows[0]!.accountId, "licence.revoked", { licence_id: input.licenceId, by, reason });
-    return rows[0]!;
+    const { rows } = await c.query<{ accountId: string | null }>('SELECT machine_licence_revoke($1, $2, $3, $4) AS "accountId"', [input.licenceId, input.cause ?? "operator", by, reason]);
+    const accountId = rows[0]!.accountId;
+    if (accountId === null) throw new Error("there is no licence with that id that is still held");
+    return { accountId };
+  });
+}
+
+/** After a dispute was won: a new licence in place of the bought one the dispute took back. Once per licence. Returns the new id. */
+export async function regrantLicence(pool: Pool, input: { licenceId: string; by: string; reason: string }): Promise<string> {
+  if (!UUID.test(input.licenceId)) throw new Error("that is not a licence id");
+  const by = said("by", input.by), reason = said("reason", input.reason);
+  return inTransaction(pool, async (c) => {
+    const { rows } = await c.query<{ id: string }>("SELECT machine_licence_regrant($1, $2, $3) AS id", [input.licenceId, by, reason]);
+    return rows[0]!.id;
   });
 }

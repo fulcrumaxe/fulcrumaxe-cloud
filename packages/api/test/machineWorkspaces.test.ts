@@ -18,7 +18,8 @@ import { PUBLIC_ADDRESS_KITS, publicAddressRefusal, sharesOurSite, workspacesSou
 import { ACCOUNT_CONFIRM_NAME_SQL, requestAccountDeletion } from '@fx/billing';
 import { netName } from '../src/machines/tunnel.js';
 import { writeOffAddresses } from '../src/machines/writeOffAddresses.js';
-import { grantLicence, revokeLicence } from '../src/machines/licenceAdmin.js';
+import { grantLicence, regrantLicence, revokeLicence } from '../src/machines/licenceAdmin.js';
+import { EXPORT_MANIFEST } from '../src/account/manifest.js';
 import { LICENCE_FREE_OPERATIONS, LICENCE_GATED_OPERATIONS } from '../src/machines/licence.js';
 import { MACHINES_OPERATIONS } from '@fx/features/src/machinesProfile.js';
 import { fakeCloudflare } from './helpers/fakeCloudflare.js';
@@ -310,6 +311,122 @@ describe('machine servers that get Workspaces', () => {
       await expect(revokeLicence(platformOpsPool, { licenceId: id, by: 'jo', reason: 'why' })).rejects.toThrow('still held');
     });
 
+    /** What the checkout will call (1281). */
+    const bought = async (accountId: string, ref: string) =>
+      (await platformOpsPool.query<{ id: string }>("SELECT machine_licence_grant($1, 'personal', 2, 1, 'checkout', $2, NULL, 'checkout', 'paid') AS id", [accountId, ref])).rows[0]!.id;
+    const licenceAudit = async (accountId: string) =>
+      (await admin.query("SELECT actor, action, payload FROM audit_log WHERE account_id = $1 AND action LIKE 'licence.%' ORDER BY created_at", [accountId])).rows;
+
+    it('makes one licence for one checkout, however often and however closely it is told', async () => {
+      const who = await unlicensed(), other = await unlicensed();
+      const ref = `cs_${who.accountId}`;
+      const ids = await Promise.all([bought(who.accountId, ref), bought(who.accountId, ref), bought(who.accountId, ref)]);
+      expect(new Set(ids).size).toBe(1);
+      expect(await bought(who.accountId, ref)).toBe(ids[0]);
+      await expect(bought(other.accountId, ref)).rejects.toThrow('another account');
+      expect((await admin.query('SELECT expires_at FROM machine_licences WHERE account_id = $1', [who.accountId])).rows).toEqual([{ expires_at: null }]);
+      expect((await licenceAudit(who.accountId)).map((a) => [a.actor, a.action, a.payload.source])).toEqual([['system:checkout', 'licence.granted', 'checkout']]);
+    });
+
+    it('never gives back a licence that was taken back, whoever asks', async () => {
+      const who = await unlicensed();
+      const id = await licence(who);
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'jo', reason: 'why' });
+      for (const sql of ['UPDATE machine_licences SET revoked_at = NULL WHERE id = $1', "UPDATE machine_licences SET revoked_at = now() + interval '1 hour' WHERE id = $1"]) {
+        await expect(admin.query(sql, [id]), sql).rejects.toThrow('stays taken back');
+      }
+    });
+
+    it('gives a bought licence again after a dispute, once, as a new one that keeps the places of the old one’s servers', async () => {
+      const who = await unlicensed();
+      const ref = `cs_${who.accountId}`;
+      const id = await bought(who.accountId, ref);
+      const made = await create(who);
+      expect(made.status, made.text).toBe(201);
+      const ask = { licenceId: id, by: 'support', reason: 'dispute won' };
+      await expect(regrantLicence(platformOpsPool, ask)).rejects.toThrow('because of a dispute'); // still held
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'checkout', reason: 'disputed', cause: 'dispute' });
+      const again = await regrantLicence(platformOpsPool, ask);
+      expect(again).not.toBe(id);
+      expect((await admin.query('SELECT id, source, source_ref, expires_at, replaces_id, revoked_at IS NULL AS held FROM machine_licences WHERE account_id = $1 ORDER BY granted_at', [who.accountId])).rows).toEqual([
+        { id, source: 'checkout', source_ref: ref, expires_at: null, replaces_id: null, held: false },
+        { id: again, source: 'checkout', source_ref: `${ref}:regrant`, expires_at: null, replaces_id: id, held: true }]);
+      // The server made under the old one takes the new one's only place.
+      expect(await refused(create(who))).toEqual([409, 'licence_servers']);
+      await expect(regrantLicence(platformOpsPool, ask)).rejects.toThrow('already given again');
+      await revokeLicence(platformOpsPool, { licenceId: again, by: 'checkout', reason: 'disputed again', cause: 'dispute' });
+      await expect(regrantLicence(platformOpsPool, { ...ask, licenceId: again })).rejects.toThrow('once');
+      expect((await licenceAudit(who.accountId)).map((a) => [a.action, a.payload.cause ?? a.payload.replaces ?? null])).toEqual([
+        ['licence.granted', null], ['licence.revoked', 'dispute'], ['licence.granted', id], ['licence.revoked', 'dispute']]);
+    });
+
+    it('takes the licence given in its place back too when a refund comes after a won dispute, so that no new server can be made', async () => {
+      const who = await unlicensed();
+      const id = await bought(who.accountId, `cs_${who.accountId}`);
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'checkout', reason: 'disputed', cause: 'dispute' });
+      const again = await regrantLicence(platformOpsPool, { licenceId: id, by: 'support', reason: 'dispute won' });
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'checkout', reason: 'refunded', cause: 'refund' });
+      expect(await refused(create(who))).toEqual([402, 'licence_needed']);
+      nothingAtHetzner();
+      expect((await admin.query('SELECT revoked_cause FROM machine_licences WHERE account_id = $1', [who.accountId])).rows).toEqual([{ revoked_cause: 'refund' }, { revoked_cause: 'refund' }]);
+      expect((await licenceAudit(who.accountId)).slice(-2).map((a) => [a.actor, a.action, a.payload.licence_id, a.payload.cause, a.payload.replaces ?? null])).toEqual([
+        ['system:checkout', 'licence.revoked', id, 'refund', null], ['system:checkout', 'licence.revoked', again, 'refund', id]]);
+    });
+
+    it('takes the licence given in its place back too at a second dispute of the same purchase', async () => {
+      const who = await unlicensed();
+      const id = await bought(who.accountId, `cs_${who.accountId}`);
+      const dispute = () => revokeLicence(platformOpsPool, { licenceId: id, by: 'checkout', reason: 'disputed', cause: 'dispute' });
+      await dispute();
+      const again = await regrantLicence(platformOpsPool, { licenceId: id, by: 'support', reason: 'dispute won' });
+      await dispute();
+      expect(await refused(create(who))).toEqual([402, 'licence_needed']);
+      expect((await licenceAudit(who.accountId)).slice(-1).map((a) => [a.action, a.payload.licence_id, a.payload.cause, a.payload.replaces])).toEqual([['licence.revoked', again, 'dispute', id]]);
+      await expect(dispute()).rejects.toThrow('still held'); // nothing left to take back
+    });
+
+    it('leaves a licence taken back without a kept cause as it is', async () => {
+      const who = await unlicensed();
+      const id = await bought(who.accountId, `cs_${who.accountId}`);
+      await admin.query('UPDATE machine_licences SET revoked_at = now() WHERE id = $1', [id]); // as before 1281
+      for (const cause of ['refund', 'dispute', 'operator'] as const) {
+        await expect(revokeLicence(platformOpsPool, { licenceId: id, by: 'checkout', reason: cause, cause }), cause).rejects.toThrow('still held');
+      }
+      expect((await licenceAudit(who.accountId)).map((a) => a.action)).toEqual(['licence.granted']);
+      await expect(regrantLicence(platformOpsPool, { licenceId: id, by: 'support', reason: 'dispute won' })).rejects.toThrow('because of a dispute');
+    });
+
+    it('is in the account’s data download with why it was taken back and what it replaced', () => {
+      expect(EXPORT_MANIFEST.find((e) => e.table === 'machine_licences')!.columns).toEqual(expect.arrayContaining(['revoked_at', 'revoked_cause', 'replaces_id']));
+    });
+
+    it('takes no more people on one licence than a server can be made for, whoever calls', async () => {
+      const who = await unlicensed();
+      const give = (people: number) => platformOpsPool.query("SELECT machine_licence_grant($1, 'business', $2, 1, 'checkout', $3, NULL, 'checkout', 'paid')", [who.accountId, people, `cs_${people}_${who.accountId}`]);
+      for (const people of [0, 101]) await expect(give(people), `${people}`).rejects.toThrow('bad argument');
+      await give(100);
+    });
+
+    it('gives nothing back for a refunded, an operator’s or a granted licence, nor for a dispute that a refund followed', async () => {
+      const who = await unlicensed();
+      const ask = (licenceId: string) => regrantLicence(platformOpsPool, { licenceId, by: 'support', reason: 'dispute won' });
+      const take = (licenceId: string, cause: 'operator' | 'refund' | 'dispute') => revokeLicence(platformOpsPool, { licenceId, by: 'checkout', reason: cause, cause });
+      for (const cause of ['refund', 'operator'] as const) {
+        const id = await bought(who.accountId, `cs_${cause}_${who.accountId}`);
+        await take(id, cause);
+        await expect(ask(id), cause).rejects.toThrow('because of a dispute');
+        await expect(take(id, 'dispute'), cause).rejects.toThrow('still held'); // a later dispute doesn't rename the cause
+      }
+      const granted = await licence(who);
+      await take(granted, 'dispute');
+      await expect(ask(granted)).rejects.toThrow('because of a dispute');
+      const id = await bought(who.accountId, `cs_both_${who.accountId}`);
+      await take(id, 'dispute');
+      await take(id, 'refund');
+      await expect(ask(id)).rejects.toThrow('because of a dispute');
+      expect((await admin.query('SELECT revoked_cause FROM machine_licences WHERE id = $1', [id])).rows).toEqual([{ revoked_cause: 'refund' }]);
+    });
+
     it('is read by its own account only, and written by no account', async () => {
       const who = await unlicensed(), other = await unlicensed();
       const mine = await licence(who), theirs = await licence(other);
@@ -321,8 +438,14 @@ describe('machine servers that get Workspaces', () => {
       await expect(asTenant('UPDATE machine_licences SET people_included = 100', [])).rejects.toThrow(/permission denied/);
       await expect(asTenant('UPDATE machine_licences SET revoked_at = NULL', [])).rejects.toThrow(/permission denied/);
       await expect(asTenant('DELETE FROM machine_licences', [])).rejects.toThrow(/permission denied/);
-      // The operator's login changes nothing on a licence but whether it is held.
+      // The operator's login writes nothing on the table itself: only the three functions do, and they leave an audit entry.
+      await expect(platformOpsPool.query("INSERT INTO machine_licences (account_id, kind, people_included, source, source_ref) VALUES ($1, 'business', 100, 'checkout', 'x')", [who.accountId])).rejects.toThrow(/permission denied/);
+      await expect(platformOpsPool.query('UPDATE machine_licences SET revoked_at = now() WHERE id = $1', [mine])).rejects.toThrow(/permission denied/);
       await expect(platformOpsPool.query('UPDATE machine_licences SET people_included = 100 WHERE id = $1', [mine])).rejects.toThrow(/permission denied/);
+      // Nor can a signed-in account call them.
+      await expect(asTenant("SELECT machine_licence_grant($1, 'business', 100, 1, 'checkout', 'mine', NULL, 'me', 'me')", [who.accountId])).rejects.toThrow(/permission denied/);
+      await expect(asTenant("SELECT machine_licence_revoke($1, 'operator', 'me', 'me')", [theirs])).rejects.toThrow(/permission denied/);
+      await expect(asTenant("SELECT machine_licence_regrant($1, 'me', 'me')", [mine])).rejects.toThrow(/permission denied/);
       await expect(platformOpsPool.query('DELETE FROM machine_licences WHERE id = $1', [mine])).rejects.toThrow(/permission denied/);
       // A server can't be put under another account's licence, and its licence can't be changed afterwards.
       const made = await create(who);
