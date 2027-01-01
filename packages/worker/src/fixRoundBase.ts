@@ -47,7 +47,7 @@ export const FIX_BASE_EVENT = "plane.fix_base";
 export const BASE_SYNCED_PROMPT_LINE = "Note: this branch was just brought up to date with its base branch, so the checkout already holds the base's latest changes. Do not merge or rebase it yourself.";
 
 /** `baseSha`: the base tip the branch now contains, read by the cloud in the same call; it becomes the signed diff base of the round (`continues.base_sha`). */
-export type BaseSyncResult = { ok: true; synced: boolean; baseSha: string; /** Set for a read-only look. */ baseRef?: string } | { ok: false; reason: string };
+export type BaseSyncResult = { ok: true; synced: boolean; baseSha: string; /** Set for a read-only look. */ baseRef?: string; /** "Up to date" with a base that is not the default branch. */ ownBase?: boolean } | { ok: false; reason: string };
 
 /** The fact of a round refused because its branch could not be brought up to date (one per attempt): `stopped`, or `escalated` with the move to Needs a person (an escalation shares the move's stamp, which the card's lookup counts). The card shows the fixed sentence. */
 export async function recordBaseSyncUnavailable(pool: Pool, who: Who, attempt: string, liveHead: string | null, prNumber: number | null, toNeedsPerson = false): Promise<void> {
@@ -119,7 +119,7 @@ export async function syncRunBranch(
     o = lifted.outcome;
   }
   if (o.kind === "stacked") return refuse(REPUBLISH_STACKED_UNSUPPORTED);
-  if (o.kind === "up_to_date") return SHA.test(o.baseSha) ? { ok: true, synced: false, baseSha: o.baseSha, ...(input.readOnly === true ? { baseRef: o.baseRef } : {}) } : unavailable(live);
+  if (o.kind === "up_to_date") return SHA.test(o.baseSha) ? { ok: true, synced: false, baseSha: o.baseSha, ...(input.readOnly === true ? { baseRef: o.baseRef } : {}), ...(o.stacked === true ? { ownBase: true } : {}) } : unavailable(live);
   if (o.kind === "conflict") {
     if (input.quiet) return { ok: false, reason: BASE_SYNC_CONFLICT };
     await withTenant(pool, who.accountId, async (client) => {

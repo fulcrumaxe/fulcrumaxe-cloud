@@ -8,8 +8,9 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND } from "@fx/core/src/repos/publicChangeCopy.js";
 import { PUBLISH_ATTEMPT_LIMIT, PROOF_HELD_EVENT, hasPushAttemptLeft, isDeterministicScanRefusal, readHeldHead, mayPushHeldUpdate, mayPushRefusedUpdate, mayRetryPublish,readRetryFacts, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
 import { proveHead, type Unproven } from "./publishProof.js";
-import { BASE_SYNCED, REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD, REPLACE_ROUND_CODES,REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
+import { BASE_SYNCED, REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD, REPUBLISH_PARTS_NOT_SHOWN, REPLACE_ROUND_CODES,REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
+import { readLookDue, readMergedParts, readNamedParts, readPublishedWithParts, recordPartsContained} from "@fx/core/src/work-items/partContext.js";
 import { readUpdateWakeCheck, readWakeCheck, WAKE_NOTE_EVENT, type WakeNote } from "@fx/core/src/repos/publishWakeCheck.js";
 import { resumeAfterRefusedUpdate, UPDATE_WAKE_EVENT } from "@fx/core/src/repos/refusedUpdate.js";
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
@@ -97,7 +98,7 @@ export interface PlanePublishDeps {
    * Whether the private default branch holds what the merge of public pull request `prNumber`, built on public commit `tip`, did; read from GitHub only. A part that waits for a merged one starts only then
    * (autoStartSweep.ts). Absent: no arrival is ever recorded.
    */
-  mainCarries?: (input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; tip: string; head: string; accountId: string; prNumber: number }) => Promise<boolean>;
+  mainCarries?: (input: { at?: string; repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; tip: string; head: string; accountId: string; prNumber: number }) => Promise<boolean>;
   /**
    * Whether the private branch moved from `from` to `head` only by the platform's own merges of the default branch (platformMerges.ts). It lets the wake go on
    * after a crash between such a merge and its push. `made` is the ids of the merges our base sync recorded for the item. Absent: a branch that moved at all is left to a person.
@@ -113,6 +114,11 @@ export interface PlanePublishDeps {
    * stopped because that head was not reviewed, which no later delivery clears. Absent: the card's own buttons remain.
    */
   askGate?: (input: { accountId: string; workItemId: string; publicHead: string }) => Promise<void>;
+  /**
+   * Start the one review of a held part of a paired repository, once its public pull request shows `privateHead` (`lookUpdate`). `prNumber` is that pull request,
+   * `mergedPr` the other part's. Absent: such a part is left to a person.
+   */
+  askLook?: (input: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number }) => Promise<void>;
   /** `observe`: what a push nobody pressed cannot account for is logged and sent as before. Absent or anything else: it is held for a person (`publishProof.ts`). */
   proofMode?: "enforce" | "observe";
   /** The waits for a late push record; a real timer when absent. */
@@ -1155,6 +1161,115 @@ async function wakeUpdate(deps: PlanePublishDeps, accountId: string, workItemId:
   return askGateAbout(deps, accountId, workItemId, await republish(deps, accountId, next, true, undefined, { head: sent }));
 }
 
+/** `test` of each in turn, stopping at the first no. */
+async function everyPart<T>(parts: readonly T[], test: (part: T) => Promise<boolean>): Promise<boolean> {
+  for (const part of parts) if (!(await test(part))) return false;
+  return true;
+}
+
+/** On the build's executor run: the private head a held part was brought to for its one look. A second pass goes on with it and does not merge again. */
+const PART_LOOK_HEAD_EVENT = "plane.part_look";
+
+/**
+ * A planned part of a paired repository that waited for what it left to another part, once that has merged. The merge is in the public repository, so: once the
+ * private default branch holds it, that branch is merged into the part's private branch, the open public pull request is updated from there as after a refused
+ * update (`republish`, every guard and scan), and then one review looks at the private head the public one now shows. Each step is read from the records, so a
+ * pass that was cut off is taken up where it stopped. Null: not such an item.
+ */
+async function lookUpdate(deps: PlanePublishDeps, accountId: string, workItemId: string, facts: Facts): Promise<PublishResult | null> {
+  if (facts.itemStage !== "review_passed" || facts.pairing === null || !(await withTenant(deps.pool, accountId, (c) => readLookDue(c, accountId, workItemId)))) return null;
+  const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
+  const { askLook, mainCarries } = deps;
+  const { sourceHead, prNumber } = facts;
+  if (!askLook || !mainCarries || !deps.onlyBaseMerges || !deps.fixHeads || facts.managedByPerson || facts.status !== "succeeded" || sourceHead === null || prNumber === null) return no("not_retryable");
+  const who = { accountId, workItemId };
+  // A piece stacked on another pull request takes main in only through that one, so nothing here would show that it holds the parts.
+  const { rows: stacked } = await withTenant(deps.pool, accountId, (c) => c.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND stack_parent_id IS NOT NULL", [accountId, workItemId]));
+  if (stacked.length > 0) return no("not_retryable");
+  // Read before the parts and the base: a part that merges while this runs is not written down as held.
+  const named = await withTenant(deps.pool, accountId, (c) => readNamedParts(c, accountId, workItemId));
+  const parts = await withTenant(deps.pool, accountId, (c) => readMergedParts(c, accountId, workItemId));
+  const ask = async (head: string): Promise<void> => askLook({ accountId, workItemId, privateHead: head, prNumber, codeRepo: facts.codeRepo, mergedPr: parts.at(-1)?.prNumber ?? prNumber });
+  const { rows: claims } = await withTenant(deps.pool, accountId, (c) => c.query<{ head: string | null }>("SELECT payload->>'head' AS head FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3 ORDER BY seq DESC LIMIT 1", [accountId, facts.runId, PART_LOOK_HEAD_EVENT]));
+  // Published already for this look: only the review can still be missing. Not where a part has merged since, which that head is not recorded as holding: it is
+  // then brought up to date and published again.
+  if (claims[0]?.head === sourceHead && (await withTenant(deps.pool, accountId, (c) => readPublishedWithParts(c, accountId, workItemId, sourceHead)))) {
+    await ask(sourceHead);
+    return no("not_retryable");
+  }
+  if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId)))) return no("not_retryable");
+  if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId, null)))) return no("busy");
+  const { rows: live } = await withTenant(deps.pool, accountId, (c) =>
+    c.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = $2 AND dispatch_repo_id = $3 AND status IN ('pending', 'running') LIMIT 1", [accountId, PLANE_PUBLISH_ROLE, facts.repo.id]),
+  );
+  if (live.length > 0) return no("busy");
+  const refuse = async (code: string): Promise<PublishResult> => ({ kind: "refused", code: await withTenant(deps.pool, accountId, (c) => recordRepublishRefusal(c, who, { code, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId })), attemptNo: null });
+  // A named part with no record of what it published cannot be shown to have reached the private repository, so no head is written down as holding it.
+  if (named !== null && named.keys.some((key) => !parts.some((p) => p.key === key))) return refuse(REPUBLISH_PARTS_NOT_SHOWN);
+  const resolved = await resolveIdentity(deps.pool, accountId, workItemId, "observe");
+  if (!resolved.ok) return no("not_retryable");
+  const branch = resolved.identity.branch;
+  // Whether private main holds what a part merged; at the commit `at` where one is given.
+  const carries = async (part: (typeof parts)[number], at?: string): Promise<boolean> => {
+    const { rows } = await withTenant(deps.pool, accountId, (c) => c.query<{ id: string }>("SELECT id FROM repos WHERE account_id = $1 AND id <> $2 AND lower(gh_owner || '/' || gh_name) = lower($3) ORDER BY id LIMIT 1", [accountId, facts.repo.id, part.codeRepo]));
+    return rows[0] !== undefined && (await mainCarries({ repo: facts.repo, publicRepoId: rows[0].id, codeRepo: part.codeRepo, overlayGlobs: facts.pairing!.overlayGlobs, tip: part.tip, head: part.head, accountId, prNumber: part.prNumber, ...(at === undefined ? {} : { at }) }));
+  };
+  let base: string;
+  let head: string;
+  try {
+    // Every merged part of the change, not only the named one: the review looks at them together.
+    for (const part of parts.filter((p) => !p.arrived)) {
+      if (!(await carries(part))) return no("not_retryable");
+      await withTenant(deps.pool, accountId, (c) => c.query("UPDATE plane_pushes SET private_arrived_at = now() WHERE account_id = $1 AND id = $2 AND private_arrived_at IS NULL", [accountId, part.pushId]));
+    }
+    // The published head may hold the parts already, however far private main has moved since: it is then written down, and nothing is merged or sent, so a
+    // review it has passed counts and is not paid for again.
+    if (named !== null && (await everyPart(parts, (part) => carries(part, sourceHead)))) {
+      await withTenant(deps.pool, accountId, async (c) => {
+        await insertRunEvent(c, accountId, facts.runId, PART_LOOK_HEAD_EVENT, { head: sourceHead });
+        await recordPartsContained(c, accountId, workItemId, sourceHead, prNumber, named.keys);
+      });
+      await ask(sourceHead);
+      return no("not_retryable");
+    }
+    // The cap on a run's automatic updates lives with the callers of `republish`, so it is held here as well.
+    if (facts.updateAttempts > MAX_UPDATE_RECOVERIES) return refuse(REPUBLISH_FAILED);
+    const up = await bringUpToDate(deps.pool, deps.fixHeads, who, facts.repo, branch, `publish:${facts.runId}:look:${sourceHead}`);
+    if (up.kind === "conflict") {
+      if (up.stacked) return no("not_retryable");
+      // The fix round that resolves it is started by the same review workflow, and everything it pushes is reviewed by all.
+      await oweBaseFix(deps.pool, accountId, facts.runId);
+      await ask(sourceHead);
+      return { kind: "refused", code: "base_diverged", attemptNo: null };
+    }
+    if (up.kind !== "ok") return no("not_retryable");
+    base = up.baseSha;
+    head = up.head;
+  } catch {
+    // fx-swallow-ok: GitHub could not be asked; nothing is spent and the next pass asks again
+    return no("not_retryable");
+  }
+  // Checked here too, whatever `proofMode` says: nothing but the platform's merges may be sent without a person.
+  if (!(await onlyPlatformMerges(deps, accountId, facts, branch, sourceHead, head))) return refuse(REPUBLISH_BRANCH_CHANGED);
+  await withTenant(deps.pool, accountId, async (c) => {
+    await insertRunEvent(c, accountId, facts.runId, FIX_BASE_EVENT, { base_sha: base, branch });
+    await insertRunEvent(c, accountId, facts.runId, PART_LOOK_HEAD_EVENT, { head });
+    // This head has the private main in it, which carries every merged part: what lets a passed review of it count.
+    if (named !== null) await recordPartsContained(c, accountId, workItemId, head, prNumber, named.keys);
+  });
+  // The private branch held the parts already: the public pull request shows this head as it is.
+  if (head === sourceHead) {
+    await ask(head);
+    return no("not_retryable");
+  }
+  const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
+  if (next === null || next.fixBase === null) return no("not_retryable");
+  console.info(JSON.stringify({ event: "plane.part_look_update", work_item_id: workItemId }));
+  const result = await republish(deps, accountId, next, true, undefined, { head });
+  if (result.kind === "updated") await ask(head);
+  return result;
+}
+
 /**
  * One refused publish, retried with nobody pressing, after a main branch moved on. Nothing is pushed, and no attempt is spent, unless all of this holds:
  * the rows say a push can still come (`readWakeCheck`, the same answer the card gives); no run of the item is going; its branch is at the commit that was
@@ -1164,7 +1279,7 @@ async function wakeUpdate(deps: PlanePublishDeps, accountId: string, workItemId:
 async function wakeRetry(deps: PlanePublishDeps, accountId: string, workItemId: string): Promise<PublishResult> {
   const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
-  if (facts !== null && facts.sandboxSide && facts.state === "pr_opened") return wakeUpdate(deps, accountId, workItemId, facts);
+  if (facts !== null && facts.sandboxSide && facts.state === "pr_opened") return (await lookUpdate(deps, accountId, workItemId, facts)) ?? wakeUpdate(deps, accountId, workItemId, facts);
   if (!facts || !facts.sandboxSide || !deps.mainHoldsChange || !deps.fixHeads || !WAKE_RETRY_CODES.includes(facts.code ?? "")) return no("not_retryable");
   if (!mayRetryPublish(facts) || facts.pairing === null || facts.baseSha === null) return no("not_retryable");
   const check = () => withTenant(deps.pool, accountId, async (c) => ((await mayActUnasked(c, accountId, workItemId, null)) ? readWakeCheck(c, accountId, workItemId, facts.pushId, deps.pipelineOn) : null));

@@ -96,6 +96,19 @@ describe("mainCarries", () => {
     expect(await carries(before, after, { tip })).toBe(false);
     expect(await carries(after, after, { tip })).toBe(true);
   });
+  it("judges a private commit instead of the default branch where one is given", async () => {
+    const judge = (at: string | undefined) => mainCarries({
+      publicPull: async () => merged,
+      privateHttp: repository({ mine: before, branch: after }, "mine"),
+      publicHttp: repository({ before, after, theirs: after }, "theirs", { history: ["theirs", "after", "before"] }),
+      pairing: { privateRepo: { owner: "acme", name: "widgets" }, publicRepo: { owner: "acme", name: "widgets-public" }, overlayGlobs: ["docs/ops/"] },
+      tip: id("before"),
+      ...(at === undefined ? {} : { at }),
+    });
+    expect(await judge(undefined)).toBe(false);
+    expect(await judge(id("branch"))).toBe(true);
+    expect(await judge("main")).toBe(false);
+  });
   it("asks for every commit of a rebase merge where the tip is behind them", async () => {
     // The merge commit's own change is b.ts alone; a.ts came with the commit before it.
     const step: Files = { ...before, "a.ts": "item" };

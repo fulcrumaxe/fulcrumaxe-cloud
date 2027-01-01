@@ -334,6 +334,15 @@ export async function recordPartsContained(client: PoolClient, accountId: string
   await recordDriverEvent(client, accountId, { workItemId, kind: 'platform_check', code: PARTS_CONTAINED_CODE, reasons: keys.map(namedCode).slice(0, 20), dedupeKey: `${PARTS_CONTAINED_CODE}:${headSha}:${keys.join(',')}`.slice(0, 200), headSha, prNumber });
 }
 
+/** A paired repository: the public pull request shows a private head that is recorded as holding every named part's work, `headSha` where one is given. */
+export async function readPublishedWithParts(client: PoolClient, accountId: string, workItemId: string, headSha: string | null = null): Promise<boolean> {
+  const { parts = [] } = await readClosing(client, accountId, workItemId);
+  const { rows } = await client.query(
+    `SELECT 1 FROM plane_pushes p JOIN work_item_driver_events h ON h.account_id = p.account_id AND h.work_item_id = p.work_item_id AND h.kind = 'platform_check' AND h.code = '${PARTS_CONTAINED_CODE}' AND h.head_sha = p.source_head
+      WHERE p.account_id = $1::uuid AND p.work_item_id = $2::uuid AND p.state = 'pr_opened' AND ($3::text IS NULL OR p.source_head = $3) AND h.reasons @> $4::text[] LIMIT 1`, [accountId, workItemId, headSha, parts.map(namedCode)]);
+  return rows.length > 0;
+}
+
 /**
  * What is left for a head that holds the parts and has no look yet, from the records, so it is the same whatever started the run. `look`: the platform's own merge
  * of the base into a head, where an earlier head had passed, so one acceptance review is what is left. `held`: this very head has passed and that pass does not
@@ -348,7 +357,23 @@ export async function readContainedNext(client: PoolClient, accountId: string, w
   return merged.rows.length > 0 ? 'look' : 'review';
 }
 
-const PART_STANDS: Record<PartState | PassedState | 'this', string> = { this: 'which is this one', merged: 'which has merged since', closed: 'which was closed without being merged', open: 'which is not merged yet', waiting: 'which is not built yet', needs_you: 'which needs you', stopped: 'which is stopped', queued: 'which is set to merge', passed: 'which has passed review and is not merged yet' };
+/**
+ * The other merged parts of a paired item's change, each with what was published for it to the public repository, and whether the private repository is recorded as
+ * holding that merged work (`plane_pushes.private_arrived_at`). Empty for any other item.
+ */
+export async function readMergedParts(client: PoolClient, accountId: string, workItemId: string): Promise<Array<{ key: string; pushId: string; codeRepo: string; tip: string; head: string; prNumber: number; arrived: boolean }>> {
+  const { rows } = await client.query<{ key: string; pushId: string; codeRepo: string; tip: string; head: string; prNumber: number; arrived: boolean }>(
+    `SELECT s.planned_pr_key AS key, p.id AS "pushId", p.code_repo AS "codeRepo", p.tip_sha AS tip, p.head_sha AS head, p.pr_number AS "prNumber", p.private_arrived_at IS NOT NULL AS arrived
+       FROM work_items me
+       JOIN work_items s ON s.account_id = me.account_id AND s.parent_id = me.parent_id AND s.id <> me.id AND s.stage = 'merged' AND s.planned_pr_key IS NOT NULL AND s.follow_up_id IS NULL
+       JOIN plane_pushes p ON p.account_id = s.account_id AND p.work_item_id = s.id AND p.pr_number IS NOT NULL AND p.head_sha IS NOT NULL AND p.tip_sha IS NOT NULL AND p.state NOT IN ('pr_closed', 'scope_refused')
+       JOIN repo_pairing g ON g.account_id = p.account_id AND g.repo_id = p.repo_id AND lower(g.code_repo) = lower(p.code_repo)
+      WHERE me.account_id = $1::uuid AND me.id = $2::uuid AND me.repo_id = p.repo_id
+      ORDER BY p.updated_at, p.id`, [accountId, workItemId]);
+  return rows;
+}
+
+const PART_STANDS: Record<PartState | PassedState | 'this', string> = { this:'which is this one', merged: 'which has merged since', closed: 'which was closed without being merged', open: 'which is not merged yet', waiting: 'which is not built yet', needs_you: 'which needs you', stopped: 'which is stopped', queued: 'which is set to merge', passed: 'which has passed review and is not merged yet' };
 
 /** The card's sentence where the merge is held for what was left to a part: each point and the part, and how that part stands. Null where nothing holds it. */
 export async function readClosingSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
@@ -362,6 +387,12 @@ export async function readClosingSentence(client: PoolClient, accountId: string,
     if (mine === null || mine === 'queued') return null;
     const waits = left.map((l) => `part ${l.part}, ${PART_STANDS[l.partState]} (${l.point === '' ? 'something' : l.point} is left to it)`);
     return `Waits for ${waits.join('; ')}. You can still merge this one by hand.`.slice(0, 1500);
+  }
+  // A paired repository: the look waits until the private repository holds what merged in the public one (only a cloud build is taken on by itself).
+  if (state === 'needed') {
+    const cloud = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND role = 'executor' AND status = 'succeeded' AND execution_mode = 'sandbox' LIMIT 1", [accountId, workItemId]);
+    const away = cloud.rows.length === 0 ? [] : [...new Set((await readMergedParts(client, accountId, workItemId)).filter((p) => !p.arrived).map((p) => p.key))];
+    if (away.length > 0) return `Waits for part ${away.join(' and part ')}, merged in the public repository, to reach the private repository. Then it is looked at again by itself.`.slice(0, 1500);
   }
   // Not said while the look itself is running (a review of a head that holds the parts): nobody has to merge by hand yet.
   if (state === 'needed') {

@@ -532,6 +532,14 @@ describe("a fix round updates the open public branch (FIXROUND-REPUBLISH R2-c2)"
     expect(world.proxy.log.every((e) => e.decision === "allowed" && e.steps.join() === "mint,use,revoke")).toBe(true);
   }, 60_000);
 
+  it("leaves the public branch holding exactly what the private head holds, the private-only paths aside: one review of that private head is a review of the public one", async () => {
+    const stamp = await published();
+    const { base2, head2 } = fixRound();
+    expect((await runHook(inputFor(head2, { privateBase: base2, updateOf: stamp }))).lines.at(-1)).toMatchObject({ phase: "updated" });
+    const files = (repo: string, rev: string) => sh(repo, "ls-tree", "-r", rev).split("\n").filter((l) => !/\t(docs\/ops\/|rules\/)/.test(l));
+    expect(files(world.pubBare, BRANCH)).toEqual(files(world.priv, head2));
+  }, 60_000);
+
   it("is a compare-and-swap: a branch that moved before the update is refused public_branch_moved with no push, and keeps the person's commit", async () => {
     const stamp = await published();
     const { base2, head2 } = fixRound();

@@ -1,7 +1,7 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
-import { PART_LOOK_CODE, readLookDue } from "@fx/core/src/work-items/partContext.js";
+import { PART_LOOK_CODE, readLookDue, readNamedParts } from "@fx/core/src/work-items/partContext.js";
 import { recordHeldStart, SIBLING_ASK_HELD } from "@fx/core/src/work-items/heldStarts.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -95,26 +95,32 @@ export async function findSiblingCandidates(pool: Pool, target: { accountId: str
  * a person: the merged work is in the public repository, and neither the private branch nor its public pull request takes it in from here.
  */
 export async function findDueParts(pool: Pool, target: { accountId: string; repoId: string }): Promise<SiblingCandidate[]> {
-  return withTenant(pool, target.accountId, async (client) => {
-    const { rows } = await client.query<{ id: string; pr: number }>(
-      `SELECT w.id, g.pr_number AS pr
+  return withTenant(pool, target.accountId, async (client) => (await readDueParts(client, target.accountId, target.repoId)).map(({ workItemId, prNumber }) => ({ workItemId, prNumber })));
+}
+
+/** The same over every repository of the account (`repoId` null), each with its repository and the newest pull request of a merged other part. */
+export async function readDueParts(client: PoolClient, accountId: string, repoId: string | null): Promise<Array<SiblingCandidate & { merged: MergedSibling }>> {
+    const { rows } = await client.query<{ id: string; pr: number; repo: string; merged_pr: number | null }>(
+      `SELECT w.id, g.pr_number AS pr, r.gh_owner || '/' || r.gh_name AS repo,
+              (SELECT e.pr_number FROM work_item_driver_events e JOIN work_items s ON s.account_id = e.account_id AND s.id = e.work_item_id
+                WHERE s.account_id = w.account_id AND s.parent_id = w.parent_id AND s.id <> w.id AND s.stage = 'merged' AND e.pr_number IS NOT NULL ORDER BY e.seq DESC LIMIT 1) AS merged_pr
          FROM work_items w
+         JOIN repos r ON r.account_id = w.account_id AND r.id = w.repo_id
          JOIN LATERAL (SELECT e.pr_number FROM work_item_driver_events e
                         WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_gate' AND e.pr_number IS NOT NULL
                         ORDER BY e.seq DESC LIMIT 1) g ON true
-        WHERE w.account_id = $1 AND w.repo_id = $2 AND w.parent_id IS NOT NULL AND w.stage = 'review_passed' AND w.halted_at IS NULL AND w.provenance = 'internal'
+        WHERE w.account_id = $1 AND ($2::uuid IS NULL OR w.repo_id = $2) AND w.parent_id IS NOT NULL AND w.stage = 'review_passed' AND w.halted_at IS NULL AND w.provenance = 'internal'
           AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.account_id = w.account_id AND p.repo_id = w.repo_id)
         ORDER BY w.created_at, w.id`,
-      [target.accountId, target.repoId],
+      [accountId, repoId],
     );
-    const due: SiblingCandidate[] = [];
-    for (const r of rows) if (await readLookDue(client, target.accountId, r.id)) due.push({ workItemId: r.id, prNumber: r.pr });
+    const due: Array<SiblingCandidate & { merged: MergedSibling }> = [];
+    for (const r of rows) if (await readLookDue(client, accountId, r.id)) due.push({ workItemId: r.id, prNumber: r.pr, merged: { repoFullName: r.repo, prNumber: r.merged_pr ?? r.pr } });
     return due;
-  });
 }
 
 /** Asks one item's review workflow to run again because `merged` merged. Skips unless the item has its approval, no live run and no request in flight; claims once per merge. */
-export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; prNumber: number; merged: MergedSibling; partLook?: boolean }): Promise<SiblingWakeOutcome> {
+export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; prNumber: number; merged: MergedSibling; partLook?: boolean; lookHead?: string }): Promise<SiblingWakeOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): SiblingWakeOutcome => {
@@ -168,8 +174,9 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
       code: input.partLook === true ? PART_LOOK_CODE : SIBLING_WAKE_CODE,
       attempt: 0,
       reasons: [afterPrReason(input.merged.prNumber)],
-      // The look is once per reviewed head, however many deliveries report the merge.
-      dedupeKey: input.partLook === true ? `part_look:${head ?? "none"}` : `sibling:${input.merged.repoFullName.toLowerCase()}#${input.merged.prNumber}`,
+      // The look is once per reviewed head and state of the other parts, however many deliveries report the merge; a part that ends during a look makes it owed
+      // again. In a paired repository the head is the private one (`lookHead`).
+      dedupeKey: input.partLook === true ? `part_look:${input.lookHead ?? head ?? "none"}:${(await readNamedParts(client, accountId, workItemId))?.keys.join(",") ?? ""}`.slice(0, 200) : `sibling:${input.merged.repoFullName.toLowerCase()}#${input.merged.prNumber}`,
       prNumber: input.prNumber,
       ...(head !== null ? { headSha: head } : {}),
     });
