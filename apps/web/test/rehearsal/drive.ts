@@ -79,6 +79,11 @@ export interface Scenario {
   redCi?: number;
   /** Both default branches get a commit while the first review runs. */
   mainsMove?: boolean;
+  /**
+   * The first publish is refused because the public branch moved, and both default branches move while the first review runs: the platform's own retry brings
+   * the reviewed branch up to date under the reviewers and then publishes.
+   */
+  updatedDuringReview?: boolean;
   /** Every webhook is delivered twice, and the first "opened" one only after everything else. */
   badDelivery?: boolean;
   /** A person raises "builds at once" for the account and the repository; without it a new account builds two per repository. */
@@ -127,6 +132,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
   let publicSince: number | undefined;
   let refusals = scenario.refusedPublishes ?? 0;
   let mainsMoved = false;
+  let movedRefusal = false;
   const owner = `acme${n}`;
   const privateName = `${owner}/widgets`;
   const publicName = `${owner}/widgets-public`;
@@ -182,10 +188,13 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
   };
 
   /** A run's checkout sits on what its prompt names: its branch, else the reviewed commit, else the default branch. */
+  let updatedFrom: string | undefined;
   const checkoutOf = (call: AgentCall): string => {
     const prompt = [...call.files.values()].join("\n");
     const branch = /git push origin (\S+)/.exec(prompt)?.[1];
     const named = own.pulls.filter((p) => p.state === "open").find((p) => prompt.includes(github.head(own, p.head)!));
+    // A sandbox stays on the commit it checked out, wherever the branch goes after that.
+    if (!branch && updatedFrom !== undefined && prompt.includes(updatedFrom)) return updatedFrom;
     return (branch ? github.head(own, branch) : null) ?? (named ? github.head(own, named.head) : null) ?? github.head(own, "main")!;
   };
   /** Each role's runs by sandbox: with the role, the order names a recorded step. A sandbox the product asks again gets the same answer, never a second run. */
@@ -229,6 +238,11 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
           return envelope({ category: item.category, feasible: true, reason: "", split_proposed: false, summary: `ITEM-${item.key}`, spec: `1. ITEM-${item.key} changes ${files.join(", ")}.\n2. A test pins it.`, acceptance_files: files });
         }
         if (call.role === "code-reviewer") {
+          if (scenario.updatedDuringReview && updatedFrom === undefined) {
+            updatedFrom = github.head(own, own.pulls.find((p) => p.state === "open")!.head)!;
+            for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
+            did.push("somebody moves both mains");
+          }
           if (scenario.mainsMove && !mainsMoved) {
             mainsMoved = true;
             for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
@@ -254,6 +268,11 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
           refusals -= 1;
           did.push("publish refused by the scan");
           return `${phaseLine({ phase: "refused", code: "scan_refused", refusals: [{ kind: "identifier", place: "src/shared.ts", rule_key: "owner-name" }] })}\n`;
+        }
+        if (scenario.updatedDuringReview && !movedRefusal) {
+          movedRefusal = true;
+          did.push("publish A refused:public_tip_moved");
+          return `${phaseLine({ phase: "refused", code: "public_tip_moved" })}\n`;
         }
         const said: string[] = [];
         await runPlanePublish(input, {
@@ -487,7 +506,9 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
       if (done || quiet >= QUIET_TICKS || tick >= MAX_TICKS) {
         const show = (file: string) => github.git(code.dir, "show", `main:${file}`);
         const files = Object.fromEntries(github.git(code.dir, "ls-tree", "-r", "--name-only", "main").split("\n").map((f) => [f, show(f)]));
-        return { done, state, did, lines: lines(state), at, files };
+        // How often the platform itself merged the default branch into an item's branch.
+        const broughtUpToDate = (await admin.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND kind = 'pr_head_pushed' AND code = 'base_synced'", [a.accountId])).rows.length;
+        return { done, state, did, lines: lines(state), at, files, broughtUpToDate };
       }
     }
   } finally {
