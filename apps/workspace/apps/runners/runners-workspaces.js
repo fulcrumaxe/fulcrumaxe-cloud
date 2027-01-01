@@ -1,6 +1,6 @@
 // D#6: what a machines-only deployment adds to Machines, where a new server gets Workspaces: the extra questions of the create dialog and the lines of a server's card. Loaded with import(), only
 // there. The first sign-in code is made here, in the browser, and only its SHA-256 is ever sent.
-import { api } from "../_lib/api.js";
+import { api, isBillingRedirect } from "../_lib/api.js";
 
 // The account's licences: a new server needs one with a free place. Only what the cloud answers is shown, and never a price.
 export const LICENCES_URL = "/api/v1/machine-licences";
@@ -25,11 +25,62 @@ export function licenceLine(l, nowMs) {
   return { text: name + ": " + l.used + " of " + l.servers + (l.servers === 1 ? " server" : " servers") + " in use.", bad: false };
 }
 
-/** The read of the licences. A later failure keeps the last good answer; the newest read wins. */
-export function createLicences({ call = api, signal, onChange = () => {} } = {}) {
-  let state = { status: "loading", forSale: { personal: false, business: false }, items: [] };
+// Buying: the cloud answers with Stripe's page and this browser goes there. Every refusal is worded here from its code; nothing the server wrote is shown. The licence itself is made when Stripe reports the payment.
+export const BUY_WORDS = { personal: "Buy a personal licence", business: "Buy a business licence" };
+export const PAID_ONCE = "A licence is paid once, on Stripe's checkout page.";
+// Plain absolute paths on this app; the query says which way the person came back.
+const BACK_PAID = "/?licence=done";
+const BACK_NOT = "/?licence=cancelled";
+export const RETURNED = {
+  done: "Back from checkout. Your licence shows here once the payment is confirmed; a bank payment can take a few days. Refresh looks again.",
+  cancelled: "Back from checkout without finishing. If you did not pay, nothing changes.",
+};
+/** "done", "cancelled" or "" from the address the person came back to. */
+export const readReturn = (search) => (/[?&]licence=(done|cancelled)(&|$)/.exec(String(search)) || [])[1] || "";
+export const BUY_FAILED = "The checkout couldn't be started. Try again in a minute.";
+export const BUY_REFUSED = {
+  licence_free_place: "This account already has a licence of this kind with a server left to make.",
+  licence_bought: "Your earlier payment arrived and the account has its licence. Nothing was charged again.",
+  payment_pending: "An earlier payment is still on its way. The licence shows here when it arrives.",
+  payment_uncertain: "An earlier payment could not be checked, so no new checkout was started. Try again later or ask support.",
+  payment_held: "An earlier checkout can't be read at Stripe, so we can't tell whether it was paid. It needs support to clear it.",
+  checkout_in_progress: "A checkout is already being set up. Try again in a moment.",
+  deletion_pending: "This account is waiting to be deleted. Cancel the deletion first.",
+  billing_not_configured: "Licences can't be bought here right now.",
+  tax_unavailable: "Tax couldn't be worked out, so nothing was charged. Try again in a minute.",
+  rate_limited: "Too many checkouts were started. Try again later.",
+};
+export const refusalWords = (e) => (e && Object.hasOwn(BUY_REFUSED, e.code) ? BUY_REFUSED[e.code] : BUY_FAILED);
+
+/** The licences: the read, and the way to Stripe. A later failed read keeps the last good answer; the newest read wins. One press at a time. */
+export function createLicences({ call = api, signal, onChange = () => {}, returned = "", origin = "", go = (url) => window.location.assign(url) } = {}) {
+  let state = { status: "loading", forSale: { personal: false, business: false }, items: [], busy: false, said: "", returned };
   let gen = 0;
+  let sent = false; // the browser was sent to Stripe; a person who comes back to this same page may press again
+  async function buy(kind) {
+    if (state.busy) return;
+    state = { ...state, busy: true, said: "", returned: "" };
+    onChange();
+    let said = BUY_FAILED;
+    try {
+      const answer = await call("POST", LICENCES_URL + "/checkout", { kind, success_path: BACK_PAID, cancel_path: BACK_NOT }, signal);
+      if (answer && isBillingRedirect(answer.url, origin)) {
+        sent = true;
+        return go(new URL(answer.url).href);
+      }
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      said = refusalWords(e);
+    }
+    state = { ...state, busy: false, said };
+    onChange();
+    if (said === BUY_REFUSED.licence_bought) await load();
+  }
   async function load() {
+    if (sent) {
+      sent = false;
+      state = { ...state, busy: false };
+    }
     const mine = ++gen;
     let read = null;
     try {
@@ -38,14 +89,14 @@ export function createLicences({ call = api, signal, onChange = () => {} } = {})
       if (e && e.name === "AbortError") return;
     }
     if (mine !== gen) return;
-    if (read) state = { status: "ready", ...read };
+    if (read) state = { ...state, status: "ready", ...read };
     else if (state.status !== "ready") state = { ...state, status: "error" };
     onChange();
   }
-  return { load, get state() { return state; } };
+  return { load, buy, get state() { return state; } };
 }
 
-export function licenceSection(h, state, nowMs, onRetry) {
+export function licenceSection(h, state, nowMs, onRetry, onBuy) {
   const body =
     state.status === "loading" ? [h("p", { class: "runners-muted", "data-testid": "runners-licences-loading" }, "Loading licences…")]
     : state.status === "error" ? [h("p", { class: "runners-error", role: "alert" }, LICENCES_FAILED),
@@ -55,7 +106,15 @@ export function licenceSection(h, state, nowMs, onRetry) {
         const line = licenceLine(l, nowMs);
         return h("li", { class: line.bad ? "runners-error" : "runners-muted", "data-testid": "runners-licence" }, line.text);
       }))];
-  return h("section", { class: "runners-cred", "data-testid": "runners-licences", "aria-label": "Licences" }, h("h3", { class: "runners-subtitle" }, "Licences"), ...body);
+  // With nothing for sale there is no button at all.
+  const kinds = state.status === "ready" ? ["personal", "business"].filter((k) => state.forSale[k]) : [];
+  const buy = kinds.length === 0 ? [] : [h("p", { class: "runners-muted" }, PAID_ONCE),
+    h("div", { class: "runners-controls" }, kinds.map((k) => h("button", { type: "button", class: "runners-btn", id: "runners-buy-" + k, "data-testid": "runners-buy-" + k, "aria-disabled": state.busy ? "true" : "false", onClick: () => !state.busy && onBuy(k) }, BUY_WORDS[k])))];
+  const notes = [
+    state.returned ? h("p", { role: "status", "data-testid": "runners-licences-returned" }, RETURNED[state.returned]) : null,
+    state.said ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-licences-said" }, state.said) : null,
+  ].filter(Boolean);
+  return h("section", { class: "runners-cred", "data-testid": "runners-licences", "aria-label": "Licences" }, h("h3", { class: "runners-subtitle" }, "Licences"), ...notes, ...body, ...buy);
 }
 
 export const WS_NOTICE = "Each server runs Workspaces. It is in your own Hetzner account, and Hetzner bills you until you delete it.";

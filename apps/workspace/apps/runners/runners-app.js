@@ -65,7 +65,10 @@ export function mountApp(contentEl, launchArg) {
   // D#6: the machines-only deployment's licences. They are read with the servers, and again when a server comes, goes or fails, since that takes or frees a place.
   let licences = null;
   let placesSeen = null;
-  const loadLicences = () => solo && loadWorkspaces().then((m) => ((licences = licences || m.createLicences({ signal: ac.signal, onChange: () => paint() })), licences.load()), () => {});
+  // Back from checkout: the address says so once and is cleared at once, so a reload doesn't say it again.
+  const cameBack = solo ? window.location.search : "";
+  if (/[?&]licence=/.test(cameBack)) window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+  const loadLicences = () => solo && loadWorkspaces().then((m) => ((licences = licences || m.createLicences({ signal: ac.signal, onChange: () => paint(), returned: m.readReturn(cameBack), origin: window.location.origin })), licences.load()), () => {});
   function licencesFollowServers() {
     if (servers.list.status !== "ready") return;
     const now = servers.list.items.map((x) => x.id + (x.state === "failed" ? "!" : "")).sort().join();
@@ -1028,7 +1031,7 @@ export function mountApp(contentEl, launchArg) {
         h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-servers-refresh", "data-testid": "runners-servers-refresh" }, () => ((created = false), notes.clear(), (removedNote = ""), (keysAsked = false), loadServers())),
           engineClosed() ? null : button("Create server", { id: "runners-srv-create", "aria-disabled": why ? "true" : "false", "aria-describedby": why ? "runners-srv-create-why" : null, "data-testid": "runners-srv-create" }, () => !why && openCreate("runners-srv-create"))),
         engineClosed() ? h("span", { class: "runners-reason runners-muted", "data-testid": "runners-srv-closed" }, engineClosed()) : why ? h("span", { id: "runners-srv-create-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, why) : null),
-      W && licences && !member && !fleetDown ? W.licenceSection(h, licences.state, Date.now(), () => licences.load()) : null,
+      W && licences && !member && !fleetDown ? W.licenceSection(h, licences.state, Date.now(), () => licences.load(), (kind) => licences.buy(kind)) : null,
       h("section", { class: "runners-cred", "data-testid": "runners-cred", "aria-label": "Hetzner Cloud" }, h("h3", { class: "runners-subtitle" }, "Hetzner Cloud"), ...credBody),
       h("section", { class: "runners-cred", "data-testid": "runners-keys-section", "aria-label": "SSH keys" }, ...(!K ? [h("h3", { class: "runners-subtitle" }, "SSH keys"), keysFailed ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-keys-error" }, "SSH keys could not be loaded. Reload the page to see them.") : h("p", { class: "runners-muted", role: "status", "data-testid": "runners-keys-loading" }, "Loading keys…")] : K.keysSectionNodes(h, keys, {
         admin: !member && !!(f && f.isAdmin), connected, timeNode: (iso) => timeNode(iso, true), onAdd: addKeyDialog, onGenerate: generateKeyDialog, onDelete: (k) => deleteKeyDialog(k),

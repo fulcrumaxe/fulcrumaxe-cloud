@@ -84,6 +84,24 @@ test.describe("machines-only deployment", () => {
     expect(allowed(seen.calls), "calls this deployment refuses").toEqual([]);
   });
 
+  test("a licence that is for sale is bought on Stripe's page, and the way back says what happens next", async ({ page }) => {
+    const seen = await serve(page);
+    await answer(page, "/api/v1/machine-licences", { for_sale: { personal: true, business: false }, data: [] });
+    await answer(page, "/api/v1/machine-licences/checkout", { url: "https://checkout.stripe.com/c/pay/cs_test_1" });
+    await page.route("https://checkout.stripe.com/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>stand-in checkout</title>" }));
+    await page.goto("/");
+    await waitForDesktop(page);
+    await expect(app(page).getByTestId("runners-buy-business")).toHaveCount(0);
+    await app(page).getByTestId("runners-buy-personal").click();
+    await expect(page).toHaveTitle("stand-in checkout");
+
+    await page.goto("/?licence=done");
+    await waitForDesktop(page);
+    await expect(app(page).getByTestId("runners-licences-returned")).toContainText("Your licence shows here once the payment is confirmed");
+    expect(new URL(page.url()).search).toBe("");
+    expect(allowed(seen.calls), "calls this deployment refuses").toEqual([]);
+  });
+
   test("the launcher, the menus and a deep link offer nothing else; the account window opens", async ({ page }) => {
     const seen = await serve(page);
     await page.goto("/#/team/console?repo=99999999-9999-4999-8999-999999999991");
