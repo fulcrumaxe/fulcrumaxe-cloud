@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { deployProfile } from "@fx/features/src/surfaces";
 import { applySecurityHeaders } from "../lib/shell/headers";
+import { machinesIndexHtml } from "../lib/shell/machines-brand";
 import { WORKSPACE_INDEX_HTML } from "./_generated/workspace-index";
 
 /**
@@ -24,7 +26,9 @@ import { WORKSPACE_INDEX_HTML } from "./_generated/workspace-index";
 export const dynamic = "force-static";
 
 export function GET(): NextResponse {
-  const res = new NextResponse(WORKSPACE_INDEX_HTML, {
+  // D#6: a machines deployment shows its own name and icon from the first byte. The profile is read at build, like the rest of this static page.
+  const html = deployProfile() === "machines" ? machinesIndexHtml(WORKSPACE_INDEX_HTML) : WORKSPACE_INDEX_HTML;
+  const res = new NextResponse(html, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-cache",

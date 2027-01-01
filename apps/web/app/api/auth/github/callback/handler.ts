@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { SignInRefusedError, type AuthProvider } from "@fx/core/src/auth/provider";
 import { signUpOrSignIn } from "@fx/core/src/auth/identity";
 import { SIGNIN_REFUSED_CODE, isSigninAllowed } from "@fx/core/src/auth/signinAllowlist";
+import { deployProfile } from "@fx/features/src/surfaces";
+import { machinesErrorPage, wantsPage } from "../../../../../lib/shell/error-page";
 import "../../../../../lib/partners/registerHooks";
 import { defaultAuthDeps, defaultGithubProvider } from "../../_lib/deps";
 import { withSessionCookie } from "../../_lib/sessionCookie";
@@ -27,8 +29,13 @@ export async function githubCallbackHandler(
   const state = url.searchParams.get("state");
   const expectedState = req.cookies.get(OAUTH_STATE_COOKIE)?.value;
 
+  // D#6: in the machines profile a person in a browser gets a page with the way back; everywhere else the JSON stays.
+  const page = deployProfile() === "machines" && wantsPage(req);
+  const failed = (error: "invalid_state" | "exchange_failed") =>
+    page ? machinesErrorPage(400, "Signing in did not work. Please try again.") : NextResponse.json({ error }, { status: 400 });
+
   if (!code || !state || !expectedState || state !== expectedState) {
-    return NextResponse.json({ error: "invalid_state" }, { status: 400 });
+    return failed("invalid_state");
   }
 
   let identity;
@@ -37,17 +44,19 @@ export async function githubCallbackHandler(
   } catch (err) {
     // A stale, reused or made-up code is the caller's (answered 400 below, not reported); an upstream outage or a wrong client secret is ours.
     if (!(err instanceof SignInRefusedError)) reportError(err, { stage: "auth.exchange_code", route: url.pathname });
-    return NextResponse.json({ error: "exchange_failed" }, { status: 400 });
+    return failed("exchange_failed");
   }
 
   // Staging lock: refuse before anything is written, so a refused login
   // leaves no user, account or session behind. Logs a fixed code only.
   if (!isSigninAllowed(identity.githubLogin)) {
     console.warn(SIGNIN_REFUSED_CODE);
-    const refused = new NextResponse("Sign-in is not available for this account.", {
-      status: 403,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
+    const refused = page
+      ? machinesErrorPage(403, "Sign-in is not available for this account.")
+      : new NextResponse("Sign-in is not available for this account.", {
+          status: 403,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        });
     refused.cookies.set(OAUTH_STATE_COOKIE, "", { path: "/", maxAge: 0 });
     return refused;
   }

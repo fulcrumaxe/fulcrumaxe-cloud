@@ -167,7 +167,7 @@ describe("product profile and name", () => {
   });
 
   it("pins the names", () => {
-    expect(PRODUCT_NAMES).toEqual({ engine_workspace: "fulcrumaxe cloud", cloud: "fulcrumaxe cloud", machines: "Fulcrumaxe Machines" });
+    expect(PRODUCT_NAMES).toEqual({ engine_workspace: "fulcrumaxe cloud", cloud: "fulcrumaxe cloud", machines: "Fulcrumaxe Workspaces" });
   });
 });
 
