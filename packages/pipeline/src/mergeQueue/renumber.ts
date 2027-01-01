@@ -16,7 +16,7 @@ import { subjectOf, type ConflictRound, type ConflictSubject, type MergeQueueEnt
  * is not, the entry stops `ordered_resource_out_of_order` exactly as MQ5-a leaves it. Nothing here judges the end of a round: that is MQ5-b2.
  *
  * The start is ON since MQ5-b2 (the round-end judge `judgeRenumberRound`, the delta review on a plain diff, and the completion dispatch in the wait and the sweep), so every round
- * that starts can finish. It stays refused for an item with an open public copy (the worker refuses `conflict_public_copy`: nothing maps a renumber round's republish), and a
+ * that starts can finish. An item with an open public copy takes the private default branch in first, its run's end publishes the result, and the whole new head is reviewed. A
  * `runner_local` repository is never ticked, so its entries cannot reach it. A disabled start (tests pass `false`) reads nothing and answers "not started".
  */
 export const RENUMBER_START_ENABLED = true;

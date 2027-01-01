@@ -508,7 +508,7 @@ export interface AdvanceFixRequest {
    * conflict rounds (the caller's start) instead of `checkFixRound`, does NOT sync the branch with its base (the executor merges it itself), and leaves the stage where it is.
    * Absent: `review`, today's behaviour.
    * D#519 MQ5-b1: `renumber` is the ordered-resource round on a queued entry. It is a `conflict` round in every check below (same bounds, no base sync, stage kept),
-   * with its own attempt key; the executor renames the pull request's new files, makes no merge commit, and a pull request with an open public copy is refused.
+   * with its own attempt key; the executor renames the pull request's new files and makes no merge commit. With an open public copy the default branch is synced in first and the round's end republishes.
    */
   kind?: "review" | "conflict" | "renumber";
   /** The one round owed after a publish refused `base_diverged` with a conflicting merge: no base sync (the executor merges the base itself); no finding, person or scan. */
@@ -2362,16 +2362,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           baseTip = read.baseSha;
           syncedBranch = pr.branch;
           mergeNote = baseMovedNote(pr.branch, read.baseRef!, read.baseSha, head.head);
-        } else if (!conflict) {
-          const sync = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: repoId, owner: found.coords.gh_owner, name: found.coords.gh_name }, pr, liveHead: head.head, moveToNeedsPerson: true, attempt: attemptKey, publicCopy: publicCopy || awaitingFirstPublish, stackedOk: !runnerSide });
+        } else if (!conflict || (publicCopy && renumber)) {
+          // A renumber round on a paired item takes private main in first, which holds the file that took its number: the round renames on top of that, and its end
+          // publishes the result from the base signed here.
+          const sync =await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: repoId, owner: found.coords.gh_owner, name: found.coords.gh_name }, pr, liveHead: head.head, moveToNeedsPerson: true, attempt: attemptKey, publicCopy: publicCopy || awaitingFirstPublish, stackedOk: !runnerSide });
           if (!sync.ok) return refuse(sync.reason);
           baseSynced = sync.synced;
           // The base is signed only for the branch that was synced: the issuer compares it with the branch it resolves for the job.
           baseTip = sync.baseSha;
           syncedBranch = pr.branch;
-        } else if (publicCopy && renumber) {
-          // MQ5-b1: a renumber round has no republish mapping (b2 may add one); with an open public copy it is refused before anything starts.
-          return refuse("conflict_public_copy");
         } else if (publicCopy && req.baseSha !== undefined) {
           // D#519 MQ4-e1-b (R-519-C12-4): the item's open public pull request is republished when the round ends. A stacked change is refused here, with nothing merged (read only);
           // the base the round is signed with is the default-branch tip it was asked to merge, on this branch, where a review round has its sync's.

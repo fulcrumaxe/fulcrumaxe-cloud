@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { BranchSyncOutcome } from "@fx/github";
 import { insertAgentRun, writeRunStatus, type CancelResult, type ExecutionRun, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceReviewDeps } from "../src/advance.js";
 import type { RunStarter } from "../src/preview.js";
@@ -287,7 +288,7 @@ describe("advance: the conflict fix-round kind [pg]", { timeout: 60_000 }, () =>
     expect(h.resume).not.toHaveBeenCalled();
   });
 
-  it("MQ5-b1: a renumber round on an item with an open public copy is refused before anything starts", async () => {
+  it("a renumber round on an item with an open public copy merges the private default branch in first and records the base its end publishes from", async () => {
     const a = await seedAccount(admin, randomUUID());
     const t = await item(a);
     await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', $3) ON CONFLICT (repo_id) DO NOTHING", [a.repoId, a.accountId, ["private/**"]]);
@@ -297,8 +298,14 @@ describe("advance: the conflict fix-round kind [pg]", { timeout: 60_000 }, () =>
       [a.accountId, t.id, a.repoId, "f".repeat(64), "d".repeat(40), "e".repeat(40)],
     );
     const h = harness();
-    expect(await h.module.advanceStartFix(who(a, t.id), conflictReq(t, { kind: "renumber", baseSha: "b".repeat(40) }))).toEqual({ ok: false, reason: "conflict_public_copy" });
-    expect(h.resume).not.toHaveBeenCalled();
-    expect(h.syncBase).not.toHaveBeenCalled();
+    const merged = "9".repeat(40);
+    h.syncBase.mockResolvedValueOnce({ kind: "merged", sha: merged, parents: [HEAD, "f".repeat(40)], baseSha: "f".repeat(40), baseRef: "main", stacked: false });
+    expect(await h.module.advanceStartFix(who(a, t.id), conflictReq(t, { kind: "renumber", baseSha: "b".repeat(40) }))).toMatchObject({ ok: true });
+    expect(h.syncBase).toHaveBeenCalledTimes(1);
+    // The stand-in starter creates no transaction of its own: what the round writes with the run is run here.
+    const run = (await admin.query<{ id: string }>("SELECT id FROM agent_runs WHERE work_item_id = $1", [t.id])).rows[0]!;
+    await withTenant(writerPool, a.accountId, (client) => h.inputs[0]!.inCreateTransaction!(client, run.id));
+    const recorded = await admin.query("SELECT e.payload FROM run_events e JOIN agent_runs r ON r.id = e.run_id WHERE r.work_item_id = $1 AND e.kind = 'plane.fix_base'", [t.id]);
+    expect(recorded.rows.map((r) => r.payload)).toEqual([{ base_sha: "f".repeat(40), branch: expect.any(String), conflict: true }]);
   });
 });

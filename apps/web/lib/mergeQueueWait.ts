@@ -131,6 +131,31 @@ export async function conflictStartBody(worker: QueueWorker | null, who: StepWho
   });
 }
 
+/** The newest merge check of the item names a number out of order. */
+async function heldForNumber(pool: Pool, who: StepWho): Promise<boolean> {
+  const { rows } = await withTenant(pool, who.accountId, (c) =>
+    c.query<{ reasons: string[] | null }>("SELECT reasons FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1", [who.accountId, who.workItemId]),
+  );
+  return rows[0]?.reasons?.includes("ordered_resource_out_of_order") === true;
+}
+
+/**
+ * The renumber round of a paired item, from the private head the platform published. The gate judged the public pull request, so `expectedHead` is the public head.
+ * Null: nothing to renumber from here (a stacked item, a head that is not the published one, a `runner_local` repository, or a private default branch that does not yet hold the other number).
+ */
+async function pairedRenumber(b: { pool: Pool; worker: QueueWorker }, who: StepWho, pr: { stampedHead: string | null; sourceHead: string | null }, expectedHead: string): Promise<ConflictStartOut | null> {
+  if (pr.stampedHead !== expectedHead) return { state: "in_review" };
+  if ((await withTenant(b.pool, who.accountId, (c) => readStackParentPull(c, who.workItemId))) !== null) return null;
+  const base = { ...b, open: openInstallationHttp };
+  const subject = await readEntrylessSubject(base, who.accountId, who.workItemId);
+  if (!("id" in subject) || subject.headSha !== pr.sourceHead) return null;
+  const github = await openQueueGitHub(b.pool, openInstallationHttp, subject);
+  if (!github) return null;
+  const out = await mergeQueue.startEntrylessRenumber(entrylessRenumberPorts({ ...base, github }), subject);
+  if (out.outcome === "not_applicable") return null;
+  return out.outcome === "stopped" ? { state: "stopped", reason: out.reason } : { state: out.outcome };
+}
+
 async function kickOverlapUpdate(pool: Pool, who: StepWho, startRetry?: (target: { accountId: string; repoId: string }) => Promise<void>): Promise<void> {
   try {
     const { rows } = await withTenant(pool, who.accountId, async (c) => ((await readOverlapUpdateDue(c, who.accountId, who.workItemId)) === null ? { rows: [] } : c.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2", [who.accountId, who.workItemId])));
@@ -144,7 +169,7 @@ async function kickOverlapUpdate(pool: Pool, who: StepWho, startRetry?: (target:
 /**
  * D#483 S5-j2e: the direct gate answered `overlap_unreviewed` (a clean merge that overlaps what the default branch gained) or `ordered_resource_out_of_order` for an item with no queue entry.
  * The round is the one `conflictStartBody` starts (the agent merges the default branch; for a number out of order, `renumber`), with the same end, the same delta review of what it pushed,
- * and the same bounds. `not_applicable` leaves the gate's own fixed-code stop as it was: an item with a public copy (its gate read the code repository, not this one), a stacked item, a
+ * and the same bounds. `not_applicable` leaves the gate's own fixed-code stop as it was: an item with a public copy and no taken number to renumber (`pairedRenumber` below), a stacked item, a
  * `runner_local` repository (the runner's facts carry no overlap or number yet), or a check that finds nothing to renumber now. A start that stops records its stop under the gate's code.
  * `in_review`: the head is no longer the one the gate read.
  */
@@ -152,9 +177,15 @@ export async function rerouteStartBody(worker: QueueWorker | null, who: StepWho,
   if (!worker?.withRunnerPool) return { state: "not_applicable" };
   return worker.withRunnerPool(async (pool) => {
     if ((await haltState(pool, who)).stale) return { state: "halted" };
-    if ((await readPublicPullRequest(pool)(who.accountId, who.workItemId)) !== null) {
-      // A public copy gets no round here: one held for shared files is updated and published again by the retry of its repository (planePublish.ts
-      // `overlapUpdate`), started now in case the private repository has already received what merged. Otherwise the push that brings it, or the sweep, does.
+    const paired = await readPublicPullRequest(pool)(who.accountId, who.workItemId);
+    if (paired !== null) {
+      // A number a sibling took is cured by the renumber round, which takes the private default branch in itself and publishes the result. The gate's answer can name shared files beside it.
+      if (paired.pr !== null && (kind === "renumber" || (await heldForNumber(pool, who)))) {
+        const renumbered = await pairedRenumber({ pool, worker }, who, paired.pr, expectedHead);
+        if (renumbered !== null) return renumbered;
+      }
+      // Otherwise no round here: a copy held for shared files is updated and published again by the retry of its repository (planePublish.ts `overlapUpdate`),
+      // started now in case the private repository has already received what merged. Otherwise the push that brings it, or the sweep, does.
       if (kind === "overlap") await kickOverlapUpdate(pool, who, startRetry);
       return { state: "not_applicable" };
     }
@@ -291,8 +322,11 @@ export async function conflictWaitBody(worker: QueueWorker | null, who: StepWho)
         return { state: done.as };
       case "passed":
         return { state: "passed", headSha: subject.headSha };
-      case "not_waiting":
-        return { state: "none" };
+      case "not_waiting": {
+        // The sweep can end a paired item's renumber round first: its new head still needs the whole review, not only the merge check again.
+        const last = (await withTenant(pool, who.accountId, (c) => mergeQueue.listConflictRounds(c, who.accountId, who.workItemId))).at(-1);
+        return { state: last?.outcome === "paired_renumber" ? "in_review" : "none" };
+      }
       default:
         return { state: "waiting" };
     }

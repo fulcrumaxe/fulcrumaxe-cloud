@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { readItemApprover } from "@fx/core/src/work-items/itemApprover.js";
 import { isReservationPause, mergeQueue, reviewPlanFor } from "@fx/pipeline";
 import { findPrBody, reviewLoadBody, reviewerOutcomeBody, startReviewerBody, type OpenHttp, type PrFound, type ReviewCtx, type ReviewWorker } from "./advanceReviewSteps";
 import type { StepWho } from "./advanceStageSteps";
@@ -108,15 +109,8 @@ export async function readEntryWho(deps: Omit<DeltaReviewBinding, "github">, ent
   // The person whose approval started the item's advance, and the item's halt epoch: the same two facts the parked-stage sweep restarts a stage with.
   const facts = await withTenant(deps.pool, entry.accountId, async (c) => ({
     epoch: (await c.query<{ halt_epoch: number }>("SELECT halt_epoch FROM work_items WHERE id = $1 AND account_id = $2", [entry.workItemId, entry.accountId])).rows[0]?.halt_epoch,
-    user: (
-      await c.query<{ u: string; id: string }>(
-        `SELECT substring(requested_by from 9) AS u, id FROM run_action_requests
-          WHERE account_id = $1 AND kind = 'advance_work_item' AND target_id = $2 AND state = 'done' AND principal_kind = 'session'
-          ORDER BY finished_at DESC LIMIT 1`,
-        [entry.accountId, entry.workItemId],
-      )
-    ).rows[0],
+    user: await readItemApprover(c, entry.accountId, entry.workItemId!),
   }));
-  if (facts.epoch === undefined || facts.user === undefined) return { reason: "invalid_input" };
-  return { who: { accountId: entry.accountId, userId: facts.user.u, workItemId: entry.workItemId, haltEpoch: facts.epoch }, actionId: facts.user.id };
+  if (facts.epoch === undefined || facts.user === null) return { reason: "invalid_input" };
+  return { who: { accountId: entry.accountId, userId: facts.user.userId, workItemId: entry.workItemId, haltEpoch: facts.epoch }, actionId: facts.user.id };
 }

@@ -134,7 +134,11 @@ describe("D#519 MQ5-b2 renumber round end [pg]", () => {
       roundRunEnded: async (_e, id) => (await db.admin.query(`SELECT status FROM agent_runs WHERE id = $1`, [id])).rows[0].status !== "running",
     };
     const entry = async (): Promise<MergeQueueEntry> => (await tenant(r.accountId, (c) => getEntry(c, r.accountId, a.entryId)))!;
+    /** What the republish of a paired item's public copy says; unset for an item with none. */
+    const copy: { outcome?: "pending" | "done" | "failed" } = {};
+    ports.publicOutcome = async () => copy.outcome ?? "none";
     return {
+      copy,
       log,
       started,
       complete: async (now?: Date) => completeConflictRound({ ...ports, ...(now ? { now: () => now } : {}) }, await entry()),
@@ -405,6 +409,38 @@ describe("D#519 MQ5-b2 renumber round end [pg]", () => {
     expect(s.started).toEqual([]);
     expect(s.log).toEqual(["not_a_renumber"]);
     expect((await rounds(r, a))[0]).toMatchObject({ outcome: "not_a_renumber" });
+  });
+
+  it("a paired item: the round renamed on top of the platform's merge of the default branch; once the public copy shows it, the whole head is reviewed again", async () => {
+    const { r, a, round, s } = await running();
+    const merged = "9".repeat(40);
+    await db.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'pr_head_pushed', 'base_synced', $3, $4)", [r.accountId, a.workItemId, merged, `base_synced:${round.fromSha}..${merged}`]);
+    const to = push(a, { ...round, fromSha: merged }, { old: mig(710), neu: mig(713) });
+    a.g.world.compares[`${round.fromSha}...${to}`] = { status: "ahead", aheadBy: 2, behindBy: 0, mergeBaseSha: round.fromSha, files: [] };
+    await s.endRun(round.runId!);
+    s.copy.outcome = "pending";
+    expect(await s.complete()).toEqual({ outcome: "waiting" });
+    s.copy.outcome = "done";
+    // A review of the renamed files alone would not cover what the merge brought in.
+    expect(await s.complete()).toEqual({ outcome: "returned", reason: "paired_renumber" });
+    expect(s.started).toEqual([]);
+    expect((await rounds(r, a))[0]).toMatchObject({ outcome: "paired_renumber" });
+  });
+
+  it("a paired item whose public copy could not be updated stops, and one that only merged and pushed nothing stops too", async () => {
+    const failed = await running();
+    push(failed.a, failed.round, { old: mig(710), neu: mig(713) });
+    await failed.s.endRun(failed.round.runId!);
+    failed.s.copy.outcome = "failed";
+    expect(await failed.s.complete()).toEqual({ outcome: "stopped", reason: "ordered_resource_out_of_order" });
+
+    const idle = await running();
+    const merged = "8".repeat(40);
+    await db.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'pr_head_pushed', 'base_synced', $3, $4)", [idle.r.accountId, idle.a.workItemId, merged, `base_synced:${idle.round.fromSha}..${merged}`]);
+    idle.a.g.world.headSha = merged;
+    await idle.s.endRun(idle.round.runId!);
+    expect(await idle.s.complete()).toEqual({ outcome: "stopped", reason: "ordered_resource_out_of_order" });
+    expect((await rounds(idle.r, idle.a))[0]).toMatchObject({ outcome: "pushed_nothing" });
   });
 
   describe("MQ5-b2-6: the round's bound and start decisions hold after the flip", () => {

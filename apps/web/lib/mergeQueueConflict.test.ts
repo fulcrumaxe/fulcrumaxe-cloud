@@ -8,7 +8,9 @@ import { RESERVATION_PAUSE_REASONS, mergeQueue } from "@fx/pipeline";
  * (fakes below); the prompt is the REAL `assembleConflictPrompt`, and the worker's start is a spy that records the request it is given.
  */
 const h = vi.hoisted(() => ({
-  facts: { halt_epoch: 4, u: "user-1", id: "6f1d6c34-7f0d-4a53-8d4c-0a5e8a6b9c11" } as { halt_epoch?: number; u?: string; id?: string },
+  /** What the read of a round's republish finds. */
+  republish: {} as Record<string, unknown>,
+  facts: { halt_epoch: 4,u: "user-1", id: "6f1d6c34-7f0d-4a53-8d4c-0a5e8a6b9c11" } as { halt_epoch?: number; u?: string; id?: string },
   ctx: { ok: true, tier: "feature", debaterEnabled: false, repoId: "r", owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", specVersion: 3, executionMode: "sandbox" } as Record<string, unknown>,
   /** The driver events the binding wrote (the real writer is replaced by this recorder: its SQL is the core's, covered there). */
   events: [] as Array<{ accountId: string; input: Record<string, unknown> }>,
@@ -17,7 +19,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("@fx/core/src/tenancy/withTenant.js", () => ({
   withTenant: async (_pool: unknown, _account: string, fn: (c: unknown) => unknown) =>
-    fn({ query: async (sql: string) => ({ rows: sql.includes("halt_epoch") ? [{ halt_epoch: h.facts.halt_epoch }] : h.facts.u === undefined ? [] : [{ u: h.facts.u, id: h.facts.id }] }) }),
+    fn({ query: async (sql: string) => ({ rows: sql.includes("plane.fix_base") ? [h.republish] : sql.includes("halt_epoch") ?[{ halt_epoch: h.facts.halt_epoch }] : h.facts.u === undefined ? [] : [{ u: h.facts.u, id: h.facts.id }] }) }),
 }));
 vi.mock("@fx/core/src/work-items/driverEvents.js", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
@@ -30,7 +32,27 @@ vi.mock("./advanceReviewSteps", () => ({
   reviewerOutcomeBody: async () => ({}),
 }));
 
-import { CANCEL_NOT_CONFIRMED, conflictCompletionPorts, conflictPorts, runnerStartPorts } from "./mergeQueueConflict";
+import { CANCEL_NOT_CONFIRMED, conflictCompletionPorts, conflictPorts, entrylessCompletionPorts, runnerStartPorts } from "./mergeQueueConflict";
+
+describe("a paired item's round with no queue entry: its update of the public pull request", () => {
+  const ask = (settlePairedBuild: unknown) => entrylessCompletionPorts({ pool: {} as never, worker: { settlePairedBuild } as never, open: (async () => ({})) as never, github: {} as never }).publicOutcome!({} as never, { accountId: "acct", runId: "run-9" } as never);
+
+  it("is asked for by the look that finds it owed, and the look then reads what it did", async () => {
+    h.republish = { signed: true, finished: null, outcome: null, refusal: null, managed: false, state: "pr_opened" };
+    const settle = vi.fn(async () => void (h.republish = { ...h.republish, finished: true, outcome: "updated" }));
+    expect(await ask(settle)).toBe("done");
+    expect(settle).toHaveBeenCalledWith({ accountId: "acct", executorRunId: "run-9" });
+  });
+
+  it("is not asked for once it ran, and a call that fails leaves it owed for the next look", async () => {
+    h.republish = { signed: true, finished: true, outcome: "updated", refusal: null, managed: false, state: "pr_opened" };
+    const settle = vi.fn(async () => undefined);
+    expect(await ask(settle)).toBe("done");
+    expect(settle).not.toHaveBeenCalled();
+    h.republish = { signed: true, finished: null, outcome: null, refusal: null, managed: false, state: "pr_opened" };
+    expect(await ask(vi.fn(async () => { throw new Error("no sandbox"); }))).toBe("pending");
+  });
+});
 
 const SHA = (c: string) => c.repeat(40);
 const entry = { id: "e1", accountId: "acct", workItemId: "item", headSha: SHA("a"), prNumber: 41 } as mergeQueue.MergeQueueEntry;

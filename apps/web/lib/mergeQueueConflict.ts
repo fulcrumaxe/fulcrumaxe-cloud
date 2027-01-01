@@ -2,6 +2,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { assembleConflictPrompt, createGitHubMergeGatePort, type CiSnapshot, isLocalGitHubHttp, isReservationPause, listChangedFilesLocal, mergeQueue, promptRuntimeOf, readItemRecordedPullRequest, readPublicPullRequest, startWaitFor } from "@fx/pipeline";
 import { CONFLICT_ATTESTATION_EVENT, anyRunnerCanTakeConflictRound } from "@fx/runner-cloud";
 import { findPrBody, reviewLoadBody } from "./advanceReviewSteps";
+import type { BuildSettler } from "./advanceStageSteps";
 import { deltaReviewPorts, readEntryContext, readEntryWho, type DeltaReviewBinding } from "./mergeQueueDeltaReview";
 import { appUserPool } from "./github/installationReconcile";
 import { readRepoAppLogin } from "./github/installationHttp";
@@ -143,7 +144,21 @@ export function entrylessCompletionPorts(deps: ConflictBinding): mergeQueue.Conf
     cancelRun: (entry, runId) => cancelRoundRun(deps, entry, runId),
     roundRunEnded: async (entry, runId) => (deps.worker ? (await deps.worker.advanceRunOutcome(entry.accountId, runId)).done : false),
     startEntryless: (subject) => mergeQueue.startEntrylessConflict(conflict, subject),
-    publicOutcome: (_subject, round) => withTenant(deps.pool, round.accountId, (c) => mergeQueue.readRepublishOutcome(c, round)),
+    // No step follows a round's run here, so a paired item's update is asked for by the look that finds it still owed (the call a finished build makes; a replay makes no second update).
+    publicOutcome: async (_subject, round) => {
+      const read = () => withTenant(deps.pool, round.accountId, (c) => mergeQueue.readRepublishOutcome(c, round));
+      const outcome = await read();
+      const settle = (deps.worker as BuildSettler | null)?.settlePairedBuild;
+      if (outcome !== "pending" || round.runId === null || !settle) return outcome;
+      try {
+        await settle({ accountId: round.accountId, executorRunId: round.runId });
+      } catch {
+        // fx-swallow-ok: a fixed-code line; the next look asks again
+        console.warn(JSON.stringify({ event: "merge.round_publish_not_started", run_id: round.runId }));
+        return outcome;
+      }
+      return read();
+    },
   };
 }
 
