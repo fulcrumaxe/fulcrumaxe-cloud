@@ -102,6 +102,13 @@ const CASES: Case[] = [
     scenario: { items: [{ ...one, category: "feature" }], refusedPublishes: 1 },
     happens: ["person approves proposal A", "person approves the Spec of A", "push A1", "publish refused by the scan", "push A2", "publish A pr_opened"],
   },
+  // A publish turned back for a moved main is not the one fix round: the scan's first refusal still gets it.
+  {
+    name: "a publish turned back for a moved main, then refused by the scan over a figure",
+    scenario: { items: [{ ...one, category: "feature" }], staleFirstPublish: true, refusedPublishes: 1, scanFinds: { kind: "plan_data", rule_key: "plan-figure" } },
+    // The fix round ran: the builder pushed again after the refusal.
+    happens: ["person approves proposal A", "person approves the Spec of A", "push A1", "publish turned back: the public main moved", "somebody moves both mains", "publish refused by the scan", "push A2", "publish A pr_opened"],
+  },
   { name: "CI is red once", scenario: { items: [one], redCi: 1 }, happens: [...opened, "push A2", "publish A updated"] },
   { name: "a reviewer asks for one change", scenario: { items: [{ ...one, reviewerAsks: true }] }, happens: [...opened, "review of A asks for a change", "push A2", "publish A updated"] },
   { name: "both default branches move during the review", scenario: { items: [one], mainsMove: true } },

@@ -76,6 +76,10 @@ export interface Scenario {
   items: Item[];
   /** How many publishes the scan refuses before one goes through. */
   refusedPublishes?: number;
+  /** The first publish is turned back before the scan looks, because the public main had moved: nothing is wrong with the files. */
+  staleFirstPublish?: boolean;
+  /** What the scan says it found; left out, a private name. */
+  scanFinds?: { kind: string; rule_key: string };
   /** How many public commits get a failing required check. */
   redCi?: number;
   /** Both default branches get a commit while the first review runs. */
@@ -183,6 +187,8 @@ export interface Hooks {
   done?: (rig: Rig, state: State) => boolean;
   /** What must hold after every step, in place of `holdsLimits`. The fake GitHub's unknown routes and unplayed roles are checked always. */
   check?: (rig: Rig, state: State, at: string) => void | Promise<void>;
+  /** A run ends by checking that no job of the app failed; a case that expects one to says so here. */
+  jobFailedExpected?: boolean;
 }
 
 export const envelope = (value: unknown): string => `Done.\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
@@ -214,6 +220,7 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
   const made: { rig?: Rig } = {};
   let refusals = scenario.refusedPublishes ?? 0;
   let mainsMoved = false;
+  let stale: "due" | "refused" | "done" = scenario.staleFirstPublish === true ? "due" : "done";
   const owner = `acme${n}`;
   const privateName = `${owner}/widgets`;
   const publicName = `${owner}/widgets-public`;
@@ -372,10 +379,15 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
       // The publish script itself, as the sandbox runs it, with GitHub's two hosts pointed at the fake.
       publish: async (call) => {
         const input = parsePlanePublishInput([...call.files].find(([f]) => f.endsWith("input.json"))![1])!;
+        if (stale === "due") {
+          stale = "refused";
+          did.push("publish turned back: the public main moved");
+          return `${phaseLine({ phase: "refused", code: "public_tip_moved" })}\n`;
+        }
         if (refusals > 0) {
           refusals -= 1;
           did.push("publish refused by the scan");
-          return `${phaseLine({ phase: "refused", code: "scan_refused", refusals: [{ kind: "identifier", place: "src/shared.ts", rule_key: "owner-name" }] })}\n`;
+          return `${phaseLine({ phase: "refused", code: "scan_refused", refusals: [{ ...(scenario.scanFinds ?? { kind: "identifier", rule_key: "owner-name" }), place: "src/shared.ts" }] })}\n`;
         }
         const said: string[] = [];
         await runPlanePublish(input, {
@@ -489,6 +501,13 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
   // GitHub also says when a default branch moves.
   const mains = new Map([own, code].map((r) => [r, github.head(r, "main")!]));
   const pushed = async () => {
+    // The other change lands on both mains once the turned-back publish is written down. A push heard before that finds nothing to send again, and the
+    // half-hourly sweep that would cover it does not come round inside a run.
+    if (stale === "refused" && (await admin.query("SELECT 1 FROM plane_push_attempts WHERE account_id = $1 AND outcome = 'public_tip_moved'", [a.accountId])).rows.length > 0) {
+      stale = "done";
+      for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
+      did.push("somebody moves both mains");
+    }
     for (const [repo, before] of mains) {
       const after = github.head(repo, "main")!;
       if (after === before) continue;
@@ -650,6 +669,13 @@ export async function runTicks(rig: Rig) {
       quiet = now === last ? quiet + 1 : 0;
       last = now;
       if (done || quiet >= QUIET_TICKS || tick >= MAX_TICKS) {
+        // A job of the app that failed must not pass unseen, whatever the item's stage says afterwards.
+        if (!hooks.jobFailedExpected) {
+          const failed = await rig.admin.query("SELECT w.planned_pr_key AS part, w.stage, e.code FROM work_item_driver_events e JOIN work_items w ON w.id = e.work_item_id WHERE e.account_id = $1 AND e.kind = 'stopped' AND e.code LIKE 'job_failed%'", [rig.account.accountId]);
+          expect(failed.rows, `a job of the app failed, ${at}`).toEqual([]);
+          // Not every job writes its failure on an item: the workflow service saw each of them end.
+          expect(scheduler.runs.filter((r) => r.error).map((r) => `${r.name}: ${String(r.error)}`), `a job of the app failed, ${at}`).toEqual([]);
+        }
         const show = (file: string) => github.git(code.dir, "show", `main:${file}`);
         // A real tree has thousands of files: only their names are kept.
         const files = Object.fromEntries(github.git(code.dir, "ls-tree", "-r", "--name-only", "main").split("\n").map((f) => [f, scenario.tree ? "" : show(f)]));
