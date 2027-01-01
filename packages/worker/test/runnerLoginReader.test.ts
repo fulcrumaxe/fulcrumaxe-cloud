@@ -49,6 +49,18 @@ describe("the scan goes red on each way around it", () => {
 
   const read = `export const x = process.env.${NAME};\n`;
 
+  it("a product file may not import the worker's test code; a test may", () => {
+    const line = 'export { loadBuildWorker } from "../../../packages/worker/test/support/rehearsalRunner.js";\n';
+    expect(
+      fixture({
+        "apps/web/lib/a.ts": line,
+        "packages/api/src/b.ts": 'const m = await import("@fx/worker/test/support/realFacade.js");\n',
+        "apps/web/test/rehearsal/drive.ts": line,
+        "apps/web/lib/c.test.ts": line,
+      }),
+    ).toEqual(["apps/web/lib/a.ts: imports the worker's test code", "packages/api/src/b.ts: imports the worker's test code"]);
+  });
+
   it("a clean fixture is clean (including the allowed reader and a helper that indexes with a parameter)", () => {
     expect(
       fixture({

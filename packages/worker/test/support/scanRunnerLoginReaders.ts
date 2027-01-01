@@ -62,6 +62,18 @@ function bracketResolvesToName(source: string): boolean {
   return false;
 }
 
+/** A test file: under a package's or app's own `test` directory, or named as a test. */
+const TEST_FILE = /^(?:apps|packages|sites)\/[^/]+\/tests?\/|\.(?:test|rehearsal|bench)\.[cm]?[jt]sx?$/;
+
+/**
+ * True when a file that is not a test imports from the worker's test directory. Test helpers there hand on internals (and other packages' internals), so a product
+ * file that went through one would pass every rule below.
+ */
+export function importsWorkerTestCode(rel: string, source: string): boolean {
+  const posix = rel.split(path.sep).join("/");
+  return !rel.startsWith(WORKER_DIR) && !TEST_FILE.test(posix) && /(?:from|import|require)\s*\(?\s*['"`][^'"`]*worker\/test\//.test(fold(source));
+}
+
 /** Why `source` reads the variable, or names a way to, outside the one allowed file; undefined when clean. */
 export function violationIn(source: string, insideWorkerPackage: boolean, underApps = true): string | undefined {
   if (NAME_RE.test(source)) return "names the variable";
@@ -413,7 +425,7 @@ export function scanRunnerLoginReaders(root: string): string[] {
         if (bad) found.push(`${rel}: ${bad}`);
         continue;
       }
-      const why = violationIn(source, rel.startsWith(WORKER_DIR), top === "apps");
+      const why = importsWorkerTestCode(rel, source) ? "imports the worker's test code" : violationIn(source, rel.startsWith(WORKER_DIR), top === "apps");
       if (why) found.push(`${rel}: ${why}`);
     }
   }
