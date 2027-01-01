@@ -185,6 +185,14 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
     expect([await w.sandboxes(), w.git.merges]).toEqual([0, 0]);
   });
 
+  it("with the person's own runner nothing renumbers or updates by itself, and the card says what the person does", async () => {
+    const w = await world();
+    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [w.repo]);
+    expect(await w.card()).toBe("Another change merged first and changed files this also changes. With your own runner the cloud does not bring this up to date by itself: update the public pull request from its main branch on GitHub, check it and merge it there.");
+    await w.gate(HEAD, ["overlap_unreviewed", "ordered_resource_out_of_order"]);
+    expect(await w.card()).toBe("Another change merged first and took the same number. With your own runner the cloud does not renumber this by itself: give the new file the next free number on the public pull request on GitHub, check it and merge it there.");
+  });
+
   it("looks again, once for each state of the private default branch, where a number was taken: the renumber round starts from there", async () => {
     const w = await world();
     await w.gate(HEAD, ["overlap_unreviewed", "ordered_resource_out_of_order"]);

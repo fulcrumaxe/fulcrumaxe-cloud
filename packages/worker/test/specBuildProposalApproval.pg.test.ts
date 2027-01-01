@@ -127,13 +127,42 @@ describe("the Spec-build dial reads the proposal's approval [pg]", { timeout: 60
     expect([none, notApproved, unlinked].length).toBe(3);
   });
 
-  it("the gate itself: a retired card's click counts only when the caller passes proposalApprovalOk (the dial's pass); every other caller and buildStartsByItself still answer no_approval", async () => {
+  // A build parked at a limit: the person pressed "Approve and start" on the proposal, so the pause must not turn that into "a person presses".
+  const gateOf = (a: SeedRefs, item: string) => withTenant(writerPool, a.accountId, (c) => stageApprovalGate(c, a.accountId, item, { stage: "build", ...BUILD_STAGE_GATE } as never));
+  const byItself = (a: SeedRefs, item: string) => withTenant(writerPool, a.accountId, (c) => buildStartsByItself(c, item));
+
+  it("a parked build of an approved proposal starts by itself under the proposal's click, where the dial lets a later Spec pass", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    await act(a);
+    const w = await born(a);
+    expect(await gateOf(a, w.root)).toMatchObject({ approval: { id: w.approval, userId: a.userId } });
+    expect(await byItself(a, w.root)).toBe(true);
+    await admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = gen_random_uuid() WHERE id = $1", [w.root]);
+    expect(await gateOf(a, w.root)).toEqual({ skip: "halted" });
+  });
+
+  it("with the dial on ask, a Spec written after the click is the person's to decide; one the click saw is not", async () => {
     const a = await seedAccount(admin, randomUUID());
     const w = await born(a);
-    const gate = (opts: { specChangeOk?: boolean; proposalApprovalOk?: boolean }) => withTenant(writerPool, a.accountId, (c) => stageApprovalGate(c, a.accountId, w.root, { stage: "build", ...BUILD_STAGE_GATE } as never, undefined, opts));
-    expect(await gate({})).toEqual({ skip: "no_approval" });
-    expect(await gate({ specChangeOk: true })).toEqual({ skip: "no_approval" });
-    expect(await withTenant(writerPool, a.accountId, (c) => buildStartsByItself(c, w.root))).toBe(false);
-    expect(await gate({ specChangeOk: true, proposalApprovalOk: true })).toMatchObject({ approval: { id: w.approval, userId: a.userId } });
+    expect(await gateOf(a, w.root)).toEqual({ skip: "spec_changed" });
+    expect(await byItself(a, w.root)).toBe(false);
+    await admin.query("UPDATE spec_versions SET created_at = now() - interval '4 hours' WHERE work_item_id = $1", [w.root]);
+    expect(await gateOf(a, w.root)).toMatchObject({ approval: { id: w.approval } });
+    expect(await byItself(a, w.root)).toBe(true);
+  });
+
+  it("no approved proposal behind the retired card, or an approver who may no longer approve: nobody's click", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    await act(a);
+    const rejected = await born(a, { proposalState: "new" });
+    await admin.query("UPDATE proposals SET state = 'rejected', decided_at = now() WHERE work_item_id = $1", [rejected.root]);
+    for (const w of [await born(a, { proposal: false }), await born(a, { proposalState: "new" }), rejected]) {
+      expect(await gateOf(a, w.root)).toEqual({ skip: "no_approval" });
+      expect(await byItself(a, w.root)).toBe(false);
+    }
+    const w = await born(a);
+    await admin.query("UPDATE account_members SET role = 'member' WHERE account_id = $1 AND user_id = $2", [a.accountId, a.userId]);
+    expect(await gateOf(a, w.root)).toEqual({ skip: "approver_gone" });
+    expect(await byItself(a, w.root)).toBe(false);
   });
 });

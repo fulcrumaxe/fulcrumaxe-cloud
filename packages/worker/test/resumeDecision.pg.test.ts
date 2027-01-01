@@ -280,6 +280,21 @@ describe("resume_decision: resume from the answer [pg]", { timeout: 120_000 }, (
       expect(f.starts[0]!.prompt).toContain("option: keep");
       expect(f.follows[0]).toMatchObject({ userId: w.a.userId });
     });
+
+    it("an item born from a proposal: the approver is the one on the card retired into it; an unrelated card's approval is nobody's", async () => {
+      const w = await park();
+      await admin.query("UPDATE decision_asks SET state = 'proceeded', answered_option = proposed, answered_at = now() WHERE id = $1", [w.askId]);
+      await reconcileResumes({ pool: receiptPool, warn: () => undefined });
+      const f = fakes();
+      const id = await claim(w.askId);
+      const old = randomUUID();
+      await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) SELECT $1, account_id, repo_id, 'issue', 'internal', 'closed', 990001 FROM work_items WHERE id = $2", [old, w.itemId]);
+      await admin.query("INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at) VALUES ($1, 'advance_work_item', $2, $3, 'session', 'h', 'done', now())", [w.a.accountId, old, `session:${w.a.userId}`]);
+      expect(await f.facade.performResumeDecision(id)).toMatchObject({ result: "refused", errorCode: "principal_not_authorised" });
+      await admin.query("INSERT INTO work_item_supersedes (account_id, old_work_item_id, root_work_item_id) VALUES ($1, $2, $3)", [w.a.accountId, old, w.itemId]);
+      expect(await f.facade.performResumeDecision(id)).toMatchObject({ result: "done" });
+      expect(f.follows[0]).toMatchObject({ userId: w.a.userId });
+    });
   });
 
   describe("what never resumes", () => {

@@ -78,6 +78,12 @@ export async function readOverlapUpdateDue(client: Pick<PoolClient, 'query'>, ac
 export async function readOverlapWaitSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
   const due = await readOverlapUpdateDue(client, accountId, workItemId);
   if (due === null || due === 'ask' || due === 'asked') return null;
+  // Neither the update nor the renumber round runs for a repository built on the person's own runner, so no promise is made there, and no approval is asked for.
+  const own = due === 'update' || due === 'renumber'
+    ? (await client.query("SELECT 1 FROM work_items w JOIN repos r ON r.account_id = w.account_id AND r.id = w.repo_id WHERE w.account_id = $1::uuid AND w.id = $2::uuid AND r.execution_mode = 'runner_local'", [accountId, workItemId])).rows.length > 0
+    : false;
+  if (own && due === 'update') return 'Another change merged first and changed files this also changes. With your own runner the cloud does not bring this up to date by itself: update the public pull request from its main branch on GitHub, check it and merge it there.';
+  if (own) return 'Another change merged first and took the same number. With your own runner the cloud does not renumber this by itself: give the new file the next free number on the public pull request on GitHub, check it and merge it there.';
   if ((await readItemApprover(client, accountId, workItemId)) === null) return 'A person has to approve this again before the public pull request is brought up to date.';
   if (due === 'update') return 'Waits for the private repository to receive what merged in the public one, which changed files this also changes; then it is brought up to date and reviewed again by itself.';
   if (due === 'renumber') return 'Waits for the private repository to receive what merged in the public one, which took the same number; then it is renumbered and reviewed again by itself.';
