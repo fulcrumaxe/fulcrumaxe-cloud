@@ -17,12 +17,12 @@ export const LICENCE_SERVERS_MESSAGE = "Every server this account's licence incl
 
 /**
  * The licence a new server for `people` is made under, or the refusal. A place is taken by each server made under the licence until it is deleted. One whose create failed and left nothing at Hetzner
- * takes none; one nobody can say that of (`cleanup_failed`) does. Call it in the tenant's transaction while the account's create lock is held, so that two creates can't take one place.
+ * takes none; one nobody can say that of (`cleanup_failed`) does. A licence given again after a dispute (`replaces_id`) keeps the places of the servers made under the one it replaces. Call it in the tenant's transaction while the account's create lock is held, so that two creates can't take one place.
  */
 export async function licenceForNewServer(c: PoolClient, accountId: string, people: number): Promise<string> {
   const { rows } = await c.query<{ id: string; people: number; servers: number; used: number }>(
     `SELECT l.id, l.people_included AS people, l.servers_included AS servers,
-            (SELECT count(*)::int FROM managed_servers s WHERE s.account_id = l.account_id AND s.licence_id = l.id AND s.status <> 'deleted'
+            (SELECT count(*)::int FROM managed_servers s WHERE s.account_id = l.account_id AND s.licence_id IN (l.id, l.replaces_id) AND s.status <> 'deleted'
                 AND NOT (s.status = 'failed' AND s.provider_server_id IS NULL AND s.failure_code IS DISTINCT FROM 'cleanup_failed')) AS used
        FROM machine_licences l
       WHERE l.account_id = $1 AND l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at > now())
