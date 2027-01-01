@@ -34,6 +34,8 @@ export interface ClaudeStep {
   model: string;
   /** The working copy, directly under `root/work`. */
   copy: string;
+  /** Directories this step's sandbox may read besides the toolchain and the setup's own. */
+  reads?: readonly string[];
   turnLimit: number;
   timeoutMs: number;
   /**
@@ -82,6 +84,21 @@ const tracked = ((command: string, args: string[], options: SpawnOptions) => {
   });
   return child;
 }) as typeof spawn;
+
+/**
+ * The role the engine starts a recorded step as. The two roles that reach further than their sandbox in the product are started as their nearest kin: the
+ * researcher (the web tools) as a panel seat, the deploy verifier (the Chrome flag) as the acceptance tester. A recorded step has neither.
+ */
+export const engineRole = (role: string): string => (role === "researcher" ? "technical-architect" : role === "deploy-verifier" ? "acceptance-tester" : role);
+
+/** What an agent's command line holds that reaches beyond the sandbox, or nothing: a web tool it is not told to leave alone, or the Chrome flag. */
+export function reachesOut(args: readonly string[]): string | undefined {
+  if (args.includes("--chrome")) return "the Chrome flag";
+  const from = args.indexOf("--disallowedTools");
+  const next = from < 0 ? -1 : args.findIndex((arg, at) => at > from && arg.startsWith("--"));
+  const denied = from < 0 ? [] : args.slice(from + 1, next < 0 ? undefined : next);
+  return ["WebFetch", "WebSearch"].find((tool) => !denied.includes(tool));
+}
 
 /** For what record mode starts itself (an install, a clone): ended with the agents by a stop signal and by the watch. */
 export const spawnTracked = tracked;
@@ -163,6 +180,16 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
 
   return async (step) => {
     if (stopped) throw new Error("the recording was stopped");
+    // Read off the command line the agent is really started with, whatever role table led there.
+    let seen = false;
+    const agentSpawn = ((command: string, args: string[], options: SpawnOptions) => {
+      if (args.includes("--model")) {
+        const reach = reachesOut(args);
+        if (reach !== undefined) throw new Error(`${step.role} would be started with ${reach}; nothing is started`);
+        seen = true;
+      }
+      return tracked(command, args, options);
+    }) as typeof spawn;
     const sandbox = createHostSandbox({
       credentials,
       home,
@@ -170,7 +197,7 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
       binaryDir,
       tempRoot,
       workspaceRoot,
-      toolchainReadPaths: [...toolchainReadPaths(toolchain), ...setup.reads],
+      toolchainReadPaths: [...toolchainReadPaths(toolchain), ...setup.reads, ...(step.reads ?? [])],
       makeRuntime: (sandboxSettings, protectedPaths, jobEnv) =>
         createClaudeEngine({
           binary: storedBinarySource({ storedPath: binaryPath, cacheDir: stateDir, spawn: tracked, launch }),
@@ -181,7 +208,7 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
           jobsDir: path.join(stateDir, "jobs"),
           logDir: path.join(stateDir, "logs"),
           sessionsFile: path.join(stateDir, "sessions.json"),
-          spawn: tracked,
+          spawn: agentSpawn,
           launch,
         }),
     });
@@ -196,7 +223,7 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
       {
         const run = await sandbox.startDetached(handle, {
           runId,
-          role: step.role,
+          role: engineRole(step.role),
           roleCard: "",
           prompt: step.prompt,
           model: step.model,
@@ -240,6 +267,10 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
     } finally {
       // Ends this step's own process group; the steps running beside it go on.
       await sandbox.deleteSandbox(handle);
+    }
+    if (exit === "answer" && !seen) {
+      exit = "error";
+      problem = "the agent's command line was not seen, so what it could reach was not checked";
     }
     // Turns and tokens are the CLI's own figures, from the run's local log.
     const log = path.join(stateDir, "logs", `${runId}.jsonl`);

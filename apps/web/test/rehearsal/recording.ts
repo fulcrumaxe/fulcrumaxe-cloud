@@ -27,6 +27,15 @@ export interface Step {
   ms: number;
   turns: number;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** `stepSum` of the step as recorded. Absent in a hand-written step and in a recording made before it. */
+  sum?: string;
+}
+
+/** A checksum of everything a step holds, so that a saved step changed by hand is noticed. It is no signature: whoever edits the file can also remove it. */
+export function stepSum(step: Step): string {
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value) ? value.map(ordered) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "sum").sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, v]) => [key, ordered(v)])) : value;
+  return createHash("sha256").update(JSON.stringify(ordered(step))).digest("hex");
 }
 
 export interface Recording {
@@ -124,6 +133,7 @@ export function loadRecording(file: string): Recording {
   // An edited file: commit messages go to git and to the scan as text.
   for (const step of Array.isArray(recording.steps) ? recording.steps : []) {
     if (step.commits !== undefined && !(Array.isArray(step.commits) && step.commits.every((message) => typeof message === "string"))) throw new Error(`the recording's commit messages are not a list of texts`);
+    if (step.sum !== undefined && step.sum !== stepSum(step)) throw new Error(`the saved step ${name(step)} was changed after it was recorded (its checksum no longer fits)`);
   }
   return recording;
 }

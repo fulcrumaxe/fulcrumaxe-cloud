@@ -1,19 +1,22 @@
 /** Record mode's own guards, on throwaway repositories: no agent, no model. */
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { absoluteEntries, cloneForStep, continued, installPackages, knownSettings, pnpmCheck, publicBase, recorder, recordNotes, refuseRecording } from "./record";
-import { loadRecording, type Recording } from "./recording";
+import { absoluteEntries, cloneForStep, continued, folderLockName, lockFolder,installPackages, knownSettings, pnpmCheck, protect, publicBase, recorder, recordNotes, refuseRecording } from "./record";
+import { loadRecording, saveRecording, stepSum, type Recording, type Step } from "./recording";
 import { roleOf } from "./sandbox";
 import { sandboxNameFor } from "../../../../packages/worker/test/support/rehearsalRunner.js";
 import { RUNNER_ELIGIBLE_ROLES } from "../../../../packages/runner-protocol/src/job.js";
 import { PANEL_ROLES } from "../../../../packages/pipeline/src/plan/panelRoles.js";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "fx-record-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+  protect(root, true);
+  rmSync(root, { recursive: true, force: true });
+});
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, "-c", "user.name=person", "-c", "user.email=person@example.test", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" } as unknown as NodeJS.ProcessEnv }).trim();
@@ -369,13 +372,96 @@ describe("record mode", () => {
     expect(existsSync(path.join(root, "unknown-role-state", "work"))).toBe(false);
   });
 
-  it("says in the recording that a researcher here has no web", async () => {
+  it("says in the recording that a researcher here is started without the web", async () => {
     const { dir, head } = source("researcher");
     const recording: Recording = { item: { title: "t", body: "b" }, steps: [] };
     const start = async () => async () => ({ exit: "answer" as const, result: { result: "ok" }, usage: {}, turns: 1, cli: "none" });
     const run = recorder({ recording, file: path.join(root, "researcher.json"), root: path.join(root, "researcher-state"), source: dir, standIn: true, start, say: () => undefined });
     await run({ role: "researcher", round: 1, prompt: "p", argv: ["--model", "m"], checkout: head, repo: dir });
-    expect(loadRecording(path.join(root, "researcher.json")).notes?.join("\n")).toContain("researcher, round 1: no web pages can be opened here");
+    expect(loadRecording(path.join(root, "researcher.json")).notes?.join("\n")).toContain("researcher, round 1: started without the web tools");
+  });
+
+  it("installs the packages once and gives every copy links to them that cannot be written through", async () => {
+    const { dir } = source("shared");
+    mkdirSync(path.join(dir, "apps", "web"), { recursive: true });
+    mkdirSync(path.join(dir, "packages", "db"), { recursive: true });
+    for (const name of ["apps/web", "packages/db"]) writeFileSync(path.join(dir, name, "package.json"), "{}\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "a workspace");
+    const head = git(dir, "rev-parse", "HEAD");
+    const bin = mkdtempSync(path.join(root, "bin-"));
+    const runs = path.join(root, "shared-runs");
+    // What pnpm lays out: one store folder, and in a project links into it and to the repository's own packages.
+    writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\necho run >> ${runs}\nmkdir -p node_modules/.pnpm/next apps/web/node_modules/@fx\necho outside > node_modules/.pnpm/next/index.js\nln -s ../../../node_modules/.pnpm/next apps/web/node_modules/next\nln -s ../../../../packages/db apps/web/node_modules/@fx/db\n`, { mode: 0o700 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    const shared = path.join(root, "shared-packages");
+    const copies = ["first", "second"].map((name) => path.join(root, `shared-${name}`));
+    for (const copy of copies) {
+      await cloneForStep(dir, copy, path.join(root, `${path.basename(copy)}.git`), head);
+      await installPackages(dir, head, copy, [], spawn, shared);
+    }
+    vi.unstubAllEnvs();
+    expect(readFileSync(runs, "utf8")).toBe("run\n");
+    for (const copy of copies) {
+      const modules = path.join(copy, "apps", "web", "node_modules");
+      expect(readFileSync(path.join(modules, "next", "index.js"), "utf8")).toBe("outside\n");
+      // The repository's own package is the copy's, with whatever the step changes in it; the outside one lies outside the copy.
+      expect(realpathSync(path.join(modules, "@fx", "db"))).toBe(realpathSync(path.join(copy, "packages", "db")));
+      expect(realpathSync(path.join(modules, "next")).startsWith(realpathSync(shared))).toBe(true);
+      expect(() => writeFileSync(path.join(modules, "next", "index.js"), "changed\n")).toThrow("EACCES");
+      expect(() => writeFileSync(path.join(modules, "next", "new.js"), "new\n")).toThrow("EACCES");
+    }
+  });
+
+  it("keeps the repository's objects once, and a copy still fetches, compares and pushes", async () => {
+    const { dir, head } = source("borrowed");
+    const copy = path.join(root, "borrowed-copy");
+    const clone = await cloneForStep(dir, copy, path.join(root, "borrowed-own.git"), head);
+    for (const where of [path.join(copy, ".git"), path.join(copy, ".git", "throwaway-origin.git"), path.join(root, "borrowed-own.git")]) {
+      expect(readFileSync(path.join(where, "objects", "info", "alternates"), "utf8")).toContain("objects-");
+    }
+    writeFileSync(path.join(copy, "b.txt"), "b\n");
+    git(copy, "add", "-A");
+    git(copy, "commit", "-q", "-m", "second");
+    git(copy, "push", "-q", "origin", "work:fx/work");
+    expect((await clone.change("fx/work")).patch).toContain("b/b.txt");
+  });
+
+  it("starts no recorded role with a web tool or the Chrome flag", async () => {
+    const load = async (file: string): Promise<unknown> => import(/* @vite-ignore */ fileURLToPath(new URL(`../../../../packages/fx-runner/${file}`, import.meta.url)));
+    const step = (await load("test/support/claudeStep.ts")) as { engineRole(role: string): string; reachesOut(args: readonly string[]): string | undefined };
+    const tools = (await load("src/job/roleTools.ts")) as { webToolsFor(role: string): boolean };
+    const argv = (await load("src/engines/claude/argv.ts")) as { claudeArgv(input: object): string[]; chromeFlagFor(role: string, method: string | undefined): boolean };
+    const line = (role: string): string[] => argv.claudeArgv({ cliModel: "m", roleTools: [], allowRules: [], settingsPath: "s", mcpPath: "p", web: tools.webToolsFor(role), chrome: argv.chromeFlagFor(role, undefined) });
+    for (const role of RUNNER_ELIGIBLE_ROLES) expect(step.reachesOut(line(step.engineRole(role))), role).toBeUndefined();
+    // And the check itself sees both, on the product's own command line for the two roles that have them.
+    expect(step.reachesOut(line("researcher"))).toBe("WebFetch");
+    expect(step.reachesOut(line("deploy-verifier"))).toBe("the Chrome flag");
+  });
+
+  it("lets one recording at a time use a folder, and a run that died does not block the next", async () => {
+    const dir = path.join(root, "locked");
+    const release = await lockFolder(dir);
+    await expect(lockFolder(dir)).rejects.toThrow("another recording is running");
+    release();
+    // Another process takes the name, as a run does, and is killed with no chance to tidy up.
+    const other = spawn(process.execPath, ["-e", 'require("node:net").createServer().listen("\\0" + process.argv[1], () => console.log("held"))', folderLockName(dir).slice(1)], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise((done) => other.stdout!.once("data", done));
+    await expect(lockFolder(dir)).rejects.toThrow("another recording is running");
+    const gone = new Promise((done) => other.once("exit", done));
+    other.kill("SIGKILL");
+    await gone;
+    (await lockFolder(dir))();
+  });
+
+  it("notices a saved step that was changed by hand", () => {
+    const step: Step = { role: "executor", round: 1, promptHash: "h", exit: "answer", answer: "done", patch: "", model: "m", cli: "c", ms: 1, turns: 1, tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+    step.sum = stepSum(step);
+    const file = path.join(root, "summed.json");
+    saveRecording(file, { item: { title: "t", body: "b" }, steps: [step] });
+    expect(loadRecording(file).steps).toHaveLength(1);
+    writeFileSync(file, readFileSync(file, "utf8").replace('"done"', '"all good"'));
+    expect(() => loadRecording(file)).toThrow("was changed after it was recorded");
   });
 
   it("starts only from a commit the public main contains", () => {

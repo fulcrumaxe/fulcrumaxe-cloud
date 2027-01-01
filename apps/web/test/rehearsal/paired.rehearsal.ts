@@ -16,7 +16,7 @@ import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
 import { rehearse, world, type Database, type Item, type Scenario } from "./drive";
 import { loadRecording, promptHash, replay, secretHits, type Recording } from "./recording";
-import { absoluteEntries, continued, knownSettings, publicBase, recorder, recordNotes, refuseRecording, usageLine } from "./record";
+import { absoluteEntries, continued, knownSettings, publicBase, recorder, lockFolder, recordNotes, refuseRecording, usageLine, writtenBytes } from "./record";
 import { shellEnv } from "../../../../packages/test-guard/src/hermetic";
 
 /** The item record mode builds, as a person would write it. */
@@ -134,6 +134,8 @@ if (RECORD) {
   const ROOT = process.env.FX_REHEARSAL_DIR ?? path.join(os.homedir(), ".fx-rehearsal");
   const refused = refuseRecording(shellEnv, ROOT);
   if (refused) throw new Error(`record mode refuses: ${refused}`);
+  // Before anything in the folder is touched; held until this process ends.
+  await lockFolder(ROOT);
   // Before anything is started: pnpm puts relative folders on the path of what it runs.
   process.env.PATH = absoluteEntries(process.env.PATH);
   const source = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -153,8 +155,10 @@ if (RECORD) {
   const limit = (name: string): number | undefined => (process.env[name] ? Number(process.env[name]) : undefined);
   const record = recorder({ recording, file, root: ROOT, source, standIn, saved: saved?.steps,stepMs: limit("FX_REHEARSAL_STEP_MS"), itemMs: limit("FX_REHEARSAL_ITEM_MS"), say });
   CASES.splice(0, CASES.length, { name: "record one item", scenario: { items: [{ ...one, text: recording.item }], tree: { repo: source, commit: base }, patienceMs: 4 * 60 * 60_000, agentSteps: record, settings } });
+  const writtenAtStart = writtenBytes();
   afterAll(() => {
     say(usageLine("all steps", recording.steps));
+    say(`record: written to disk by this run and the programs it started and waited for (not the test database):${Math.round((writtenBytes() - writtenAtStart) / 1e6)} MB`);
     for (const note of recording.notes!) say(`record: ${note}`);
     for (const cli of new Set(recording.steps.map((s) => s.cli))) say(`record: claude ${cli}`);
     if (recording.steps.length > 0) say(`record: saved to ${file.replace(os.homedir(), "~")}`);
