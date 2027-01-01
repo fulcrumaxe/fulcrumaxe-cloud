@@ -1,6 +1,6 @@
 // D#6: the licences a machines-only deployment shows in Machines. The read against a fake call(), and the words. The DOM in the built shell is in e2e/machines-only.spec.ts.
 import { describe, expect, it } from "vitest";
-import { BUY_FAILED, BUY_REFUSED, BUY_WORDS, LICENCES_URL, NO_LICENCE_YET, PAID_ONCE, RETURNED, WAIT_PAUSES, createLicences, licenceLine, licenceSection, readLicences, readReturn } from "../apps/runners/runners-workspaces.js";
+import { OWN_BAD, OWN_FAILED, OWN_HELP, OWN_NO_TEXT, OWN_OPEN, OWN_PERSONAL, OWN_REFUSED, BUY_FAILED, BUY_REFUSED, BUY_WORDS, LICENCES_URL, NO_LICENCE_YET, PAID_ONCE, RETURNED, WAIT_PAUSES, createLicences, licenceLine, licenceSection, readLicences, readReturn } from "../apps/runners/runners-workspaces.js";
 
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(Infinity).filter(Boolean) });
 const text = (node) => (typeof node === "string" ? node : node.kids.map(text).join(" "));
@@ -8,6 +8,75 @@ const NOW = Date.parse("2027-01-15T12:00:00Z");
 const licence = (more) => ({ id: "l1", kind: "personal", people: 1, servers: 1, servers_used: 0, granted_at: "2027-01-01T00:00:00Z", expires_at: null, taken_back: false, ...more });
 const answer = (data, personal = false) => ({ for_sale: { personal, business: false }, data });
 const line = (more) => licenceLine(readLicences(answer([licence(more)])).items[0], NOW);
+
+describe("a server of your own", () => {
+  const NUMBER = "11111111-2222-4333-8444-555555555555";
+  const owned = (more, data) => ({ ...answer(data || [licence(more)]), own_server: true });
+  const find = (node, id) => (typeof node === "string" ? null : node.props["data-testid"] === id ? node : node.kids.map((k) => find(k, id)).find(Boolean) || null);
+  const show = (licences) => licenceSection(h, licences.state, NOW, () => {}, () => {}, licences);
+  const store = async (post, list = () => owned({})) => {
+    const calls = [];
+    const licences = createLicences({ call: async (method, url, body) => { calls.push([method, url, body]); return method === "GET" ? list() : post(); } });
+    await licences.load();
+    return { licences, calls };
+  };
+
+  it("is offered only where the cloud says so, and only while a place is free", async () => {
+    const off = await store(undefined, () => answer([licence({})]));
+    expect(find(show(off.licences), "runners-own-open")).toBeNull();
+    const full = await store(undefined, () => owned({ servers_used: 1 }));
+    expect(find(show(full.licences), "runners-own-open")).toBeNull();
+    const free = await store();
+    expect(text(find(show(free.licences), "runners-own-open"))).toBe(OWN_OPEN);
+    free.licences.open("l1");
+    const form = text(show(free.licences));
+    expect(form).toContain(OWN_HELP);
+    expect(form).toContain(OWN_PERSONAL);
+  });
+
+  it("sends the number as typed, trimmed, shows the text from the list, and asks once at a time", async () => {
+    let release;
+    let signed = false;
+    const { licences, calls } = await store(() => new Promise((r) => (release = r)),
+      () => owned({ servers_used: signed ? 1 : 0, installations: signed ? [{ installation: NUMBER, text: "signed-text", added_at: "2027-01-15T12:00:00Z" }] : [] }));
+    licences.open("l1");
+    licences.type("l1", "  " + NUMBER.toUpperCase() + " ");
+    const first = licences.ask("l1");
+    await licences.ask("l1");
+    signed = true;
+    release({ installation: NUMBER, text: "signed-text" });
+    await first;
+    expect(calls.filter((c) => c[0] === "POST")).toEqual([["POST", LICENCES_URL + "/l1/installations", { installation: NUMBER }]]);
+    expect(find(show(licences), "runners-own-text").props.value).toBe("signed-text");
+    expect([licences.state.own.open, licences.state.own.said, licences.draft("l1")]).toEqual(["", "", ""]);
+  });
+
+  it("refuses what is no installation number without asking, and words a refusal by its code alone", async () => {
+    const { licences, calls } = await store(async () => ({}));
+    licences.open("l1");
+    licences.type("l1", "my server");
+    await licences.ask("l1");
+    expect(licences.state.own.said).toBe(OWN_BAD);
+    expect(calls.filter((c) => c[0] === "POST")).toEqual([]);
+    for (const [code, words] of [...Object.entries(OWN_REFUSED), ["something_new", OWN_FAILED]]) {
+      const refused = await store(async () => { throw Object.assign(new Error("server text that must never be shown"), { code }); });
+      await refused.licences.ask("l1", NUMBER);
+      expect(text(find(show(refused.licences), "runners-own-said")), code).toBe(words);
+      expect(refused.calls.filter((c) => c[0] === "GET").length, code).toBe(2); // the place may be taken now
+    }
+  });
+
+  it("asks again for a listed server that has no text, and gives no text under a taken back licence", async () => {
+    const row = (more) => () => owned({ servers_used: 1, installations: [{ installation: NUMBER, text: null, added_at: "2027-01-15T12:00:00Z" }], ...more });
+    const live = await store(async () => ({ installation: NUMBER, text: "t" }), row({}));
+    expect(text(show(live.licences))).toContain(OWN_NO_TEXT);
+    expect(find(show(live.licences), "runners-own-again")).not.toBeNull();
+    const gone = await store(undefined, row({ taken_back: true }));
+    const shown = show(gone.licences);
+    expect(text(shown)).toContain(NUMBER);
+    for (const id of ["runners-own-again", "runners-own-text", "runners-own-open"]) expect(find(shown, id)).toBeNull();
+  });
+});
 
 describe("licences", () => {
   it("words a licence by its places, and says when no new server can be made under it", () => {
@@ -113,7 +182,7 @@ describe("waiting for a payment to be confirmed", () => {
     page.cancel = (t) => { page.timers = page.timers.filter((x) => x !== t); };
     page.hidden = () => page.isHidden;
     page.whenShown = (fn) => { page.shown = fn; return () => (page.shown = null); };
-    const kept = new Map(before ? [["fx.licences.before", JSON.stringify(before)]] : []);
+    const kept = new Map(before ? [["fx.licences.before", JSON.stringify({ account: "ns-a", ids: before })]] : []);
     const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
     const tick = async () => { page.timers.shift()(); await new Promise((r) => setTimeout(r)); };
     return { page, store, kept, tick };
@@ -122,7 +191,7 @@ describe("waiting for a payment to be confirmed", () => {
     const t = tab(options);
     const seen = { reads: 0 };
     const ac = new AbortController();
-    const licences = createLicences({ call: async () => { seen.reads += 1; return answer(rows(seen.reads)); }, returned: "done", page: t.page, store: t.store, now: () => NOW, signal: ac.signal });
+    const licences = createLicences({ call: async () => { seen.reads += 1; return answer(rows(seen.reads)); }, returned: "done", page: t.page, store: t.store, now: () => NOW, signal: ac.signal, who: async () => (options && "who" in options ? options.who : "ns-a") });
     return { ...t, seen, ac, licences };
   }
   const shows = (licences) => text(licenceSection(h, licences.state, NOW, () => {}));
@@ -149,6 +218,17 @@ describe("waiting for a payment to be confirmed", () => {
     expect(w.licences.state.returned).toBe("done");
     await w.tick();
     expect([w.licences.state.returned, w.page.timers.length, w.kept.size]).toEqual(["arrived", 0, 0]);
+  });
+
+  it("says nothing about a payment when another account, or one that can't be told, comes back in the tab", async () => {
+    for (const who of ["ns-b", "", undefined]) {
+      const theirs = licence({ id: "theirs", granted_at: "2027-01-15T11:59:00Z" });
+      const w = waiting({ before: ["mine"], who }, () => [theirs]);
+      await w.licences.load();
+      await w.licences.load();
+      expect([w.licences.state.returned, w.page.timers.length, w.kept.size], String(who)).toEqual(["", 0, 0]);
+      expect(shows(w.licences)).not.toMatch(/payment/i);
+    }
   });
 
   it("without the kept list, takes only a licence made within the hour, and never a taken back one", async () => {
@@ -186,9 +266,9 @@ describe("waiting for a payment to be confirmed", () => {
 
   it("keeps which licences there were when the browser leaves for Stripe", async () => {
     const t = tab();
-    const licences = createLicences({ call: async (method) => (method === "GET" ? answer([licence({})], true) : { url: "https://checkout.stripe.com/c/pay/x" }), page: t.page, store: t.store, go: () => {} });
+    const licences = createLicences({ call: async (method) => (method === "GET" ? answer([licence({})], true) : { url: "https://checkout.stripe.com/c/pay/x" }), page: t.page, store: t.store, go: () => {}, who: async () => "ns-a" });
     await licences.load();
     await licences.buy("personal");
-    expect(t.kept.get("fx.licences.before")).toBe('["l1"]');
+    expect(JSON.parse(t.kept.get("fx.licences.before"))).toEqual({ account: "ns-a", ids: ["l1"] });
   });
 });

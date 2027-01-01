@@ -40,7 +40,7 @@ async function serve(page: Page, signedIn = true): Promise<Seen> {
   await page.route("**/api/cloud/auth/me", async (route) => {
     if (!signedIn) return route.fulfill({ status: 401, body: "" });
     const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), is_admin: true, workspace_access: "open", deploy_profile: "machines" } });
+    return route.fulfill({ response: res, json: { ...(await res.json()), is_admin: true, workspace_access: "open", deploy_profile: "machines", storage_ns: "e2e-account" } });
   });
   // `servers_new: false`: what a server would be built from is not set, so none is offered.
   await answer("/api/entitlements/me", { default: "allow", entitlements: {}, surfaces: { machines: true, engine: false, pipeline: false }, engine_new: false, engine_app: false, servers_new: false });
@@ -99,6 +99,27 @@ test.describe("machines-only deployment", () => {
     await waitForDesktop(page);
     await expect(app(page).getByTestId("runners-licences-returned")).toContainText("We're waiting for the payment to be confirmed");
     expect(new URL(page.url()).search).toBe("");
+    expect(allowed(seen.calls), "calls this deployment refuses").toEqual([]);
+  });
+
+  test("a licence with a free place gives a licence text for a server of your own", async ({ page }) => {
+    const seen = await serve(page);
+    const licence = "77777777-7777-4777-8777-777777777771";
+    const number = "11111111-2222-4333-8444-555555555555";
+    let signed = false;
+    await page.route((u) => u.pathname === "/api/v1/machine-licences", (route) => route.fulfill({ json: { for_sale: { personal: false, business: false }, own_server: true, data: [{ id: licence, kind: "personal", people: 1, servers: 1, servers_used: signed ? 1 : 0, granted_at: "2027-01-01T00:00:00Z", expires_at: null, taken_back: false, installations: signed ? [{ installation: number, text: "signed-licence-text", added_at: "2027-01-02T00:00:00Z" }] : [] }] } }));
+    await page.route((u) => u.pathname === `/api/v1/machine-licences/${licence}/installations`, (route) => {
+      signed = true;
+      return route.fulfill({ json: { installation: number, text: "signed-licence-text" } });
+    });
+    await page.goto("/");
+    await waitForDesktop(page);
+    await app(page).getByTestId("runners-own-open").click();
+    await app(page).getByTestId("runners-own-number").fill(number);
+    await app(page).getByTestId("runners-own-ask").click();
+    await expect(app(page).getByTestId("runners-own-text")).toHaveValue("signed-licence-text");
+    await expect(app(page).getByTestId("runners-licence")).toHaveText("Personal licence: 1 of 1 server in use.");
+    await expect(app(page).getByTestId("runners-own-open")).toHaveCount(0);
     expect(allowed(seen.calls), "calls this deployment refuses").toEqual([]);
   });
 

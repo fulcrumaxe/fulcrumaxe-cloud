@@ -13,9 +13,32 @@ export function readLicences(body) {
   if (!body || !Array.isArray(body.data) || !body.for_sale) return null;
   const items = body.data
     .filter((l) => l && typeof l.id === "string" && (l.kind === "personal" || l.kind === "business") && count(l.people) !== null && count(l.servers) !== null && count(l.servers_used) !== null)
-    .map((l) => ({ id: l.id, kind: l.kind, people: l.people, servers: l.servers, used: l.servers_used, takenBack: l.taken_back === true, grantedAt: typeof l.granted_at === "string" ? Date.parse(l.granted_at) : NaN, endsAt: typeof l.expires_at === "string" ? Date.parse(l.expires_at) : NaN }));
-  return { forSale: { personal: body.for_sale.personal === true, business: body.for_sale.business === true }, items };
+    .map((l) => ({ id: l.id, kind: l.kind, people: l.people, servers: l.servers, used: l.servers_used, takenBack: l.taken_back === true, grantedAt: typeof l.granted_at === "string" ? Date.parse(l.granted_at) : NaN, endsAt: typeof l.expires_at === "string" ? Date.parse(l.expires_at) : NaN,
+      installations: (Array.isArray(l.installations) ? l.installations : []).filter((i) => i && typeof i.installation === "string").map((i) => ({ installation: i.installation, text: typeof i.text === "string" && i.text ? i.text : "" })) }));
+  return { forSale: { personal: body.for_sale.personal === true, business: body.for_sale.business === true }, ownServer: body.own_server === true, items };
 }
+
+// A server the person set up themselves: its installation number goes in, a licence text comes out, to paste into that server's Licence window. The cloud signs nothing itself and the words are all ours.
+export const OWN_OPEN = "I already have a server";
+export const OWN_ASK = "Get licence text";
+export const OWN_HELP = "In your server, open the Licence window and copy its installation number. Paste it here, then paste the licence text you get back into that window. The number takes one of this licence's server places.";
+export const OWN_PERSONAL = "A personal licence is for one person: on a server shared by several people it counts as none.";
+export const OWN_NO_TEXT = "No licence text yet for this server.";
+export const OWN_BAD = "That isn't an installation number. Copy it exactly as the server's Licence window shows it.";
+export const OWN_FAILED = "The licence text couldn't be fetched. Try again; the same number takes no second place.";
+export const OWN_REFUSED = {
+  licence_servers: "Every server this licence includes is taken, so there is no place for this one. Delete a server made here, or ask support if a server of yours is gone.",
+  licence_taken_back: "This licence was taken back, so no new licence text is made under it.",
+  licence_ended: "This licence has ended, so no new licence text is made under it.",
+  licence_text_changed: "Something else was already signed for this server under this licence, so no new text is made. The place stays yours. Ask support.",
+  licence_service_busy: "The licence service signs no more for now. The place stays yours: try again tomorrow, and ask support if it still doesn't work.",
+  licence_service_refused: "The licence service refused. Asking again won't help: ask support. The place stays yours.",
+  licence_service_unavailable: "The licence service didn't answer. The place is kept for this server: try again in a moment with the same number.",
+  server_creating: "A server is being made for this account. Wait for it to finish, then try again.",
+  deletion_pending: "This account is waiting to be deleted. Cancel the deletion first.",
+  rate_limited: "Too many requests. Try again later.",
+};
+const INSTALLATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const NOT_FOR_NEW = " No new server can be made under it; servers you already have keep working.";
 export function licenceLine(l, nowMs) {
@@ -72,18 +95,31 @@ export const BUY_REFUSED = {
 export const refusalWords = (e) => (e && Object.hasOwn(BUY_REFUSED, e.code) ? BUY_REFUSED[e.code] : BUY_FAILED);
 
 /** The licences: the read, and the way to Stripe. A later failed read keeps the last good answer; the newest read wins. One press at a time. */
-export function createLicences({ call = api, signal, onChange = () => {}, returned = "", origin = "", go = (url) => window.location.assign(url), page = thisPage, store = tabStore(), now = () => Date.now() } = {}) {
-  let state = { status: "loading", forSale: { personal: false, business: false }, items: [], busy: false, said: "", returned };
+export function createLicences({ call = api, signal, onChange = () => {}, returned = "", origin = "", go = (url) => window.location.assign(url), page = thisPage, store = tabStore(), now = () => Date.now(), who = async () => (await call("GET", "/api/cloud/auth/me", undefined, signal))?.storage_ns } = {}) {
+  let state = { status: "loading", forSale: { personal: false, business: false }, ownServer: false, items: [], busy: false, said: "", returned, own: { open: "", asking: false, about: "", said: "" } };
+  /** An opaque name for the signed-in account, or "" when it can't be told. */
+  const account = async () => {
+    try {
+      const name = await who();
+      return typeof name === "string" ? name : "";
+    } catch {
+      return "";
+    }
+  };
+  const drafts = new Map(); // what is typed, by licence: kept here because the window repaints under the person's hands
   let gen = 0;
   let sent = false; // the browser was sent to Stripe; a person who comes back to this same page may press again
   // Waiting for a paid licence: one pause at a time, and none while the tab is hidden.
   let before = null;
+  // The list kept on leaving names its account: somebody else may come back in the same tab. Nothing is said about a payment until the account is known to be the same.
+  let kept = null;
+  let recognising = null;
   if (returned === "done") {
     try {
-      const ids = JSON.parse(store.getItem(BEFORE_KEY));
-      if (Array.isArray(ids)) before = new Set(ids);
+      kept = JSON.parse(store.getItem(BEFORE_KEY));
       store.removeItem(BEFORE_KEY);
     } catch { /* not kept: a licence made within the hour counts as the new one */ }
+    if (kept) state = { ...state, returned: "" };
   }
   const isNew = (l) => !l.takenBack && (before ? !before.has(l.id) : now() - l.grantedAt < RECENT_MS);
   let step = 0;
@@ -109,6 +145,15 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
     }, WAIT_PAUSES[step]);
     stopWaiting = () => page.cancel(timer);
   }
+  async function recognise() {
+    const name = await account();
+    if (!waiting) return;
+    if (name && kept.account === name && Array.isArray(kept.ids)) {
+      before = new Set(kept.ids);
+      state = { ...state, returned: "done" };
+    } else endWaiting();
+    kept = null;
+  }
   async function buy(kind) {
     if (state.busy) return;
     endWaiting();
@@ -119,7 +164,8 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
       const answer = await call("POST", LICENCES_URL + "/checkout", { kind, success_path: BACK_PAID, cancel_path: BACK_NOT }, signal);
       if (answer && isBillingRedirect(answer.url, origin)) {
         sent = true;
-        try { store.setItem(BEFORE_KEY, JSON.stringify(state.items.map((l) => l.id))); } catch { /* see above */ }
+        const name = await account();
+        try { store.setItem(BEFORE_KEY, JSON.stringify({ account: name, ids: state.items.map((l) => l.id) })); } catch { /* see above */ }
         return go(new URL(answer.url).href);
       }
     } catch (e) {
@@ -142,6 +188,7 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
     } catch (e) {
       if (e && e.name === "AbortError") return;
     }
+    if (kept) await (recognising = recognising || recognise());
     if (mine !== gen) return;
     if (read) state = { ...state, status: "ready", ...read };
     else if (state.status !== "ready") state = { ...state, status: "error" };
@@ -153,10 +200,68 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
     onChange();
     lookLater();
   }
-  return { load, buy, get state() { return state; } };
+  const own = {
+    open(id) {
+      state = { ...state, own: { ...state.own, open: id, about: "", said: "" } };
+      onChange();
+    },
+    draft: (id) => drafts.get(id) || "",
+    type: (id, value) => drafts.set(id, value),
+    /** With a number given, asks again for a server already listed; else for the one typed. One request at a time. */
+    async ask(id, number) {
+      if (state.own.asking) return;
+      const installation = String(number ?? own.draft(id)).trim().toLowerCase();
+      const say = (said, asking = false) => {
+        state = { ...state, own: { ...state.own, asking, about: id, said } };
+        onChange();
+      };
+      if (!INSTALLATION.test(installation)) return say(OWN_BAD);
+      say("", true);
+      let said = "";
+      try {
+        const answer = await call("POST", LICENCES_URL + "/" + encodeURIComponent(id) + "/installations", { installation }, signal);
+        if (!answer || typeof answer.text !== "string") said = OWN_FAILED;
+        else {
+          drafts.delete(id);
+          state = { ...state, own: { ...state.own, open: "" } };
+        }
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        said = e && Object.hasOwn(OWN_REFUSED, e.code) ? OWN_REFUSED[e.code] : OWN_FAILED;
+      }
+      say(said);
+      // The list holds the text, and the place, which is taken also when no text came.
+      await load();
+    },
+  };
+  return { load, buy, ...own, get state() { return state; } };
 }
 
-export function licenceSection(h, state, nowMs, onRetry, onBuy) {
+/** What a licence offers for servers of the person's own. A taken back or ended one only says which it has. */
+function ownNodes(h, l, state, nowMs, own) {
+  const live = !l.takenBack && !(l.endsAt <= nowMs);
+  const { asking, about, said, open } = state.own;
+  const press = (id, testid, words, fn) => h("button", { type: "button", class: "runners-btn", id, "data-testid": testid, "aria-disabled": asking ? "true" : "false", onClick: () => !asking && fn() }, words);
+  const listed = l.installations.map((i, n) => h("div", { "data-testid": "runners-own-server" },
+    h("p", { class: "runners-muted" }, "Your own server, installation " + i.installation),
+    !live ? null
+    : i.text ? h("textarea", { class: "runners-input", id: "runners-own-text-" + l.id + "-" + n, "data-testid": "runners-own-text", readOnly: true, rows: 4, spellcheck: false, "aria-label": "Licence text for installation " + i.installation, value: i.text, onFocus: (e) => e.target.select() })
+    : [h("p", { class: "runners-muted" }, OWN_NO_TEXT), press("runners-own-again-" + l.id + "-" + n, "runners-own-again", OWN_ASK, () => own.ask(l.id, i.installation))]));
+  const free = live && l.used < l.servers;
+  const form = !free ? null
+    : open !== l.id ? h("div", { class: "runners-controls" }, press("runners-own-open-" + l.id, "runners-own-open", OWN_OPEN, () => own.open(l.id)))
+    : h("div", null,
+        h("p", { class: "runners-muted" }, OWN_HELP),
+        l.kind === "personal" ? h("p", { class: "runners-muted" }, OWN_PERSONAL) : null,
+        h("label", { for: "runners-own-number-" + l.id }, "Installation number"),
+        h("input", { type: "text", class: "runners-input", id: "runners-own-number-" + l.id, "data-testid": "runners-own-number", autocomplete: "off", spellcheck: false, maxLength: 64, value: own.draft(l.id),
+          onInput: (e) => own.type(l.id, e.target.value), onKeydown: (e) => e.key === "Enter" && !asking && own.ask(l.id) }),
+        h("div", { class: "runners-controls" }, press("runners-own-ask-" + l.id, "runners-own-ask", OWN_ASK, () => own.ask(l.id))));
+  const note = about === l.id && said ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-own-said" }, said) : null;
+  return [...listed, form, note];
+}
+
+export function licenceSection(h, state, nowMs, onRetry, onBuy, own) {
   const body =
     state.status === "loading" ? [h("p", { class: "runners-muted", "data-testid": "runners-licences-loading" }, "Loading licences…")]
     : state.status === "error" ? [h("p", { class: "runners-error", role: "alert" }, LICENCES_FAILED),
@@ -164,7 +269,7 @@ export function licenceSection(h, state, nowMs, onRetry, onBuy) {
     : state.items.length === 0 ? [h("p", { class: "runners-muted", "data-testid": "runners-licences-none" }, NO_LICENCE_YET)]
     : [h("ul", null, state.items.map((l) => {
         const line = licenceLine(l, nowMs);
-        return h("li", { class: line.bad ? "runners-error" : "runners-muted", "data-testid": "runners-licence" }, line.text);
+        return h("li", null, h("p", { class: line.bad ? "runners-error" : "runners-muted", "data-testid": "runners-licence" }, line.text), state.ownServer && own ? ownNodes(h, l, state, nowMs, own) : null);
       }))];
   // With nothing for sale there is no button at all.
   const kinds = state.status === "ready" ? ["personal", "business"].filter((k) => state.forSale[k]) : [];
