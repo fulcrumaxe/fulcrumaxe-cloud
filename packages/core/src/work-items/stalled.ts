@@ -21,6 +21,8 @@ import { stillRedSentence } from './fixStuck.js';
 import { UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from './unverifiable.js';
 import { REVIEW_INCOMPLETE } from './reviewNote.js';
 import { JOB_FAILED_CODES, RESPEC_JOB_FAILED_CODE, jobFailuresSpentSql } from './jobFailed.js';
+import { readWakeCheck } from '../repos/publishWakeCheck.js';
+import { NEWER_MAIN_REFUSALS } from '../repos/publicChangeCopy.js';
 
 /**
  * Stalled items: an item whose stage expects the pipeline to carry on by itself, but whose workflow has ended (or is parked) with no run live, no question
@@ -246,7 +248,14 @@ export function ciWaitTimeoutWords(reasons: readonly string[], button = 'Continu
   return `After two hours of waiting, ${parts.join(' and ')}, so the pipeline stopped for a person.${more} Open the pull request on GitHub, start or run the check again, then press ${button}.${red}`;
 }
 
+/** How long a refused first push may wait for the private default branch before a person is told. The push still goes by itself afterwards. */
+export const PRIVATE_BEHIND_WAIT_MS = 2 * 60 * 60_000;
+export const PRIVATE_BEHIND_SENTENCE = "The private repository doesn't have the last merged change yet, so this change has not been published. Bring the private repository up to date with the public one; the cloud then publishes it by itself.";
+export const MAIN_MOVED_SENTENCE = 'The public repository moved on, so this change has not been published, and the cloud will not publish it by itself. Open the card to see what to do.';
+
 export interface StallFacts {
+  /** The item's first public push was refused for a public main that had moved on: when, and whether the cloud can still push it by itself (`readWakeCheck`). */
+  mainRefused?: { at: Date; selfPush: boolean } | null;
   stage: string;
   halted: boolean;
   /** Why nothing may start by itself (migration 1239), or null. Absent reads as null. */
@@ -385,6 +394,12 @@ export function classifyStall(f: StallFacts): Stall | null {
     const personHead = transient.find((r) => PERSON_HEAD_WORDS[r] !== undefined);
     if (personHead !== undefined) {
       return { code: 'gate_not_ready', why: `The merge check stopped for a person: ${PERSON_HEAD_WORDS[personHead]}. A person has to merge${f.judgedPr !== undefined ? ' public pull request #' + String(f.judgedPr) : ' it'} on GitHub.`, since: last.at };
+    }
+    // No public pull request because the first push was refused for a public main that had moved on: a wait while the cloud can still push by itself, then the true reason.
+    if (f.mainRefused && transient.includes('public_pr_not_open')) {
+      const { at, selfPush } = f.mainRefused;
+      if (selfPush && f.now.getTime() - at.getTime() < PRIVATE_BEHIND_WAIT_MS) return null;
+      return { code: 'gate_not_ready', why: selfPush ? PRIVATE_BEHIND_SENTENCE : MAIN_MOVED_SENTENCE, since: at };
     }
     // A runner check that holds the merge is named as that: nothing was early, and the item has left the merge-ready list.
     const check = transient.find((r) => r === 'label_hold' || r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
@@ -558,7 +573,17 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
     // Needs a person holds for a missing verdict (Approve re-enters the review) or is a build to run again: the one definition the approve route uses.
     const holds = new Set<string>();
     for (const r of res.rows) if (r.stage === 'needs_human' && (await readReviewHold(client, r.id))) holds.add(r.id);
-    return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null }));
+    const refusedPushes = await client.query<{ id: string; push_id: string; at: Date }>(
+      `SELECT work_item_id AS id, id AS push_id, updated_at AS at FROM plane_pushes
+        WHERE account_id = $1 AND work_item_id = ANY($2::uuid[]) AND state = 'refused' AND code = ANY($3::text[]) AND pr_number IS NULL ORDER BY created_at, id`,
+      [accountId, res.rows.map((r) => r.id), [...NEWER_MAIN_REFUSALS]],
+    );
+    const mainRefused = new Map<string, NonNullable<StallFacts['mainRefused']>>();
+    for (const p of refusedPushes.rows) {
+      const wake = await readWakeCheck(client, accountId, p.id, p.push_id);
+      mainRefused.set(p.id, { at: p.at, selfPush: wake.ok && wake.note === null });
+    }
+    return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null, main_refused: mainRefused.get(r.id) ?? null }));
   });
   const found: (StalledItem & { jobFailed: boolean })[] = [];
   for (const r of rows) {
@@ -588,6 +613,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
       now,
       queued: r.queued,
       ...(r.public_pr !== null ? { judgedPr: r.public_pr } : {}),
+      mainRefused: r.main_refused,
     });
     if (stall === null) continue;
     found.push({
