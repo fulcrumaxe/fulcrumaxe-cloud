@@ -26,7 +26,8 @@ import { createFakeModelConnectionPort, createTestConnectionStatusPort, loadBuil
 import { createFakeGithub } from "./github";
 import { serveRepos } from "./gitServer";
 import { createFakeHostedPort } from "./publicRepo";
-import { createSandboxSdk, PANEL_ROLES } from "./sandbox";
+import type { StepRunner } from "./recording";
+import { createSandboxSdk, PANEL_ROLES, type AgentCall } from "./sandbox";
 import { createScheduler, type Scheduler } from "./scheduler";
 
 /** The limit the person types for each item. Nothing the pipeline does may change it or open another one. */
@@ -41,6 +42,7 @@ const NOT_CONFIGURED_HERE: Record<string, string> = {
   "reconcile:results:engine_session_stops": "engine sessions, not the hosted path; needs the runner job signer",
   "reconcile:results:github_installations": "needs the platform's GitHub App credentials",
   "reconcile:results:stripe_subscriptions": "there is no Stripe here",
+  "reconcile:results:machine_checkout_check": "licences are not sold here: there is no Stripe key",
   "reconcile:results:model_key_health": "checking a stored key calls the model provider",
   "reconcile:results:model_credits_revalidate": "checking a stored key calls the model provider",
   "proposal-verify-sweep": "verifies new proposals; the ones here are written ready to approve",
@@ -65,6 +67,8 @@ export interface Item {
   changes: "own" | "shared" | "migration";
   /** The first review asks for one change. */
   reviewerAsks?: boolean;
+  /** The item in a person's words, for a run whose agents are recorded ones. */
+  text?: { title: string; body: string };
 }
 
 export interface Scenario {
@@ -88,6 +92,10 @@ export interface Scenario {
    * without this the private branch never receives a merged change.
    */
   privateSynced?: boolean;
+  /** The same program, caught behind: it copies nothing until a publish has been refused for a public main that is ahead, and follows a few ticks after that. */
+  privateFollows?: "late";
+  /** Who answers for the agents instead of the script (recording.ts): a replay, or the step that starts a real one. */
+  agentSteps?: StepRunner;
 }
 
 export const world = { scheduler: undefined as Scheduler | undefined };
@@ -142,28 +150,48 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
   await admin.query("UPDATE accounts SET model_budget_usd_month = 5000, hosted_plan_paid = true WHERE id = $1", [a.accountId]);
   await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, $3, $4)", [a.repoId, a.accountId, publicName, ["docs/ops/"]]);
 
-  const itemIn = (text: string): Item | undefined => scenario.items.find((i) => i.key === /\bITEM-([A-Z])\b/.exec(text)?.[1]);
+  /** An item with its own words carries no marker; such an item is the only one of its run. */
+  const itemIn = (text: string): Item | undefined => scenario.items.find((i) => i.key === /\bITEM-([A-Z])\b/.exec(text)?.[1]) ?? (scenario.items[0]?.text ? scenario.items[0] : undefined);
   const pushes = new Map<string, number>();
   const asked = new Set<string>();
 
   /** What the builder does: writes the item's change on its branch (which starts at the commit the prompt names, else at the default branch). */
-  const build = async (item: Item, branch: string, prompt: string) => {
+  const build = async (item: Item, branch: string, prompt: string, patch?: string, commits?: readonly string[]) => {
+    const done = () => envelope({ verdict: "done", summary: `ITEM-${item.key} done`, files_touched: pathsOf(item), tests: "pnpm test: 1 passed" });
+    // A run that pushed nothing leaves nothing on GitHub: nothing of the platform commits for it.
+    if (commits?.length === 0) {
+      did.push(`no push ${item.key}`);
+      return done();
+    }
     const push = (pushes.get(item.key) ?? 0) + 1;
     pushes.set(item.key, push);
     const from = github.head(own, branch) ?? /builds on the commit ([0-9a-f]{40})/.exec(prompt)?.[1] ?? "main";
     const files: Record<string, string> = {};
-    for (const file of pathsOf(item)) {
+    for (const file of patch === undefined ? pathsOf(item) : []) {
       if (item.changes === "shared") files[file] = `${github.git(own.dir, "show", `${from}:${file}`)}\n`.replace(new RegExp(`line${item.key} = \\d+`), `line${item.key} = ${push}`);
       else files[file] = item.changes === "migration" ? `SELECT ${push};\n` : `export const ${item.key.toLowerCase()} = ${push};\n`;
     }
-    github.commit(own, branch, files, `ITEM-${item.key}: change ${push}`, from);
+    // A recorded step's commits become one, with their messages in order: the product reads them line by line and the last reason for a file wins.
+    github.commit(own, branch, files, commits?.join("\n\n") ?? `ITEM-${item.key}: change ${push}`, from, patch);
     for (const pull of own.pulls) if (pull.head === branch && pull.state === "open") github.hooks.push({ action: "synchronize", repo: own, pull });
     did.push(`push ${item.key}${push}`);
     // What the git proxy records for the push a real run makes through it.
     const run = (await admin.query("SELECT r.id, r.work_item_id FROM agent_runs r WHERE r.account_id = $1 AND r.role = 'executor' AND strpos($2, r.work_item_id::text) > 0 ORDER BY r.created_at DESC LIMIT 1", [a.accountId, branch])).rows[0];
     await recordRunPush(admin, own.dir, { accountId: a.accountId, repoId: a.repoId, workItemId: run.work_item_id, runId: run.id, branch });
-    return envelope({ verdict: "done", summary: `ITEM-${item.key} done`, files_touched: pathsOf(item), tests: "pnpm test: 1 passed" });
+    return done();
   };
+
+  /** A run's checkout sits on what its prompt names: its branch, else the reviewed commit, else the default branch. */
+  const checkoutOf = (call: AgentCall): string => {
+    const prompt = [...call.files.values()].join("\n");
+    const branch = /git push origin (\S+)/.exec(prompt)?.[1];
+    const named = own.pulls.filter((p) => p.state === "open").find((p) => prompt.includes(github.head(own, p.head)!));
+    return (branch ? github.head(own, branch) : null) ?? (named ? github.head(own, named.head) : null) ?? github.head(own, "main")!;
+  };
+  /** Each role's runs by sandbox: with the role, the order names a recorded step. A sandbox the product asks again gets the same answer, never a second run. */
+  const rounds = new Map<string, Map<string, Promise<string>>>();
+  /** Agents still at work. The workflows only wait for them, so no time passes in the app until they are done. */
+  const working = new Set<Promise<string>>();
 
   const sdk = createSandboxSdk(
     {
@@ -172,6 +200,29 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
         if (process.env.REHEARSAL_PROMPTS) appendFileSync(process.env.REHEARSAL_PROMPTS, `\n\n===== ${n} ${call.role} =====\n${prompt}`);
         const item = itemIn(prompt);
         const branch = /git push origin (\S+)/.exec(prompt)?.[1];
+        if (scenario.agentSteps) {
+          // A build's sandbox carries no role in its name; the branch it is told to push is what marks it.
+          const role = branch ? "executor" : call.role;
+          const seen = rounds.get(role) ?? new Map<string, Promise<string>>();
+          rounds.set(role, seen);
+          const asked = seen.get(call.sandbox);
+          if (asked) return asked;
+          const round = seen.size + 1;
+          const answered = (async () => {
+            if (!call.promptFile) throw new Error(`${role}, round ${round}: the product fed the agent no prompt file`);
+            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, checkout: checkoutOf(call) });
+            if (step.exit !== "answer") throw new Error(`${role}, round ${round} ended as "${step.exit}"`);
+            if (branch && item) await build(item, branch, prompt, step.patch, step.commits);
+            return step.answer;
+          })().catch((error: Error) => {
+            unplayed.push(error.message);
+            throw error;
+          });
+          seen.set(call.sandbox, answered);
+          working.add(answered);
+          void answered.finally(() => working.delete(answered)).catch(() => undefined);
+          return answered;
+        }
         if (branch && item) return build(item, branch, prompt);
         if (call.role === "project-manager" && item) {
           const files = pathsOf(item);
@@ -222,14 +273,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
         if (phase === "updated") for (const pull of code.pulls) if (pull.head === input.branch && pull.state === "open") github.hooks.push({ action: "synchronize", repo: code, pull });
         return `${said.join("\n")}\n`;
       },
-      // A run's checkout sits on what its prompt names: its branch, else the reviewed commit, else the default branch.
-      checkoutHead: (call) => {
-        const prompt = [...call.files.values()].join("\n");
-        const branch = /git push origin (\S+)/.exec(prompt)?.[1];
-        const open = own.pulls.filter((p) => p.state === "open");
-        const named = open.find((p) => prompt.includes(github.head(own, p.head)!));
-        return (branch ? github.head(own, branch) : null) ?? (named ? github.head(own, named.head) : null) ?? github.head(own, "main")!;
-      },
+      checkoutHead: (call) => checkoutOf(call),
     },
     [],
   );
@@ -274,7 +318,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
     await admin.query(
       `INSERT INTO proposals (id, account_id, repo_id, dedupe_key, sources, discussion_number, title, summary, category_hint, provenance, owner_process, state)
        VALUES ($1, $2, $3, $4, '{github_discussion}', $5, $6, $7, $8, 'internal', 'product', 'new')`,
-      [proposalId, a.accountId, a.repoId, `gh:discussion:${52 + index}`, 52 + index, `ITEM-${item.key}`, `ITEM-${item.key}: change ${pathsOf(item).join(", ")}.`, item.category],
+      [proposalId, a.accountId, a.repoId, `gh:discussion:${52 + index}`, 52 + index, item.text?.title ?? `ITEM-${item.key}`, item.text?.body ?? `ITEM-${item.key}: change ${pathsOf(item).join(", ")}.`, item.category],
     );
     await proposalRoutes.find((r) => r.operationId === "approveProposal")!.handler({ ...press, idempotencyKey: randomUUID() } as never, { params: { id: proposalId }, body: { amount_usd: TYPED_USD }, query: {} } as never);
     did.push(`person approves proposal ${item.key}`);
@@ -319,6 +363,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
       await deliver({ ref: "refs/heads/main", before, after, repository: { id, name, full_name: `${login}/${name}`, default_branch: "main", private: repo === own, owner: { login } }, sender: { login: "fulcrumaxe[bot]", type: "Bot" }, commits: [] }, randomUUID(), "push");
     }
   };
+  let behind = 0;
   /** The team's sync: the private default branch takes the public one's files; private-only paths stay. */
   let synced = github.head(code, "main")!;
   const sync = () => {
@@ -340,7 +385,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
     const refused = (await admin.query("SELECT r.work_item_id, t.outcome FROM plane_push_attempts t JOIN agent_runs r ON r.account_id = t.account_id AND r.id = t.run_id WHERE t.account_id = $1 ORDER BY t.attempt_no", [a.accountId])).rows as Array<{ work_item_id: string; outcome: string | null }>;
     const items = rows.map((w) => ({
       id: w.id,
-      key: /ITEM-([A-Z])/.exec(w.title)?.[1] ?? "?",
+      key: /ITEM-([A-Z])/.exec(w.title)?.[1] ?? (scenario.items[0]?.text ? scenario.items[0].key : "?"),
       // The last thing the product wrote down about why it stopped, and the last publish that did not go through.
       code: events.filter((e) => e.work_item_id === w.id).map((e) => (e.reasons.length ? `${e.code} (${e.reasons.join(", ")})` : e.code)).at(-1),
       publish: refused.filter((e) => e.work_item_id === w.id).at(-1)?.outcome,
@@ -396,9 +441,16 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
         // A redelivery carries the same delivery id.
         if (scenario.badDelivery) await deliver(delivery.payload, delivery.delivery);
       }
-      if (scenario.privateSynced) sync();
+      if (did.some((d) => d.endsWith("refused:base_diverged"))) behind += 1;
+      if (scenario.privateSynced || (scenario.privateFollows === "late" && behind >= 4)) sync();
       await pushed();
-      await scheduler.settle();
+      const settled = async () => {
+        do {
+          await Promise.allSettled([...working]);
+          await scheduler.settle();
+        } while (working.size > 0);
+      };
+      await settled();
       // The one more press, on an item whose category has a Spec to approve: through the real route.
       for (const item of (await read()).items.filter((i) => i.stage === "spec_ready" && !specApproved.has(i.id))) {
         // Only an item whose category has a Spec to approve; one that stops here without one is reported as stuck.
@@ -409,7 +461,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
         await runActionRoutes.find((r) => r.operationId === "approveWorkItem")!.handler({ ...press, idempotencyKey: randomUUID() } as never, { params: { id: item.id }, body: {}, query: {} } as never);
       }
       scheduler.wake();
-      await scheduler.settle();
+      await settled();
 
       const state = await read();
       const at = `tick ${tick}:\n${describe(state)}`;
@@ -420,7 +472,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
       // The sweeps also look at earlier cases' accounts, whose repositories this fake does not hold.
       expect([...new Set(github.unknown)].filter((u) => !/ \/repos\/acme\d+\//.test(u) && !/ \/repos\/acme\d+\/widgets(-public)?( |$)/.test(u) || u.includes(`/repos/${owner}/`)), `GitHub was asked something the fake cannot answer, ${at}`).toEqual([]);
 
-      expect(unplayed, `every run has a scripted role, ${at}`).toEqual([]);
+      expect(unplayed, `every run has a scripted role (${unplayed.join("; ")}), ${at}`).toEqual([]);
       // Done is the public pull requests merged and the sweep having closed the private ones.
       const done = state.items.length === scenario.items.length && state.items.every((i) => i.stage === "merged") && scheduler.live().length === 0 && own.pulls.every((p) => p.state !== "open");
       // The late delivery arrives after everything: it must not move a merged item back.

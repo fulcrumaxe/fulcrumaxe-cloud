@@ -10,6 +10,10 @@ export interface AgentCall {
   role: string;
   /** Every file written into the sandbox, by path (the prompt is among them). */
   files: Map<string, string>;
+  /** The agent command line the product built (set for an agent run). */
+  argv: readonly string[];
+  /** The one file the product feeds the agent on its standard input, byte for byte (set for an agent run). */
+  promptFile: string;
 }
 
 export interface SandboxScript {
@@ -29,7 +33,9 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
   const boxes = new Map<string, SdkSandbox>();
   const make = (name: string): SdkSandbox => {
     const files = new Map<string, string>();
-    const call = (): AgentCall => ({ sandbox: name, role: ROLES.find((r) => name.includes(r)) ?? "unknown", files });
+    let argv: readonly string[] = [];
+    let promptFile = "";
+    const call = (): AgentCall => ({ sandbox: name, role: ROLES.find((r) => name.includes(r)) ?? "unknown", files, argv, promptFile });
     return {
       name,
       status: "running",
@@ -38,13 +44,18 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
         const args = params.args ?? [];
         let out = "";
         let exitCode = 0;
+        /** What an agent run prints, once the agent is done. */
+        let answering: Promise<string> | undefined;
         if (args.includes(DETECT_SCRIPT)) exitCode = DETECT_NONE;
         else if (args[2] === "fx-pin") out = `${CLAUDE_CLI_VERSION}\n`;
         else if (params.cmd === "sh" && args[0] === "-c" && String(args[1]).includes("proc")) out = "12.5 3000 4096\n";
         else if (args.includes("fx-agent")) {
           ran.push(`agent ${call().role}`);
-          const result = await script.agent(call());
-          out = `${JSON.stringify({ type: "result", is_error: false, result, session_id: `cc-${name}`, total_cost_usd: 0.4, usage: { input_tokens: 1000, output_tokens: 200 } })}\n`;
+          argv = args.slice(args.indexOf("--") + 1);
+          promptFile = files.get(args[args.indexOf("fx-agent") + 1]!) ?? "";
+          // The command starts at once and answers when the agent does, as a real one: the product gives a start three minutes, and a recorded step takes longer.
+          answering = script.agent(call()).then((result) => `${JSON.stringify({ type: "result", is_error: false, result, session_id: `cc-${name}`, total_cost_usd: 0.4, usage: { input_tokens: 1000, output_tokens: 200 } })}\n`);
+          answering.catch(() => undefined);
         } else if (params.cmd === "git" && args.includes("rev-parse")) out = `${script.checkoutHead(call())}\n`;
         else if (name.startsWith("pp-")) {
           ran.push("publish");
@@ -52,9 +63,10 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
         }
         return {
           async *logs() {
-            if (out) yield { stream: "stdout", data: out };
+            const data = answering ? await answering : out;
+            if (data) yield { stream: "stdout", data };
           },
-          wait: async () => ({ exitCode }),
+          wait: async () => ({ exitCode: answering ? await answering.then(() => 0, () => 1) : exitCode }),
           kill: async () => undefined,
         } as SdkCommand;
       },
