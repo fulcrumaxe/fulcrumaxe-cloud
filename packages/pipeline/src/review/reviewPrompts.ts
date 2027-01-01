@@ -137,6 +137,13 @@ const alreadyCheckedOutLine = (sha: string): string => `The repository in your w
 const STAY_ON_COMMIT_LINE =
   "Stay on it: an answer from another HEAD does not count. To compare, use `git show` or `git -c core.hooksPath=/dev/null worktree add --detach /tmp/base <commit>`.";
 
+/** Sandbox reviews only. Each refused command costs one of the run's replies, and a reviewer has no more of them than its turn limit allows. */
+const WHERE_TO_RUN_LINE =
+  "Stay in the repository's root folder: a command behind `cd`, or output sent to a file outside the repository, can be refused. To run one test file, give its path to the test runner with no `--` (`pnpm exec vitest run path/to/file.test.mjs`; `pnpm --dir apps/x exec vitest run test/y.test.mjs` for a package with its own test config), and do not pipe a test run through `tail` or `head`.";
+
+/** The debater is not told: its job is to try what the others passed, and its prompt is as it was. */
+const whereToRun = (role: ReviewPromptRole): string[] => (role === "debater" ? [] : [WHERE_TO_RUN_LINE]);
+
 /** D#598 P7d: runner reviews only (the sandbox prompt is pinned byte for byte by golden files). */
 const ENV_FAILURE_LINE =
   'If you could not run the tests at all (the test command would not start, or a tool it needs was refused), do not guess at a verdict on the code: set "environment_failure" to true in the envelope, use the verdict "fail", and say in `summary` which command did not start. Leave `findings` empty then, also when an install failed: findings are only for problems in the change. A test that ran and failed is not this: that is a code problem, so use "needs-fix".';
@@ -220,7 +227,7 @@ function deltaBoundary(i: ReviewPromptInput, d: DeltaReviewInput): string[] {
           `Confirm \`git rev-parse HEAD\` prints ${d.mergeCommitSha} before you review. If it does not, your verdict is \`fail\` and the summary says the workspace was at the wrong commit.`,
           RUNNER_TESTS_LINE,
         ]
-      : [alreadyCheckedOutLine(d.mergeCommitSha), STAY_ON_COMMIT_LINE]),
+      : [alreadyCheckedOutLine(d.mergeCommitSha), STAY_ON_COMMIT_LINE, ...whereToRun(i.role)]),
     plain ? `Read only this diff: ${diff(prSide)}` : `Read only these two diffs: ${diff(prSide)} and ${diff(mainSide)}`,
     `The ${plain ? "renumber" : "merge commit"} changed ${d.changedFiles.length} files; their paths are listed after the Spec, fenced as data.`,
     plain
@@ -269,6 +276,7 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
       : [
           alreadyCheckedOutLine(headSha),
           STAY_ON_COMMIT_LINE,
+          ...whereToRun(role),
           "See the change with:",
           `  git diff --no-ext-diff --no-textconv origin/${baseRef}...${headSha}`,
           "Do not push, comment on GitHub or change the repository: you only report.",

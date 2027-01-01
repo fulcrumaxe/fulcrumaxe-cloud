@@ -185,9 +185,9 @@ describe("the hook script (real /bin/sh)", () => {
 
   it("W-2: model_calls_remaining is surfaced the same way, and both together give one message", () => {
     const only = speaks(file({ modelCallsRemaining: 60 }));
-    expect(only).toMatch(/Only 60 model calls remain.*checkpoint/);
+    expect(only).toMatch(/At most 60 model calls remain.*checkpoint/);
     expect(only).not.toMatch(/minutes remain/);
-    expect(speaks(file({ timeWarningMinutes: 3, modelCallsRemaining: 60 }))).toMatch(/About 3 minutes.*Only 60 model calls/);
+    expect(speaks(file({ timeWarningMinutes: 3, modelCallsRemaining: 60 }))).toMatch(/About 3 minutes.*At most 60 model calls/);
   });
 
   it("fail-silent: a missing file, empty, garbage, hostile text, a leading zero, a huge, signed or non-numeric value all print nothing and exit 0", () => {
@@ -211,12 +211,12 @@ describe("the hook script (real /bin/sh)", () => {
 
   it("uses the first occurrence of a repeated key, and the output stays valid JSON", () => {
     const text = speaks('{"model_calls_remaining":7,"model_calls_remaining":8,"time_warning_minutes":4,"time_warning_minutes":9}');
-    expect(text).toMatch(/About 4 minutes.*Only 7 model calls/);
+    expect(text).toMatch(/About 4 minutes.*At most 7 model calls/);
     silent('{"time_warning_minutes":08,"time_warning_minutes":9}');
   });
 
   it("an invalid value is dropped on its own without silencing a valid one", () => {
-    expect(speaks('{"time_warning_minutes":08,"model_calls_remaining":5}')).toMatch(/^ Only 5 model calls/);
+    expect(speaks('{"time_warning_minutes":08,"model_calls_remaining":5}')).toMatch(/^ At most 5 model calls/);
   });
 });
 
@@ -256,7 +256,7 @@ describe("CX-6a: the context line of the hook (real shell)", () => {
   it("the first occurrence wins, and the context line sits beside the time and call lines without hiding either", () => {
     expect(said('{"context_pct":69,"context_pct":90}')).toBeUndefined();
     const all = said('{"time_warning_minutes":3,"model_calls_remaining":9,"context_pct":88}')!;
-    expect(all).toMatch(/About 3 minutes.*Only 9 model calls.*Context is at 88%/);
+    expect(all).toMatch(/About 3 minutes.*At most 9 model calls.*Context is at 88%/);
   });
 
   it("acceptance 4: three warnings, three distinct codes and three distinct strings; each is what the hook prints for its own key", () => {
@@ -292,7 +292,7 @@ describe("CX-6a: the context line of the hook (real shell)", () => {
     const r = spawnSync("/bin/sh", [script], { encoding: "utf8", env: { PATH: bin } });
     expect({ status: r.status, stderr: r.stderr }).toEqual({ status: 0, stderr: "" });
     // The output is complete (nothing it needed was missing) and no shimmed tool was called.
-    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toMatch(/About 3 minutes.*Only 9 model calls.*Context is at 88%/);
+    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toMatch(/About 3 minutes.*At most 9 model calls.*Context is at 88%/);
     expect(readFileSync(log, "utf8")).toBe("");
     // No loop construct: with no loop and no tool, the work is a fixed number of shell steps whatever the file holds.
     expect(FX_LIMIT_HOOK_SCRIPT).not.toMatch(/\b(while|until|for)\b/);
@@ -435,15 +435,15 @@ describe("CX-6a: the runner writes context_pct from the latest turn against the 
   it("the call warning keeps the context figure when it rewrites the file", async () => {
     const h = harness([assistantCtx("m1", 160_000), ...Array.from({ length: 8 }, (_, i) => assistantCtx(`n${i}`, 160_000))]);
     await h.run({ maxModelCalls: 10 });
-    expect(h.limitFiles().at(-1)!.json).toMatchObject({ context_pct: 80, model_calls_remaining: 2 });
+    expect(h.limitFiles().at(-1)!.json).toMatchObject({ context_pct: 80, model_calls_remaining: 1 });
   });
 });
 
 describe("W-2: the model-call warning", () => {
   const ids = (n: number) => Array.from({ length: n }, (_, i) => assistant(`m${i + 1}`));
 
-  it("rewrites the file once with model_calls_remaining at 80% of maxModelCalls, not before", async () => {
-    const h = harness(ids(9));
+  it("rewrites the file with model_calls_remaining at 80% of maxModelCalls, not before", async () => {
+    const h = harness(ids(8));
     await h.run({ maxModelCalls: 10 });
     const files = h.limitFiles();
     expect(files).toHaveLength(2);
@@ -458,6 +458,48 @@ describe("W-2: the model-call warning", () => {
     const h = harness(ids(7));
     await h.run({ maxModelCalls: 10 });
     expect(h.limitFiles()).toHaveLength(1);
+  });
+
+  // The CLI's own turn limit ends a run too, and nothing extends it: with the defaults (100 turns, 300 calls) it comes first, so the warning counts against it.
+  it.each([
+    ["a reviewer at the default limits is warned at 80 of its 100 turns", {}, 80, 20],
+    ["at the lowest turn limit of 10 it is warned at 8, with 2 replies left", { maxTurns: 10 }, 8, 2],
+    ["with fewer model calls than turns, the calls still count", { maxModelCalls: 20, maxTurns: 100 }, 16, 4],
+  ])("%s, and only once", async (_name, limits, at, left) => {
+    const before = harness(ids(at - 1));
+    await before.run(limits);
+    expect(before.limitFiles()).toHaveLength(1);
+
+    const h = harness(ids(at + 2));
+    await h.run(limits);
+    // Due once, and from then on the number is kept true.
+    expect(h.limitFiles().map((f) => f.json.model_calls_remaining)).toEqual([undefined, left, left - 1, left - 2]);
+    const writeAt = h.steps.findIndex((s) => s.files?.some((f) => f.path === FX_RUN_LIMITS_PATH && f.content.includes("remaining")));
+    expect(h.steps.slice(0, writeAt).filter((s) => s.at === "event")).toHaveLength(at);
+  });
+
+  // The CLI counts turns for each agent by itself: a helper's messages are model calls, and none of the main agent's turns.
+  it("a helper's messages do not count toward the turns", async () => {
+    const helpers = (n: number) => Array.from({ length: n }, (_, i) => assistantCtx(`h${i + 1}`, 1, { sub: true }));
+    const quiet = harness([...ids(10), ...helpers(72)]);
+    await quiet.run({});
+    expect(quiet.limitFiles().map((f) => f.json.model_calls_remaining)).toEqual([undefined]);
+
+    const due = harness([...helpers(30), ...ids(80)]);
+    await due.run({});
+    expect(due.limitFiles().map((f) => f.json.model_calls_remaining)).toEqual([undefined, 20]);
+  });
+
+  it("helpers' messages still count toward the model calls", async () => {
+    const h = harness([...ids(2), ...Array.from({ length: 14 }, (_, i) => assistantCtx(`h${i + 1}`, 1, { sub: true }))]);
+    await h.run({ maxModelCalls: 20 });
+    expect(h.limitFiles().map((f) => f.json.model_calls_remaining)).toEqual([undefined, 4]);
+  });
+
+  it("the text says to go on when the work fits in what is left, and to leave the note only otherwise", () => {
+    expect(limitWarningText("calls_warning", 20)).toBe(
+      "At most 20 model calls remain in this run. Go on working if the work will be finished within them; only if it will not, end with a checkpoint envelope: verdict checkpoint and a short summary of what is done and what is left.",
+    );
   });
 });
 
