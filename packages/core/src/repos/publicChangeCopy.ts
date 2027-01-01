@@ -95,15 +95,22 @@ export function privatePathChangeSentence(paths: readonly string[]): string {
   return `Refused: the change edits private-only paths${which}, which the public repository never receives. Take them out of the Spec's file list and build the change without them, or make that edit in the private repository by hand. The other checks run once the private paths are gone.`;
 }
 
+/** The refusal entry of a key shape: its `rule_key` is the shape's name, which anyone may see (unlike a private rule's). */
+export const KEY_REFUSAL_KIND = 'secret_shaped';
+
+/** What a person does about a key, said after the places. */
+export const KEY_ADVICE = 'Take the value out; a made-up one in a test is put together from parts.';
+
 /**
  * Where the scan's hits are, as a card says it: `path:line`, with the rule's name only for someone who may see it (a rule name can be a key of the private plan data).
- * Empty when nothing can be named. Never the matched value: none is stored.
+ * A key shape's kind is said to everyone. Empty when nothing can be named. Never the matched value: none is stored.
  */
-export function scanRefusalPlaces(refusals: ReadonlyArray<{ place: string; rule_key: string }>, showRules: boolean): string {
+export function scanRefusalPlaces(refusals: ReadonlyArray<{ kind?: string; place: string; rule_key: string }>, showRules: boolean): string {
   const all = refusals.map((r) => {
     const place = r.place === '-' ? '' : r.place;
-    if (!showRules) return place;
-    return place === '' ? r.rule_key : `${place} (${r.rule_key})`;
+    const rule = r.kind === KEY_REFUSAL_KIND ? `looks like a key: ${r.rule_key}` : showRules ? r.rule_key : '';
+    if (rule === '') return place;
+    return place === '' ? rule : `${place} (${rule})`;
   });
   const named = [...new Set(all.filter((t) => t !== ''))];
   if (named.length === 0) return '';
@@ -123,13 +130,14 @@ export const SCAN_FIX_NEXT = {
  * The Needs a person sentence of an item halted because the scan refused its public change and nothing left to run will change that. It names each refusal by place
  * and rule key only; the matched value and the file's content are never stored, so they cannot be shown.
  */
-export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ place: string; rule_key: string }>, showRules = false): string {
+export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ kind?: string; place: string; rule_key: string }>, showRules = false): string {
   // Private paths have their own sentence: it names the paths, and it does not offer Build again, which would be refused the same way.
   if (code === 'private_path_change') return privatePathChangeSentence([...new Set(refusals.map((r) => r.place).filter((p) => p !== '' && p !== '-'))]);
   const reason = Object.hasOwn(PUBLIC_CHANGE_REFUSAL_REASON, code) ? PUBLIC_CHANGE_REFUSAL_REASON[code]! : 'the change was not sent';
   const places = scanRefusalPlaces(refusals, showRules);
   const where = places === '' ? '' : `: ${places}`;
-  return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. If the item's pull request is still open, close it on GitHub, then press Build again.`;
+  const advice = refusals.some((r) => r.kind === KEY_REFUSAL_KIND) ? `${KEY_ADVICE} ` : '';
+  return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. ${advice}If the item's pull request is still open, close it on GitHub, then press Build again.`;
 }
 
 /** The refusals a newer main can cure, so their card says what happens next (the worker's `wakeRetry` retries the same two). */

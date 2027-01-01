@@ -304,6 +304,99 @@ function replaceChunked(text: string, source: string, flags: string, replacement
   return out;
 }
 
+/**
+ * The shapes that stop a change from being published: the ones that are secrets by their own form, plus three of the context forms. The heuristics that read a
+ * credential word, `NAME=value`, a JSON key or a header are left out: ordinary code and tests match them all the time.
+ */
+const PUBLISH_CONTEXT_NAMES: readonly string[] = ["hetzner_token", "classic_gh_pat", "gh_token_env"];
+const refusesPublish = (name: string): boolean => HIGH_CONFIDENCE_NAMES.includes(name) || PUBLISH_CONTEXT_NAMES.includes(name);
+
+/** The two shapes that read the password of an address. */
+const ADDRESS_SHAPES: readonly string[] = ["url_userinfo", "postgres_uri"];
+
+/** Hosts an address may carry a password for: this machine, and the names reserved for examples and tests. Compared whole, or as the end after a dot. */
+const HARMLESS_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+const RESERVED_TOP_NAMES: readonly string[] = ["test", "invalid", "localhost"];
+/** The `example` domain is reserved under these three endings. */
+const EXAMPLE_ENDINGS: readonly string[] = ["com", "org", "net"];
+
+function harmlessHost(hostAndPort: string): boolean {
+  const parts = /^(\[::1\]|[A-Za-z0-9.-]{1,253})(?::(?:\d{1,5}|\$\{[A-Za-z_][A-Za-z0-9_.]{0,64}\}))?$/.exec(hostAndPort.replace(/[),;.]+$/, ""));
+  if (parts === null) return false;
+  const host = parts[1]!.toLowerCase();
+  const labels = host.split(".");
+  const example = labels.length >= 2 && labels.at(-2) === "example" && EXAMPLE_ENDINGS.includes(labels.at(-1)!);
+  return HARMLESS_HOSTS.includes(host) || RESERVED_TOP_NAMES.includes(labels.at(-1)!) || example;
+}
+
+/**
+ * A password that is only a reference to one (`${token}`, `$TOKEN`, `***`) is no key: code that builds an address from a variable is ordinary. Inside
+ * `${…}` a shell default or alternative (`:-`, `:=`, `:+` and the forms without the colon) and quotes carry a value of their own, so those are not.
+ */
+const REFERENCE_ONLY = /^(?:\$\{(?![^{}]{0,200}:[-=+])(?![A-Za-z_][A-Za-z0-9_]{0,100}[-=+])[^{}"'`]{0,200}\}|\$[A-Za-z_][A-Za-z0-9_]{0,100}|\*{1,100})$/;
+
+/**
+ * The text with the user and password taken out of every address whose host is harmless, or whose password is only a reference. The host is what follows the
+ * LAST `@` of the authority.
+ */
+function withoutHarmlessUserinfo(text: string): string {
+  return text.replace(/:\/\/([^\s/?#"'`<>]{1,600})/g, (whole: string, authority: string) => {
+    const at = authority.lastIndexOf("@");
+    if (at < 0) return whole;
+    const userinfo = authority.slice(0, at);
+    const colon = userinfo.indexOf(":");
+    const harmless = harmlessHost(authority.slice(at + 1)) || (colon >= 0 && REFERENCE_ONLY.test(userinfo.slice(colon + 1)));
+    return harmless ? `://${authority.slice(at + 1)}` : whole;
+  });
+}
+
+/**
+ * What the bare 64-character shape would take out of a hash: the value of a `sha256-`/`sha384-`/`sha512-` integrity, and a base64 value of 80 characters or
+ * more. A token between slashes or before one makes a shorter run. A run does not begin after `.`, `:`, `-` or `_`, so the path of a host's address is not
+ * read as base64, however long it is.
+ */
+const HASH_PIECES = /(?<=sha(?:256|384|512)-)[A-Za-z0-9+/]{1,200}={0,2}|(?<![A-Za-z0-9+/=.:_-])[A-Za-z0-9+/]{80,}={0,2}/g;
+
+/** What each shape reads: the text, less what that shape would wrongly take for a key. */
+function readFor(shape: string, text: string): string {
+  if (shape === "hetzner_token") return text.replace(HASH_PIECES, " ");
+  if (ADDRESS_SHAPES.includes(shape)) return withoutHarmlessUserinfo(text);
+  return text;
+}
+
+/**
+ * What publishing reads for `GH_TOKEN=` in place of the masking shape: a value that looks like a token has to follow, so code that writes the name, a
+ * variable or a command does not stop a change. A shell default (`${X:-…}`) and a command's argument (`$(echo …)`) are read.
+ */
+const PUBLISH_GH_TOKEN =
+  "GH_TOKEN=[\"'`\\\\]{0,4}(?:\\$[({][^)}{/\\r\\n]{0,200}?)?[\"'`\\\\ ]{0,4}(?:[A-Za-z0-9]{1,12}[._]){0,3}(?=[A-Za-z0-9]{0,200}?[0-9])[A-Za-z0-9]{20,}";
+
+/** Formats with a prefix of their own that only publishing refuses; masking is left as it is. */
+const PUBLISH_ONLY_SHAPES: ReadonlyArray<readonly [name: string, source: string]> = [
+  ["sendgrid_key", "(?<![A-Za-z0-9_-])SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}"],
+  ["digitalocean_token", "(?<![A-Za-z0-9_-])do[opr]_v1_[a-f0-9]{64}"],
+  ["openai_service_key", "(?<![A-Za-z0-9_-])sk-svcacct-[A-Za-z0-9_-]{20,}"],
+  ["slack_app_token", "(?<![A-Za-z0-9_-])xapp-[0-9]-[A-Za-z0-9-]{20,}"],
+  // With a digit, so that an ordinary name that begins `npg_` is not one.
+  ["neon_password", "(?<![A-Za-z0-9_-])npg_(?=[A-Za-z]{0,64}[0-9])[A-Za-z0-9]{12,}"],
+];
+
+/**
+ * The name of the first key shape in the text that stops publishing, or null. Never returns or keeps any of the text. A token of the four token patterns is
+ * `platform_token`.
+ */
+export function publishKeyShape(text: string): string | null {
+  for (const source of TOKEN_SHAPE_PATTERN_SOURCES) if (replaceChunked(text, source, "g", REDACTED) !== text) return "platform_token";
+  for (const shape of TELEMETRY_SHAPES) {
+    if (!refusesPublish(shape.name)) continue;
+    const read = readFor(shape.name, text);
+    const source = shape.name === "gh_token_env" ? PUBLISH_GH_TOKEN : shape.source;
+    if (replaceChunked(read, source, shape.flags, REDACTED, shape.prose) !== read) return shape.name;
+  }
+  for (const [name, source] of PUBLISH_ONLY_SHAPES) if (replaceChunked(text, source, "g", REDACTED) !== text) return name;
+  return null;
+}
+
 /** Redact every substring matching a known credential shape, regardless of
  * whether its exact value was ever captured as a "known secret". */
 export function redactShapes(text: string): string {

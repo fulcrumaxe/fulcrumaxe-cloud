@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { scanPlanePush, MAX_SCAN_BYTES, type PlanePushInput } from "../../src/planePush/planePush.js";
 import { gitCommitSource } from "../../src/planePush/planePushGit.js";
+import { publishKeyShape } from "../../src/redact.js";
 import { assertSafeLocalConfig } from "../../src/planePush/planePushTransport.js";
 
 /**
@@ -32,6 +33,7 @@ const rules: Record<string, string> = { "rules/ids.txt": RULES, "rules/plan.json
 
 function scan(base: string, head: string, over: Partial<PlanePushInput> = {}) {
   return scanPlanePush({
+    keyShape: publishKeyShape,
     overlay: ["docs/ops/"],
     ruleFiles: { identifierRules: "rules/ids.txt", planData: "rules/plan.json" },
     readRuleFile: async (p) => (p in rules ? new TextEncoder().encode(rules[p]) : null),
@@ -172,6 +174,7 @@ describe("hostile repository state", () => {
     const baseSha = c("base");
     const scanIn = (head: string, repoDir = d) =>
       scanPlanePush({
+        keyShape: publishKeyShape,
         overlay: ["docs/ops/"],
         ruleFiles: { identifierRules: "rules/ids.txt" },
         readRuleFile: async (p) => (p === "rules/ids.txt" ? new TextEncoder().encode(RULES) : null),
@@ -290,6 +293,7 @@ describe("hostile repository state", () => {
   };
   const scanRange = (t: ReturnType<typeof repo>, head: string, base: string) =>
     scanPlanePush({
+      keyShape: publishKeyShape,
       overlay: ["docs/ops/"],
       ruleFiles: { identifierRules: "rules/ids.txt" },
       readRuleFile: async (p) => (p === "rules/ids.txt" ? new TextEncoder().encode(RULES) : null),
@@ -399,6 +403,7 @@ describe("hostile repository state", () => {
     t.w("src/crlf.ts", "const h = 'x';\r\nconst n = secret-host\r\nconst z = 1;\r\n");
     const head = t.c("crlf");
     const r = await scanPlanePush({
+      keyShape: publishKeyShape,
       overlay: ["docs/ops/"],
       ruleFiles: { identifierRules: "rules/ids.txt" },
       readRuleFile: async () => new TextEncoder().encode("=== FORBIDDEN_PATTERNS_START ===\nsecret-host[^a-z]\n=== FORBIDDEN_PATTERNS_END ===\n"),

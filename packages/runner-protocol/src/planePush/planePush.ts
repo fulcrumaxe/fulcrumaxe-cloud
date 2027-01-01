@@ -243,6 +243,11 @@ export interface PlanePushInput {
    * (the overlay matcher's grammar). Everything else, overlay paths included, is refused as in the default mode.
    */
   export?: { binaryGlobs: readonly string[]; secretShaped: (line: string) => boolean };
+  /**
+   * The name of the key shape a text holds, or null: refused in every mode, in added lines and in file names. Supplied by the caller, so this module stays
+   * pure; the push route always passes `publishKeyShape`.
+   */
+  keyShape: (text: string) => string | null;
 }
 
 export interface PlanePushResult {
@@ -541,6 +546,7 @@ export function scanText(
 const decoder = new TextDecoder("utf-8");
 
 export async function scanPlanePush(input: PlanePushInput): Promise<PlanePushResult> {
+  const { keyShape } = input;
   const all: Refusal[] = [];
   const scans: PlanePushResult["scans"] = { identifierRules: "not_declared", planData: "not_declared", files: 0, addedLines: 0 };
   let scanned: PlanePushResult["scanned"];
@@ -617,7 +623,13 @@ export async function scanPlanePush(input: PlanePushInput): Promise<PlanePushRes
       if (collides.has(ordinal)) refuse({ kind: "malformed_path", path: `changed path #${ordinal + 1}`, message: `changed path #${ordinal + 1} has the same name as another changed path after normalisation` });
       // A name that matches an identifier rule is never echoed: the file is named by its ordinal in the change list.
       const nameRule = identifier?.rules.find((r) => ruleHits(r.rx, c.path));
-      const shown = nameRule || collides.has(ordinal) ? `changed path #${ordinal + 1}` : c.path;
+      // A name that holds a key shape is not echoed either, and publishing it is refused like the same text in a file.
+      const nameKey = keyShape(c.path);
+      const shown = nameRule || nameKey !== null || collides.has(ordinal) ? `changed path #${ordinal + 1}` : c.path;
+      if (nameKey !== null && !c.deleted && !c.existedAtBase) {
+        refuse({ kind: "secret_shaped", path: shown, rule: nameKey, message: `${shown} has a name that holds a key shape (${nameKey})` });
+        continue;
+      }
       if (nameRule && !c.deleted && !c.existedAtBase) {
         refuse({ kind: "identifier_hit", path: shown, rule: nameRule.key, message: `${shown} has a name that matches ${nameRule.key}` });
         continue;
@@ -656,16 +668,17 @@ export async function scanPlanePush(input: PlanePushInput): Promise<PlanePushRes
         // An allowed binary still gets its printable runs (8 or more printable ASCII bytes, like `strings`) checked: one NUL byte must not let text through.
         scans.files++;
         const hit = new Set<string>();
+        const keys = new Set<string>();
         const latin = Buffer.from(blob).toString("latin1");
         const runs = [...(latin.match(PRINTABLE_RUN) ?? [])];
         for (const rx of WIDE_RUNS) for (const w of latin.match(rx) ?? []) runs.push(w.replace(/\x00/g, ""));
         for (const run of runs) {
           for (const r of identifier?.rules ?? []) if (!hit.has(r.key) && ruleHits(r.rx, run)) hit.add(r.key);
-          if (input.export?.secretShaped(run)) hit.add("secret_shaped");
+          const key = input.export?.secretShaped(run) ? "secret_shaped" : keyShape(run);
+          if (key !== null) keys.add(key);
         }
-        for (const rule of hit) {
-          refuse(rule === "secret_shaped" ? { kind: "secret_shaped", path: shown, rule, message: `${shown} (printable text in a binary file) matches secret_shaped` } : { kind: "identifier_hit", path: shown, rule, message: `${shown} (printable text in a binary file) matches ${rule}` });
-        }
+        for (const rule of hit) refuse({ kind: "identifier_hit", path: shown, rule, message: `${shown} (printable text in a binary file) matches ${rule}` });
+        for (const rule of keys) refuse({ kind: "secret_shaped", path: shown, rule, message: `${shown} (printable text in a binary file) matches ${rule}` });
         continue;
       }
       scans.files++;
@@ -682,12 +695,12 @@ export async function scanPlanePush(input: PlanePushInput): Promise<PlanePushRes
           if (ruleHits(r.rx, lines[n - 1] ?? "") || ruleHits(r.rx, rawLines[n - 1] ?? "")) refuse({ kind: "identifier_hit", path: shown, line: n, rule: r.key, message: `${shown}:${n} matches ${r.key}` });
         }
       }
-      if (input.export) {
-        for (const n of added) {
-          const raw = rawLines[n - 1] ?? "";
-          const line = lines[n - 1] ?? "";
-          if (input.export.secretShaped(raw) || input.export.secretShaped(line)) refuse({ kind: "secret_shaped", path: shown, line: n, rule: "secret_shaped", message: `${shown}:${n} matches secret_shaped` });
-        }
+      // A key in an added line is refused in every mode, before anything leaves: once pushed it is public. Export keeps the redactor's whole list.
+      for (const n of added) {
+        const raw = rawLines[n - 1] ?? "";
+        const line = lines[n - 1] ?? "";
+        const key = input.export && (input.export.secretShaped(raw) || input.export.secretShaped(line)) ? "secret_shaped" : keyShape(line);
+        if (key !== null) refuse({ kind: "secret_shaped", path: shown, line: n, rule: key, message: `${shown}:${n} matches ${key}` });
       }
       if (plan) {
         const seen = new Set<string>();

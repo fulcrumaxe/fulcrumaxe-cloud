@@ -43,7 +43,8 @@ import { openPrStopSentence } from './baseSync.js';
 import { STACKED_MERGED_OFF_MAIN, STACKED_MERGED_OFF_MAIN_SENTENCE } from './stackedMerge.js';
 import { NO_CHANGE_CLOSE_REF_PREFIX, NO_CHANGE_FAILURE_CODE, WAITS_CLOSE_REF_PREFIX, noChangeReason, noChangeSentence, waitsSentence } from './noChange.js';
 import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, stillRedSentence, type Objection } from './fixStuck.js';
-import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
+import { KEY_ADVICE, KEY_REFUSAL_KIND, publishScanHaltSentence, republishFailedReason, scanRefusalPlaces } from '../repos/publicChangeCopy.js';
+import type { PlaneRefusalEntry } from '../repos/planePushRecord.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
@@ -1223,13 +1224,18 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       // The update of the public pull request was refused or failed: the newest finished attempt on the item's push record stored why, as a closed code. Only a code with fixed words is shown.
       if (rebuildStop?.code === REPUBLISH_FAILED) {
         const stored = (
-          await client.query<{ outcome: string | null }>(
-            `SELECT a.outcome FROM plane_push_attempts a JOIN plane_pushes p ON p.account_id = a.account_id AND p.id = a.plane_push_id
+          await client.query<{ outcome: string | null; refusals: PlaneRefusalEntry[] }>(
+            `SELECT a.outcome, p.refusals FROM plane_push_attempts a JOIN plane_pushes p ON p.account_id = a.account_id AND p.id = a.plane_push_id
               WHERE p.work_item_id = $1::uuid AND a.finished_at IS NOT NULL ORDER BY a.created_at DESC, a.attempt_no DESC LIMIT 1`,
             [workItemId],
           )
-        ).rows[0]?.outcome;
-        republishReason = republishFailedReason(stored);
+        ).rows[0];
+        republishReason = republishFailedReason(stored?.outcome);
+        // A key in the update: the places are named, since a person has to take it out (no automatic round follows a refused update).
+        const keys = stored?.outcome === 'scan_refused' ? stored.refusals.filter((r) => r.kind === KEY_REFUSAL_KIND) : [];
+        if (republishReason !== null && keys.length > 0) {
+          republishReason = { ...republishReason, text: `${republishReason.text}: ${scanRefusalPlaces(keys, false)}. ${KEY_ADVICE.replace(/\.$/, '')}` };
+        }
       }
       // C88 section 3: a build parked at a run limit shows the fixed sentence of its refused_by (or "Needs your attention" for one this code does not know).
       const contStopSentence = continuationStopSentence(rebuildStop?.code, rebuildStop?.reasons);

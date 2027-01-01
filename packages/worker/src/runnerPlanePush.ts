@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { TIP_PUBLISH_CAPABILITY, type StopReason } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { RESTAMPABLE, PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, pairingDigest, readPlanePush, recordUpdatedHead, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlaneRefusalEntry, type PlanePushOutcomeState, type PlanePushRow } from "@fx/core/src/repos/planePushRecord.js";
+import { RESTAMPABLE, PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, pairingDigest, readPlanePush, recordUpdateKeyRefusals, recordUpdatedHead, recordVerifiedOutcome,UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlaneRefusalEntry, type PlanePushOutcomeState, type PlanePushRow } from "@fx/core/src/repos/planePushRecord.js";
 import { RUNNER_REPLACE_ROUND_KIND, insertRunEvent, recordChildCodePullRequest } from "@fx/runner";
 import { PLANE_PUSH_REPORT_CODES } from "@fx/runner-cloud";
 import { CHILD_BODY_CLOSING_CODE, buildPlanePushText, prFooterSkipReason } from "@fulcrumaxe/runner-protocol/planePushText";
@@ -615,6 +615,7 @@ export function createRunnerPlanePushFacade(runnerPool: Pool, deps: RunnerPlaneP
             const code = input.outcome.state === "no_public_change" ? REPUBLISH_NO_CHANGE : input.outcome.code === "public_branch_moved" ? REPUBLISH_BRANCH_MOVED : input.outcome.code === "public_tip_moved" ? REPUBLISH_TIP_MOVED : input.outcome.code === REPUBLISH_BASE_MISSING ? REPUBLISH_BASE_MISSING : REPUBLISH_FAILED;
             // D#598 P1g-3a-3: the round a person's Replace started is recorded under the Replace form of the code (the cloud's marker on the run decides), which spends the answer.
             const wrote = await recordRepublishRefusal(client, { accountId: input.accountId, workItemId: found.row.workItemId }, { code, prNumber: null, moveToNeedsPerson: true, attempt: input.runId });
+            await recordUpdateKeyRefusals(client, input.accountId, found.row.id, input.outcome.state === "refused" ? input.outcome.refusals : []);
             recorded = true;
             // The question again: a lease that failed at the push, and a Replace round that ended without a landed update (nothing else would put the person back at it).
             if (wrote === REPUBLISH_BRANCH_MOVED || REPLACE_ROUND_CODES.includes(wrote)) leaseFailedFor = found.row.workItemId;

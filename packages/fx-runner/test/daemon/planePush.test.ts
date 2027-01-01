@@ -261,6 +261,18 @@ describe("a paired run ends with a public pull request (C4 acceptance 13, 15, 20
     expect(Date.now() - t0).toBeLessThan(30_000);
   });
 
+  it("a key in the change is refused on the runner before anything is pushed; the report names file, line and kind, and neither it nor a line holds the key", { timeout: REAL_GIT_TEST_TIMEOUT }, async () => {
+    const key = ["sk", "live", "51Nw0rdInvented0000"].join("_"); // made up, put together from parts
+    const head = runWith({ "src/pay.ts": `export const a = 1;\nexport const key = "${key}";\n` });
+    const before = branches();
+    const h = harness();
+    await h.run(head);
+    expect(branches()).toBe(before);
+    expect(h.events).not.toContain("push");
+    expect(last(h.reports)).toMatchObject({ phase: "refused", code: "scan_refused", refusals: [{ kind: "secret_shaped", place: "src/pay.ts:2", rule_key: "stripe_key" }] });
+    expect(JSON.stringify([h.reports, h.lines])).not.toContain(key);
+  });
+
   it("asks the cloud for the pairing exactly twice, the second after the scan and before the push, and reports each phase in order", { timeout: REAL_GIT_TEST_TIMEOUT }, async () => {
     const h = harness();
     await h.run(runWith(ITEM));

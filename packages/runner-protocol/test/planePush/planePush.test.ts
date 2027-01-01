@@ -13,6 +13,7 @@ import {
   type ChangedPath,
   type PlanePushInput,
 } from "../../src/planePush/planePush.js";
+import { publishKeyShape } from "../../src/redact.js";
 
 /**
  * The pure pre-push scan, against an in-memory commit view. The git adapter has
@@ -43,6 +44,7 @@ function file(path: string, text: string, over: Partial<ChangedPath> = {}): { ch
 
 function input(files: Array<{ change: ChangedPath; blob: Uint8Array }>, over: Partial<PlanePushInput> = {}, rules: Record<string, string> = {}): PlanePushInput {
   return {
+    keyShape: publishKeyShape,
     overlay: ["docs/ops/", ".team/**", "private.txt"],
     readRuleFile: async (p) => (p in rules ? enc(rules[p] as string) : null),
     source: { changes: async () => files.map((f) => f.change), readBlob: async (i) => files[i]?.blob ?? new Uint8Array() },
