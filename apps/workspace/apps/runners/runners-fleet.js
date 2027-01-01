@@ -670,6 +670,9 @@ const FULL = (where) => "That size isn't available in " + where + " right now. C
 const CREATE_BY_CODE = (where) => ({
   workspaces_not_set: "New servers can't be made here yet: the Workspaces download isn't set up.",
   workspaces_details_needed: "Fill in the number of people and the sign-in code.",
+  licence_needed: "This account has no licence for a new server. Servers you already have keep working, and you can delete them.",
+  licence_people: "This account's licence doesn't include that many people. Choose a smaller number.",
+  licence_servers: "Every server this account's licence includes is in use. Delete a server to make another.",
   public_address_not_yet: "A public address isn't available here yet. Choose Private only.",
   tunnel_not_set: "A public address isn't set up here yet. Choose Private only.",
   public_address_failed: "The public address couldn't be made, so no server was kept. Close this and try again.",
@@ -854,6 +857,7 @@ export const CLEAN_REFUSALS = new Set([
   "hetzner_unauthorized", "hetzner_forbidden", "hetzner_resource_limit_exceeded", "hetzner_resource_unavailable", "hetzner_placement_error", "hetzner_invalid_input", "hetzner_uniqueness_error", "hetzner_not_found",
   "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found",
   "workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed", "public_address_full", "public_address_account_full", "public_address_daily_limit",
+  "licence_needed", "licence_people", "licence_servers",
 ]);
 
 /**

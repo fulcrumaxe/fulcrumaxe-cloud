@@ -6,8 +6,9 @@ import { ScalewayError, createScalewayClient, createScalewayProvider, mulDecimal
 import { hetznerFakeOptions } from "./hetznerFake.js";
 import { scalewayFakeOptions } from "./scalewayFake.js";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
-import { publicAddressAccountFull, publicAddressDailyLimit, publicAddressLimits, PUBLIC_ADDRESS_FULL_MESSAGE, WORKSPACES_MIN_MEMORY_GB,WORKSPACES_NOTICE, getsWorkspaces, requireEntitledToServer, requireWorkspacesCreate, tunnelSettings, type NetworkKind, type WorkspacesInput } from "./workspaces.js";
+import { publicAddressAccountFull, publicAddressDailyLimit, publicAddressLimits, PUBLIC_ADDRESS_FULL_MESSAGE, WORKSPACES_MIN_MEMORY_GB,WORKSPACES_NOTICE, getsWorkspaces, requireWorkspacesCreate, tunnelSettings, type NetworkKind, type WorkspacesInput } from "./workspaces.js";
 import { addressNext, orderTimesToday, recordOrders } from "./addressCount.js";
+import { licenceForNewServer } from "./licence.js";
 import { TunnelError, certificateRoom, hostsOf, makeTunnel,netName, orderCertificate, refusesOrder, removeTunnel,tunnelHome, tunnelNames, type TunnelConfig, type TunnelHome } from "./tunnel.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, withScalewayCredential, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
@@ -662,7 +663,6 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
   const workspaces = getsWorkspaces();
   if (!forgeIntake.open && !workspaces) throw new ApiError(409, FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE);
   const forWorkspaces = workspaces ? requireWorkspacesCreate(input.workspaces) : null;
-  if (workspaces) await requireEntitledToServer(ctx.principal);
   // One create per account at a time, whatever the key: a reload or a second tab has lost the first key. The per-key lock above is already held, so a retry with the same key
   // has been answered by the lookup above and never gets here. This one does not wait, and it is held (on the same transaction) for as long as the per-key lock.
   const got = await lock.query<{ got: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS got", [`machine-server-create-account:${accountId}`]);
@@ -673,6 +673,8 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
     `SELECT 1 FROM managed_servers WHERE account_id = $1 AND status = 'creating' AND provider_server_id IS NULL AND idempotency_key IS DISTINCT FROM $2 AND created_at > now() - interval '${CREATING_WINDOW}' LIMIT 1`,
     [accountId, input.idempotencyKey])).rowCount);
   if (busy) throw new ApiError(409, "server_creating", SERVER_CREATING);
+  // D#6: a new Workspaces server needs a licence with a free place. Asked here, under the account's create lock, so that two creates can't take the same place.
+  const licenceId = forWorkspaces === null ? null : await withTenant(ctx.pool, accountId, userId, (c) => licenceForNewServer(c, accountId, forWorkspaces.input.people));
   const origin = machineServerDeps.getOrigin();
   if (origin === undefined || origin === "") throw new ApiError(503, "not_configured", "Hetzner Cloud servers are not available right now");
 
@@ -762,10 +764,10 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
             if ((await cl.query("SELECT 1 FROM accounts WHERE id = $1 AND deletion_requested_at IS NOT NULL", [accountId])).rowCount) throw new DeletionPendingError();
           }
           await cl.query(
-            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256, net_kind, net_domain, net_account_id, net_zone_id, net_hosts)
-             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15, $16, $17, $18, $19, $20)`,
+            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256, net_kind, net_domain, net_account_id, net_zone_id, net_hosts, licence_id)
+             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15, $16, $17, $18, $19, $20, $21)`,
             // The SSH key the server is made with is kept on its row, so an unpark adds the same one.
-            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256, forWorkspaces?.input.network ?? null, tunnel?.domain ?? null, home?.accountId ?? null, home?.zoneId ?? null, home?.hosts ?? null],
+            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256, forWorkspaces?.input.network ?? null, tunnel?.domain ?? null, home?.accountId ?? null, home?.zoneId ?? null, home?.hosts ?? null, licenceId],
           );
         });
         made.serverRowId = serverId;

@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "gen-openapi": "tsx scripts/gen-openapi.ts",
     "seed-dev": "tsx scripts/seed-dev.ts",
-    "write-off-addresses": "tsx scripts/write-off-public-addresses.ts"
+    "write-off-addresses": "tsx scripts/write-off-public-addresses.ts",
+    "machine-licence": "tsx scripts/machine-licence.ts"
   },
   "dependencies": {
     "@fulcrumaxe/runner-protocol": "workspace:*",
