@@ -6,7 +6,7 @@ import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/ad
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourList.js";
-import { judgeRunPartClaims, readClosingState, readContainedNext, readLookDue, readNamedParts, readPartContext, recordPartsContained, type PartContext } from "@fx/core/src/work-items/partContext.js";
+import { judgeRunPartClaims, readClosingState, readContainedNext, readLookDue, readNamedParts, readPartContext, readPublishedWithParts, recordPartsContained, type PartContext } from "@fx/core/src/work-items/partContext.js";
 import { BASE_SYNC_UNAVAILABLE } from "@fx/core/src/work-items/baseSync.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
@@ -1917,12 +1917,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // Read here, not by the pipeline's loader: it is the worker that holds the run records this comes from.
     const scanFixPending = (await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId))) !== null;
     const baseFixPending = await withTenant(runnerPool, who.accountId, (client) => readBaseFixDue(client, who.accountId, who.workItemId));
-    // A part that has passed review and is owed a look, whatever started this run: a merge of the named part, a released limit, a person's press. Not in a
-    // paired repository, where the look is not had here and a new head is reviewed as any other.
-    const partLookPending = await withTenant(runnerPool, who.accountId, async (client) =>
-      (await client.query(
-        `SELECT 1 FROM work_items w WHERE w.account_id = $1 AND w.id = $2 AND w.stage = 'review_passed'
-            AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.account_id = w.account_id AND p.repo_id = w.repo_id)`, [who.accountId, who.workItemId])).rows.length > 0 && (await readLookDue(client, who.accountId, who.workItemId)));
+    // A part that has passed review and is owed a look, whatever started this run: a merge of the named part, a released limit, a person's press. In a paired
+    // repository only once the public pull request shows a head that holds what merged; until then a new head is reviewed as any other.
+    const partLookPending = await withTenant(runnerPool, who.accountId, async (client) => {
+      const { rows } = await client.query<{ paired: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.account_id = w.account_id AND p.repo_id = w.repo_id) AS paired
+           FROM work_items w WHERE w.account_id = $1 AND w.id = $2 AND w.stage = 'review_passed'`, [who.accountId, who.workItemId]);
+      if (!rows[0] || (rows[0].paired && !(await readPublishedWithParts(client, who.accountId, who.workItemId)))) return false;
+      return readLookDue(client, who.accountId, who.workItemId);
+    });
     return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}), ...(partLookPending ? { partLookPending } : {}) } };
   }
 
@@ -1994,6 +1997,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
    * merge; a pass on this head that does not count) and the merge gate holds.
    */
   async function advanceClosingCheck(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "look" | "held" | "unsynced" | "unanswered"> {
+    // A part that merged while GitHub was asked is not in what was written down. It is asked about too before anybody is called, a few times at most.
+    for (let look = 1; ; look++) {
+      const answer = await closingCheckOnce(who, input);
+      if (answer !== "moved") return answer;
+      if (look === 3) return "held";
+    }
+  }
+
+  async function closingCheckOnce(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "look" | "held" | "unsynced" | "unanswered" | "moved"> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId)) return "none";
     const found = await withTenant(runnerPool, who.accountId, async (client) => {
       const state = await readClosingState(client, who.accountId, who.workItemId);
@@ -2001,21 +2013,28 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       const r = await client.query<{ id: string; gh_owner: string; gh_name: string }>(
         `SELECT r.id, r.gh_owner, r.gh_name FROM work_items w JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id
           WHERE w.id = $2 AND w.account_id = $1 AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.repo_id = w.repo_id AND p.account_id = w.account_id)`, [who.accountId, who.workItemId]);
+      // A paired repository: the private branch is brought up to date and published by `lookUpdate` (planePublish.ts), which records that the head holds what
+      // merged. The one look comes once the public pull request shows exactly that private head.
+      const shown = r.rows.length === 0 && (await readPublishedWithParts(client, who.accountId, who.workItemId, input.headSha));
       // Read before anything is asked of GitHub: only these are written down for the head, whatever merges meanwhile.
-      return { state, repo: r.rows[0] ?? null, named: await readNamedParts(client, who.accountId, who.workItemId) };
+      return { state, repo: r.rows[0] ?? null, shown, named: await readNamedParts(client, who.accountId, who.workItemId) };
     });
     if (found.state === "none") return "none";
-    if (!found.repo) return "held";
+    if (!found.repo) return found.shown ? "look" : "held";
     const repo = { id: found.repo.id, owner: found.repo.gh_owner, name: found.repo.gh_name };
     const named = found.named ?? null;
     const holding = () =>
       withTenant(runnerPool, who.accountId, async (client) => {
         if (named !== null) await recordPartsContained(client, who.accountId, who.workItemId, input.headSha, input.prNumber, named.keys);
         if ((await readClosingState(client, who.accountId, who.workItemId)) === "none") return "none" as const;
-        return readContainedNext(client, who.accountId, who.workItemId, input.headSha);
+        const next = await readContainedNext(client, who.accountId, who.workItemId, input.headSha);
+        if (next !== "held") return next;
+        const now = await readNamedParts(client, who.accountId, who.workItemId);
+        return now !== null && now.keys.join() !== named?.keys.join() ? ("moved" as const) : next;
       });
     // A comparison answers with the changes between two commits, which the platform never reads for a repository whose code stays on the customer's machine.
     const source = await pullRequestSource(who.accountId, who.workItemId);
+    let refuted = false;
     if (named?.pulls &&deps.fixHeads?.holdsPulls &&source.executionMode !== "runner_local" && source.prExecutionMode !== "runner_local") {
       let holds: boolean;
       try {
@@ -2025,6 +2044,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         return "unanswered";
       }
       if (holds) return holding();
+      refuted = true;
     }
     const sync = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo, pr: { number: input.prNumber, branch: input.branch }, liveHead: input.headSha, moveToNeedsPerson: false, attempt: `closing:${input.headSha}`, quiet: true });
     if (!sync.ok) return sync.reason === BASE_SYNC_UNAVAILABLE ? "unanswered" : "unsynced";
@@ -2032,6 +2052,12 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // "Up to date" is said of the branch as it is now: it is written down for this head only if the branch is still there.
     const live = await deps.fixHeads?.privateHead?.({ repo, branch: input.branch }).catch(() => null);
     if (live !== input.headSha) return live ? "unsynced" : "unanswered";
+    // It is the pull request's own base that was looked at. After GitHub said a part is not in the head, or where that base is not the default branch, it says
+    // nothing about the parts: nothing is written down, and the gate calls a person (a part that merged meanwhile is asked about first).
+    if (refuted || sync.ownBase === true) {
+      const now = await withTenant(runnerPool, who.accountId, (client) => readNamedParts(client, who.accountId, who.workItemId));
+      return now !== null && now.keys.join() !== named?.keys.join() ? "moved" : "held";
+    }
     return holding();
   }
 

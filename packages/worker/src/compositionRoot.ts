@@ -77,9 +77,9 @@ import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runne
 import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
 import { gateRestackStart, restartHeldRestacks } from "./restackHeld.js";
 import { releaseHeldStarts } from "./heldStarts.js";
-import { createHeldArmScan, createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
+import { createDuePartScan, createHeldArmScan, createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { SIBLING_ENTRY } from "./siblingConflictWake.js";
+import { SIBLING_ENTRY, requestSiblingAdvance } from "./siblingConflictWake.js";
 import { stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
 import { createRunActionFacade, type RunActionFacade } from "./runActions.js";
@@ -621,7 +621,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     // D#6 PUBLIC-MERGE PR2b: the merge-order store, over the same login.
     const planeMerge = createRunnerPlaneMergeStore(pools.runnerPool);
     // D#598 P1f-5b: the sandbox publish step and "Try the push again". The pool, the port and the proxy-only policy are the worker's own.
-    const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, askGate: async (i) => { await reaskMergeGate(pools.runnerPool, { startAdvance }, { accountId: i.accountId, workItemId: i.workItemId, publishedHead: i.publicHead }); }, pipelineOn: (accountId: string) => surfaceOnFor(pools.platformOpsPool, accountId, "pipeline"),networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
+    const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, askGate: async (i) => { await reaskMergeGate(pools.runnerPool, { startAdvance }, { accountId: i.accountId, workItemId: i.workItemId, publishedHead: i.publicHead }); }, askLook: async (i) => { await requestSiblingAdvance(pools.runnerPool, { startAdvance }, { accountId: i.accountId, workItemId: i.workItemId, prNumber: i.prNumber, merged: { repoFullName: i.codeRepo, prNumber: i.mergedPr }, partLook: true, lookHead: i.privateHead }); }, pipelineOn:(accountId: string) => surfaceOnFor(pools.platformOpsPool, accountId, "pipeline"),networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
     // Restack (restack.ts): a refused stacked piece takes its merged parent in with nobody pressing (the default branch was pushed), and on "Try the push again".
     const restackDeps = { startAdvance, approval: (client: PoolClient, accountId: string, workItemId: string) => stageApprovalGate(client, accountId, workItemId, SIBLING_ENTRY) };
     const unpressedRestack = gateRestackStart(pools.runnerPool, restackDeps);
@@ -654,7 +654,14 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       for (const arm of arms) await disarmHeld({ pool: pools.runnerPool, openGitHub: openArm }, arm);
     };
     const heldArmScan = createHeldArmScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
+    const duePartScan = createDuePartScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
     const sweepHeldArms = async (): Promise<void> => {
+      // The same backstop slot: held parts whose look is due and that no delivery will start any more. One review per reviewed head (the claim).
+      for (const { accountId, workItemId, prNumber, merged } of await duePartScan()) {
+        await requestSiblingAdvance(pools.runnerPool, { startAdvance }, { accountId, workItemId, prNumber, merged, partLook: true }).catch(() =>
+          // fx-swallow-ok: a fixed-code line; the next pass asks again
+          console.warn(JSON.stringify({ event: "sibling_conflict_wake.sweep_failed", work_item_id: workItemId })));
+      }
       if (openArm) await disarmAll(await heldArmScan());
     };
     const wakeMergeGate: GateReask["wakeMergeGate"] = async (input) => {

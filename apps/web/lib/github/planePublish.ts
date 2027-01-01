@@ -61,7 +61,7 @@ export function createPlanePublishPorts(env: NodeJS.ProcessEnv = process.env): N
         await Promise.allSettled(opened.map((h) => h.close?.()));
       }
     },
-    mainCarries: async ({ repo, publicRepoId, codeRepo, overlayGlobs, tip, accountId, prNumber }) => {
+    mainCarries: async ({ repo, publicRepoId, codeRepo, overlayGlobs, tip, accountId, prNumber, at }) => {
       const [owner, name] = codeRepo.split("/") as [string, string];
       const opened: Array<{ close?: () => Promise<void> }> = [];
       try {
@@ -69,7 +69,7 @@ export function createPlanePublishPorts(env: NodeJS.ProcessEnv = process.env): N
         opened.push(privateHttp);
         const publicHttp = await openInstallationHttp("plane_parity", { repoId: publicRepoId, owner, name });
         opened.push(publicHttp);
-        return await mainCarries({ privateHttp, publicHttp, pairing: { privateRepo: { owner: repo.owner, name: repo.name }, publicRepo: { owner, name }, overlayGlobs }, tip, publicPull: () => hosted.pullRequestBase({ accountId, codeRepo, number: prNumber }) });
+        return await mainCarries({ privateHttp, publicHttp, pairing: { privateRepo: { owner: repo.owner, name: repo.name }, publicRepo: { owner, name }, overlayGlobs }, tip, ...(at === undefined ? {} : { at }), publicPull:() => hosted.pullRequestBase({ accountId, codeRepo, number: prNumber }) });
       } finally {
         await Promise.allSettled(opened.map((h) => h.close?.()));
       }

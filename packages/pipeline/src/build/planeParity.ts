@@ -188,7 +188,7 @@ export async function computePlaneParity(input: PlaneParityInput): Promise<Plane
  * many first parents back from the merge commit as the pull request has commits: that many a rebase merge adds, and for a squash it only asks about more paths, which errs towards "not yet". On each path private main has what the merge commit has, or what public main has now where that is no longer the content from before. `mainHoldsChange` cannot say this,
  * because it counts a path where public already has the change. A merge that changed nothing has arrived. False also when it cannot be told. At most MAX_PARITY_CALLS reads.
  */
-export async function mainCarries(input: Pick<PlaneParityInput, "privateHttp" | "publicHttp" | "pairing" | "deadline" | "now" | "limits"> & { tip: string; publicPull(): Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string; mergeSha?: string; commits?: number } | null> }): Promise<boolean> {
+export async function mainCarries(input: Pick<PlaneParityInput, "privateHttp" | "publicHttp" | "pairing" | "deadline" | "now" | "limits"> & { tip: string; /** A private commit to judge instead of the default branch's tip. */ at?: string; publicPull():Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string; mergeSha?: string; commits?: number } | null> }): Promise<boolean> {
   const overlay = compileOverlay(input.pairing.overlayGlobs);
   if ("error" in overlay || !SHA40.test(input.tip)) return false;
   const { tipOf, readTree, historyOf } = parityReads(input);
@@ -213,8 +213,9 @@ export async function mainCarries(input: Pick<PlaneParityInput, "privateHttp" | 
       }
       if (from === pr.mergeSha) return false;
     }
-    const privateTip = await tipOf(input.privateHttp, privateRepo, "private");
-    const before = await readTree(input.publicHttp, publicRepo, from, "public");
+    if (input.at !== undefined && !SHA40.test(input.at)) return false;
+    const privateTip = input.at ?? (await tipOf(input.privateHttp, privateRepo, "private"));
+    const before =await readTree(input.publicHttp, publicRepo, from, "public");
     const after = await readTree(input.publicHttp, publicRepo, pr.mergeSha, "public");
     const ours = await readTree(input.privateHttp, privateRepo, privateTip, "private");
     const theirs = publicTip === pr.mergeSha ? after : await readTree(input.publicHttp, publicRepo, publicTip, "public");

@@ -4,9 +4,11 @@ import { PUBLISH_ATTEMPT_LIMIT } from "@fx/core/src/repos/planePushRecord.js";
 import { REFUSED_UPDATE_SQL, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT } from "@fx/core/src/repos/refusedUpdate.js";
 import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
+import { readLookDue } from "@fx/core/src/work-items/partContext.js";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
 import { PUBLISH_LOST_AFTER_MS, WAKE_RETRY_CODES } from "./planePublish.js";
 import { heldArms } from "./holdDisarm.js";
+import { readDueParts } from "./siblingConflictWake.js";
 
 /**
  * Which refused publishes are worth looking at after a main branch moved on. These are only the lists: what may actually be pushed is decided item by item in
@@ -32,11 +34,30 @@ const UPDATE_CANDIDATE_SQL = `FROM plane_pushes p JOIN work_items w ON w.account
     AND (SELECT count(*) FROM run_events e WHERE e.account_id = p.account_id AND e.run_id = ru.build_run AND e.kind = $4) < $5`;
 const updateArgs = (accountId: string): unknown[] => [accountId, WAKE_WINDOW_DAYS, TERMINAL_WORK_ITEM_STAGES, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT];
 
-/** The refused items of one repository, oldest refusal first; then those with a refused update. */
+/**
+ * Planned parts of paired repositories whose one look is due: passed review, the public pull request open, and everything each left a point to merged. That merge
+ * is in the public repository, so it is the push of the private default branch (and the backstop) that finds them here (`lookUpdate` in planePublish.ts).
+ */
+async function pairedDueParts(c: PoolClient, accountId: string, repoId: string | null = null): Promise<Array<{ id: string; repo_id: string }>> {
+  const { rows } = await c.query<{ id: string; repo_id: string }>(
+    `SELECT w.id, w.repo_id FROM work_items w
+       JOIN plane_pushes p ON p.account_id = w.account_id AND p.work_item_id = w.id AND p.repo_id = w.repo_id AND p.state = 'pr_opened' AND p.managed_by_person_at IS NULL
+       JOIN repo_pairing g ON g.account_id = w.account_id AND g.repo_id = w.repo_id AND lower(g.code_repo) = lower(p.code_repo)
+      WHERE w.account_id = $1 AND ($2::uuid IS NULL OR w.repo_id = $2) AND w.parent_id IS NOT NULL AND w.stage = 'review_passed' AND w.halted_at IS NULL AND w.provenance = 'internal'
+      ORDER BY w.created_at, w.id`,
+    [accountId, repoId],
+  );
+  const due: Array<{ id: string; repo_id: string }> = [];
+  for (const r of rows) if (await readLookDue(c, accountId, r.id)) due.push(r);
+  return due;
+}
+
+/** The refused items of one repository, oldest refusal first; then those with a refused update, and the paired parts whose look is due. */
 export async function refusedPublishItems(pool: Pool, input: { accountId: string; repoId: string }): Promise<string[]> {
   const rows = await withTenant(pool, input.accountId, async (c) => [
     ...(await c.query<{ id: string }>(`SELECT w.id ${CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY p.updated_at, w.id LIMIT $7`, [...candidateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
     ...(await c.query<{ id: string }>(`SELECT w.id ${UPDATE_CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY ru.finished_at, w.id LIMIT $7`, [...updateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
+    ...(await pairedDueParts(c, input.accountId, input.repoId)),
   ]);
   return [...new Set(rows.map((r) => r.id))].slice(0, WAKE_LIST_LIMIT);
 }
@@ -69,8 +90,13 @@ export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerP
   return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) => {
     const first = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows;
     const updates = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${UPDATE_CANDIDATE_SQL}`, updateArgs(accountId))).rows;
-    return [...new Set([...first, ...updates].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
+    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
   });
+}
+
+/** Held parts whose look is due, over every account (paired ones come with the refused publishes): for a delivery that was lost, or came while a run was going. */
+export function createDuePartScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Array<Awaited<ReturnType<typeof readDueParts>>[number] & { accountId: string }>> {
+  return accountWalk(pools, "sibling_conflict_wake.due_scan_failed", async (c, accountId) => (await readDueParts(c, accountId, null)).map((due) => ({ ...due, accountId })));
 }
 
 /** The held items with an arm that may still stand (holdDisarm.ts `heldArms`), over every account. */

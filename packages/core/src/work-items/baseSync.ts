@@ -80,6 +80,10 @@ export const REPUBLISH_FAILED = 'republish_failed';
 export const REPUBLISH_BRANCH_CHANGED = 'republish_branch_changed';
 export const REPUBLISH_NO_RECORD = 'republish_no_record';
 export const HELD_UPDATE_CODES: readonly string[] = [REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD];
+/** A held part's one look by itself: a part it waited for has merged, and nothing on record shows that it reached the private repository. */
+export const REPUBLISH_PARTS_NOT_SHOWN = 'republish_parts_not_shown';
+export const REPUBLISH_PARTS_NOT_SHOWN_SENTENCE =
+  'A part this change waited for has merged, but the cloud has no record that shows it reached the private repository, so this change was not looked at again by itself. Check that the private branch holds that part, then merge by hand.';
 const HELD_UPDATE_NEXT = 'The public pull request still shows the earlier change. Look at the branch, then an owner or admin can press Try the push again to send it as it stands.';
 export const REPUBLISH_BRANCH_CHANGED_SENTENCE = `The private branch holds a commit the cloud did not make, so the cloud did not send it to the public repository. ${HELD_UPDATE_NEXT}`;
 export const REPUBLISH_NO_RECORD_SENTENCE = `The cloud has no complete record of how the private branch got its newest commits, so it did not send them to the public repository. ${HELD_UPDATE_NEXT}`;
@@ -200,6 +204,7 @@ export const FIX_ROUND_STOP_SENTENCE: Readonly<Record<string, string>> = {
   [REPUBLISH_FAILED]: REPUBLISH_FAILED_SENTENCE,
   [REPUBLISH_BRANCH_CHANGED]: REPUBLISH_BRANCH_CHANGED_SENTENCE,
   [REPUBLISH_NO_RECORD]: REPUBLISH_NO_RECORD_SENTENCE,
+  [REPUBLISH_PARTS_NOT_SHOWN]: REPUBLISH_PARTS_NOT_SHOWN_SENTENCE,
   [REPUBLISH_NO_CHANGE]: REPUBLISH_NO_CHANGE_SENTENCE,
   [REPUBLISH_REPLACE_NO_CHANGE]: REPUBLISH_REPLACE_NO_CHANGE_SENTENCE,
   [REPUBLISH_REPLACE_FAILED]: REPUBLISH_REPLACE_FAILED_SENTENCE,

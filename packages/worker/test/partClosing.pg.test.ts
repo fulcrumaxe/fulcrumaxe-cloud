@@ -233,10 +233,39 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [other.f.kids.docs]);
     await admin.query("DELETE FROM work_item_transitions WHERE work_item_id = $1", [other.f.kids.docs]);
     await claimed(other.f, other.id, HEAD, [{ criterion: 2, part: "ui" }], "1 hour");
-    await check(other.f, other.id, async (input) => (await merged(other.f, other.f.kids.docs!), upToDate(input)));
+    // The second look finds the base moved by that part and takes it in.
+    let looks = 0;
+    expect(await check(other.f, other.id, async (input) => (++looks === 1 ? (await merged(other.f, other.f.kids.docs!), upToDate(input)) : mergedIn(input)))).toBe("updated");
     const { rows } = await admin.query<{ reasons: string[] }>("SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'parts_contained'", [other.id]);
     expect(rows.map((r) => r.reasons)).toEqual([["part_ui"]]);
     expect(await state(other.f, other.id)).toBe("needed");
+  });
+
+  it("asks again by itself, about every part, where one merges while GitHub is asked and the head has a pass", async () => {
+    const { f, id } = await last(null);
+    await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [f.kids.docs]);
+    await admin.query("DELETE FROM work_item_transitions WHERE work_item_id = $1", [f.kids.docs]);
+    await claimed(f, id, HEAD, [{ criterion: 2, part: "ui" }], "1 hour");
+    await pulls(f);
+    const asked: number[][] = [];
+    expect(await check(f, id, upToDate, HEAD, HEAD, async (input) => {
+      asked.push([...input.prNumbers].sort());
+      if (asked.length === 1) await merged(f, f.kids.docs!);
+      return true;
+    })).toBe("none");
+    expect(asked).toEqual([[7], [7, 8]]);
+  });
+
+  it("writes down nothing on 'up to date' after GitHub said a part is not in the head, or of a base that is not the default branch", async () => {
+    const ownBase: FixRoundHeadPorts["syncBase"] = async () => ({ kind: "up_to_date", baseSha: BASE, baseRef: "fx/40-base", stacked: true }) as never;
+    for (const [syncBase, answer] of [[upToDate, async () => false], [ownBase, undefined]] as const) {
+      const { f, id } = await last(null);
+      await claimed(f, id, HEAD, [{ criterion: 2, part: "ui" }], "1 hour");
+      await pulls(f);
+      // A person is called: nothing here would ever make this head hold them, so it is not waited for.
+      expect(await check(f, id, syncBase, HEAD, HEAD, answer)).toBe("held");
+      expect((await admin.query("SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'parts_contained'", [id])).rows).toHaveLength(0);
+    }
   });
 
   it("keeps the look on a later head of the branch", async () => {
