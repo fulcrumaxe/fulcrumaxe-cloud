@@ -2,6 +2,7 @@ import { noteLeftOpen, readReviewNote, REVIEW_INCOMPLETE } from './reviewNote.js
 import { readChainNote } from './reviewNoteChain.js';
 import { readNotShownSentence } from './behaviourList.js';
 import { readClosingSentence, readLeftToPartsSentence } from './partContext.js';
+import { readOverlapWaitSentence } from './overlapUpdate.js';
 import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { REFUSAL_REASON_SQL, refusalField } from '../runs/refusal.js';
 import type { Pool, PoolClient } from 'pg';
@@ -947,7 +948,7 @@ const BRANCH_CLEANUP_ORDER = ['gave_up', 'head_changed', 'protected', 'default_b
 /** The cleanup of the item's CURRENT close (its newest move into a final stage), or null: not closed, or no cleanup row yet, or no branch outcome in it. Derived on this read, so a reopened item shows nothing. */
 /** What has no working test, and what was left to another part of a split change: one line on the card. */
 async function readNotShownAndLeft(client: PoolClient, accountId: string, workItemId: string): Promise<{ not_shown?: { sentence: string } }> {
-  const sentence = [await readNotShownSentence(client, workItemId), await readLeftToPartsSentence(client, workItemId), await readClosingSentence(client, accountId, workItemId)].filter((s) => s !== null).join(' ');
+  const sentence = [await readNotShownSentence(client, workItemId), await readLeftToPartsSentence(client, workItemId), await readClosingSentence(client, accountId, workItemId), await readOverlapWaitSentence(client, accountId, workItemId)].filter((s) => s !== null).join(' ');
   return sentence === '' ? {} : { not_shown: { sentence } };
 }
 

@@ -16,6 +16,7 @@ import { resumeAfterRefusedUpdate, UPDATE_WAKE_EVENT } from "@fx/core/src/repos/
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { FIX_BASE_EVENT, recordRepublishRefusal } from "./fixRoundBase.js";
+import { countOverlapUpdates, OVERLAP_UPDATE_EVENT, readOverlapUpdateDue } from "@fx/core/src/work-items/overlapUpdate.js";
 import { haltOnScanRefusal } from "./publishHalt.js";
 import { raiseAfterLeaseFailure, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { BASE_FIX_OWED, MAX_UPDATE_RECOVERIES, bringUpToDate, hasRunEvent, oweBaseFix } from "./publishRecovery.js";
@@ -118,7 +119,7 @@ export interface PlanePublishDeps {
    * Start the one review of a held part of a paired repository, once its public pull request shows `privateHead` (`lookUpdate`). `prNumber` is that pull request,
    * `mergedPr` the other part's. Absent: such a part is left to a person.
    */
-  askLook?: (input: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number }) => Promise<void>;
+  askLook?: (input: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number; /** The new head of an item held for shared files (`overlapUpdate`). */ overlap?: true }) => Promise<void>;
   /** `observe`: what a push nobody pressed cannot account for is logged and sent as before. Absent or anything else: it is held for a person (`publishProof.ts`). */
   proofMode?: "enforce" | "observe";
   /** The waits for a late push record; a real timer when absent. */
@@ -650,7 +651,7 @@ async function livePullRequestState(deps: PlanePublishDeps, accountId: string, f
  * repository, and the round must carry the base the cloud signed in its create transaction. Whatever goes wrong ends with the item in Needs a person and the push row untouched (it still shows the
  * earlier change), never `refused`: nothing here offers "Try the push again", which would be a first push.
  */
-async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false, press?: Press, wake?: { head: string }): Promise<PublishResult> {
+async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false, press?: Press, wake?: { head: string; /** Not one of the retries of a refused update. */ uncounted?: true }): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
   const fixBase = facts.fixBase!;
   const who = { accountId, workItemId: facts.workItemId };
@@ -744,7 +745,7 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
           await client.query(`INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) VALUES ($1, $2, $3, $4, 'sandbox', 'fix_round', $5)`, [attemptId, accountId, facts.pushId, runId, attemptNo]);
           await client.query("SELECT agent_run_sandbox_mark($1::uuid, $2::uuid, true, NULL, false, NULL, NULL, $3::text)", [accountId, runId, name]);
           // Counted with the attempt it starts, so only an update that was really tried uses one of the automatic ones.
-          if (wake !== undefined) await insertRunEvent(client, accountId, facts.runId, UPDATE_WAKE_EVENT, { head: wake.head });
+          if (wake !== undefined && wake.uncounted !== true) await insertRunEvent(client, accountId, facts.runId, UPDATE_WAKE_EVENT, { head: wake.head });
         },
       })
     ).id;
@@ -1233,7 +1234,8 @@ async function lookUpdate(deps: PlanePublishDeps, accountId: string, workItemId:
       return no("not_retryable");
     }
     // The cap on a run's automatic updates lives with the callers of `republish`, so it is held here as well.
-    if (facts.updateAttempts > MAX_UPDATE_RECOVERIES) return refuse(REPUBLISH_FAILED);
+    // Updates made because a sibling merged first are not retries and are not held against it.
+    if (facts.updateAttempts - (await withTenant(deps.pool, accountId, (c) => countOverlapUpdates(c, accountId, workItemId))) > MAX_UPDATE_RECOVERIES) return refuse(REPUBLISH_FAILED);
     const up = await bringUpToDate(deps.pool, deps.fixHeads, who, facts.repo, branch, `publish:${facts.runId}:look:${sourceHead}`);
     if (up.kind === "conflict") {
       if (up.stacked) return no("not_retryable");
@@ -1271,6 +1273,71 @@ async function lookUpdate(deps: PlanePublishDeps, accountId: string, workItemId:
 }
 
 /**
+ * A paired item that passed review and is held only because public main has since changed files it changes too (`readOverlapUpdateDue`). Once private main
+ * holds those changes, all of them together, it is merged into the item's branch, the public pull request is updated from there (`republish`, every guard and
+ * scan) and the new private head is reviewed. No model run but that review; a merge that conflicts owes the ordinary merge round instead. Null: not such an item.
+ */
+async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItemId: string, facts: Facts): Promise<PublishResult | null> {
+  if (facts.itemStage !== "review_passed" || facts.pairing === null) return null;
+  const due = await withTenant(deps.pool, accountId, (c) => readOverlapUpdateDue(c, accountId, workItemId));
+  if (due === null) return null;
+  const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
+  const { askLook, mainHoldsChange } = deps;
+  const { sourceHead, prNumber } = facts;
+  const base = facts.fixBase?.sha ?? facts.baseSha;
+  if (!askLook || !mainHoldsChange || !deps.onlyBaseMerges || !deps.fixHeads || facts.managedByPerson || facts.status !== "succeeded" || sourceHead === null || prNumber === null || base === null) return no("not_retryable");
+  const ask = async (head: string): Promise<void> => askLook({ accountId, workItemId, privateHead: head, prNumber, codeRepo: facts.codeRepo, mergedPr: prNumber, overlap: true });
+  if (due === "ask") {
+    await ask(sourceHead);
+    return no("not_retryable");
+  }
+  if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId)))) return no("not_retryable");
+  if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId, null)))) return no("busy");
+  const { rows: live } = await withTenant(deps.pool, accountId, (c) =>
+    c.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = $2 AND dispatch_repo_id = $3 AND status IN ('pending', 'running') LIMIT 1", [accountId, PLANE_PUBLISH_ROLE, facts.repo.id]),
+  );
+  if (live.length > 0) return no("busy");
+  const resolved = await resolveIdentity(deps.pool, accountId, workItemId, "observe");
+  if (!resolved.ok) return no("not_retryable");
+  const branch = resolved.identity.branch;
+  let mainSha: string;
+  let head: string;
+  try {
+    const { rows } = await withTenant(deps.pool, accountId, (c) => c.query<{ id: string }>("SELECT id FROM repos WHERE account_id = $1 AND id <> $2 AND lower(gh_owner || '/' || gh_name) = lower($3) ORDER BY id LIMIT 1", [accountId, facts.repo.id, facts.codeRepo]));
+    if (!rows[0] || !(await mainHoldsChange({ repo: facts.repo, publicRepoId: rows[0].id, codeRepo: facts.codeRepo, overlayGlobs: facts.pairing.overlayGlobs, base, head: sourceHead }))) return no("not_retryable");
+    const up = await bringUpToDate(deps.pool, deps.fixHeads, { accountId, workItemId }, facts.repo, branch, `publish:${facts.runId}:overlap:${sourceHead}`);
+    if (up.kind === "conflict") {
+      if (up.stacked) return no("not_retryable");
+      await oweBaseFix(deps.pool, accountId, facts.runId);
+      await ask(sourceHead);
+      return { kind: "refused", code: "base_diverged", attemptNo: null };
+    }
+    if (up.kind !== "ok") return no("not_retryable");
+    mainSha = up.baseSha;
+    head = up.head;
+  } catch {
+    // fx-swallow-ok: GitHub could not be asked; nothing is spent and the next pass asks again
+    return no("not_retryable");
+  }
+  if (!(await onlyPlatformMerges(deps, accountId, facts, branch, sourceHead, head))) {
+    return { kind: "refused", code: await withTenant(deps.pool, accountId, (c) => recordRepublishRefusal(c, { accountId, workItemId }, { code: REPUBLISH_BRANCH_CHANGED, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId })), attemptNo: null };
+  }
+  await withTenant(deps.pool, accountId, async (c) => {
+    await insertRunEvent(c, accountId, facts.runId, FIX_BASE_EVENT, { base_sha: mainSha, branch });
+    await insertRunEvent(c, accountId, facts.runId, OVERLAP_UPDATE_EVENT, { from: sourceHead, head });
+  });
+  const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
+  if (next === null || next.fixBase === null) return no("not_retryable");
+  console.info(JSON.stringify({ event: "plane.overlap_update", work_item_id: workItemId }));
+  const result = await republish(deps, accountId, next, true, undefined, { head, uncounted: true });
+  if (result.kind !== "updated") return result;
+  // The same private head published on a newer public main: its reviews stand, and only the merge check is asked again.
+  if (head === sourceHead) return askGateAbout(deps, accountId, workItemId, result);
+  await ask(head);
+  return result;
+}
+
+/**
  * One refused publish, retried with nobody pressing, after a main branch moved on. Nothing is pushed, and no attempt is spent, unless all of this holds:
  * the rows say a push can still come (`readWakeCheck`, the same answer the card gives); no run of the item is going; its branch is at the commit that was
  * refused, or only the platform's own merges of the default branch lie on top of it; and GitHub shows both main branches now agreeing on every file the change
@@ -1279,7 +1346,8 @@ async function lookUpdate(deps: PlanePublishDeps, accountId: string, workItemId:
 async function wakeRetry(deps: PlanePublishDeps, accountId: string, workItemId: string): Promise<PublishResult> {
   const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
-  if (facts !== null && facts.sandboxSide && facts.state === "pr_opened") return (await lookUpdate(deps, accountId, workItemId, facts)) ?? wakeUpdate(deps, accountId, workItemId, facts);
+  // A part's owed look first: it takes private main in too, so its one review answers both.
+  if (facts !== null && facts.sandboxSide && facts.state === "pr_opened") return (await lookUpdate(deps, accountId, workItemId, facts)) ?? (await overlapUpdate(deps, accountId, workItemId, facts)) ?? wakeUpdate(deps, accountId, workItemId, facts);
   if (!facts || !facts.sandboxSide || !deps.mainHoldsChange || !deps.fixHeads || !WAKE_RETRY_CODES.includes(facts.code ?? "")) return no("not_retryable");
   if (!mayRetryPublish(facts) || facts.pairing === null || facts.baseSha === null) return no("not_retryable");
   const check = () => withTenant(deps.pool, accountId, async (c) => ((await mayActUnasked(c, accountId, workItemId, null)) ? readWakeCheck(c, accountId, workItemId, facts.pushId, deps.pipelineOn) : null));

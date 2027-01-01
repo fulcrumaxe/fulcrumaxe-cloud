@@ -55,7 +55,27 @@ describe("a merge wakes the pull requests it left conflicting [pg]", { timeout: 
     return { id, approval, pr };
   }
 
-  /** Moves the item into Needs a person `ago` ago, and records the escalation that holds it there `escalatedAgo` ago. */
+  /** An item born from an approved proposal: the person's approval sits on the card the proposal first made, which was retired into this item (`recorded` false: no supersede record). */
+  async function bornOfProposal(a: SeedRefs, pr: number, recorded = true): Promise<Item> {
+    const i = await item(a, pr);
+    const card = randomUUID();
+    await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'issue', 'internal', 'closed', $4)", [card, a.accountId, a.repoId, n++]);
+    await admin.query("UPDATE run_action_requests SET target_id = $2 WHERE id = $1", [i.approval, card]);
+    if (recorded) await admin.query("INSERT INTO work_item_supersedes (account_id, old_work_item_id, root_work_item_id) VALUES ($1, $2, $3)", [a.accountId, card, i.id]);
+    return i;
+  }
+
+  it("an item born from a proposal is woken on the approval its retired card holds; without the supersede record it is not", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const born = await bornOfProposal(a, 701);
+    const unrecorded = await bornOfProposal(a, 702, false);
+    const h = harness({ 701: true, 702: true });
+    expect(await h.run(a)).toBe(1);
+    expect(h.started).toEqual([expect.objectContaining({ workItemId: born.id, actionId: born.approval, userId: a.userId })]);
+    expect(await claims(unrecorded.id)).toEqual([]);
+  });
+
+  /** Moves the item into Needs a person `ago` ago,and records the escalation that holds it there `escalatedAgo` ago. */
   async function escalate(a: SeedRefs, id: string, code: string, ago: string, escalatedAgo: string): Promise<void> {
     await admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref, created_at) VALUES ($1, $2, 'review_passed', 'needs_human', now() - $3::interval, 'control_plane', $4, now() - $3::interval)", [a.accountId, id, ago, randomUUID()]);
     await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key, created_at) VALUES ($1, $2, 'escalated', $3, $4, now() - $5::interval)", [a.accountId, id, code, randomUUID(), escalatedAgo]);

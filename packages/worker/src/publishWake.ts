@@ -5,6 +5,7 @@ import { REFUSED_UPDATE_SQL, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT } from "@fx/co
 import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { readLookDue } from "@fx/core/src/work-items/partContext.js";
+import { readOverlapUpdateDue } from "@fx/core/src/work-items/overlapUpdate.js";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
 import { PUBLISH_LOST_AFTER_MS, WAKE_RETRY_CODES } from "./planePublish.js";
 import { heldArms } from "./holdDisarm.js";
@@ -52,12 +53,30 @@ async function pairedDueParts(c: PoolClient, accountId: string, repoId: string |
   return due;
 }
 
-/** The refused items of one repository, oldest refusal first; then those with a refused update, and the paired parts whose look is due. */
+/** Paired items the merge check holds for files public main changed since their review (`overlapUpdate` in planePublish.ts): the private push of what merged there finds them. */
+async function pairedOverlapped(c: PoolClient, accountId: string, repoId: string | null = null): Promise<Array<{ id: string; repo_id: string }>> {
+  const { rows } = await c.query<{ id: string; repo_id: string }>(
+    `SELECT w.id, w.repo_id FROM work_items w
+       JOIN plane_pushes p ON p.account_id = w.account_id AND p.work_item_id = w.id AND p.repo_id = w.repo_id AND p.state = 'pr_opened' AND p.managed_by_person_at IS NULL
+       JOIN repo_pairing g ON g.account_id = w.account_id AND g.repo_id = w.repo_id AND lower(g.code_repo) = lower(p.code_repo)
+       CROSS JOIN LATERAL (SELECT e.reasons FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_gate' ORDER BY e.seq DESC LIMIT 1) m
+      WHERE w.account_id = $1 AND ($2::uuid IS NULL OR w.repo_id = $2) AND w.stage = 'review_passed' AND w.halted_at IS NULL AND w.stack_parent_id IS NULL
+        AND 'overlap_unreviewed' = ANY(m.reasons)
+      ORDER BY w.created_at, w.id LIMIT $3`,
+    [accountId, repoId, WAKE_LIST_LIMIT],
+  );
+  const due: Array<{ id: string; repo_id: string }> = [];
+  for (const r of rows) if (await readOverlapUpdateDue(c, accountId, r.id)) due.push(r);
+  return due;
+}
+
+/** The refused items of one repository, oldest refusal first; then those with a refused update, and the paired items whose look or update is due. */
 export async function refusedPublishItems(pool: Pool, input: { accountId: string; repoId: string }): Promise<string[]> {
   const rows = await withTenant(pool, input.accountId, async (c) => [
     ...(await c.query<{ id: string }>(`SELECT w.id ${CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY p.updated_at, w.id LIMIT $7`, [...candidateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
     ...(await c.query<{ id: string }>(`SELECT w.id ${UPDATE_CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY ru.finished_at, w.id LIMIT $7`, [...updateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
     ...(await pairedDueParts(c, input.accountId, input.repoId)),
+    ...(await pairedOverlapped(c, input.accountId, input.repoId)),
   ]);
   return [...new Set(rows.map((r) => r.id))].slice(0, WAKE_LIST_LIMIT);
 }
@@ -90,7 +109,7 @@ export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerP
   return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) => {
     const first = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows;
     const updates = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${UPDATE_CANDIDATE_SQL}`, updateArgs(accountId))).rows;
-    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
+    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId)), ...(await pairedOverlapped(c, accountId))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
   });
 }
 
