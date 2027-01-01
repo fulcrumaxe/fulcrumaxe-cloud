@@ -2124,10 +2124,12 @@ export interface Operations {
         installations: Array<{
           installation: string;
           text: string | null;
+          licensed: boolean;
           added_at: string;
         }>;
       }>;
       own_server: boolean;
+      own_server_ask: boolean;
     };
   };
   createMachineLicenceInstallation: {

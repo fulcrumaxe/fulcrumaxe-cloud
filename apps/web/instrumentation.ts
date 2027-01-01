@@ -24,6 +24,9 @@ export async function register(): Promise<void> {
     deployProfile();
     const hostedPlansRequired = resolveSurfaces({ deployEnv: process.env.FX_DEPLOY_ENV }).some((s: { key: string; on: boolean }) => s.key === "hosted_plans" && s.on);
     assertStripePriceIdsConfigured(process.env, { hostedPlansRequired });
+    // D#6 (M4): more days than the licence service signs would switch the licence texts off without a word.
+    const { assertLicenceUpdateDays } = await import("@fx/api/src/machines/licenceDays");
+    assertLicenceUpdateDays(process.env);
     // D#454 H3c: the no-database "work pending" marker the sweep crons read before they connect. This must stay
     // BEFORE the error-reporter block below, which returns early when DATABASE_URL_APP_USER is unset.
     const { installPendingWork } = await import("./lib/pendingWorkStore");

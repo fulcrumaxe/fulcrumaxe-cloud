@@ -1,6 +1,6 @@
 // D#6: the licences a machines-only deployment shows in Machines. The read against a fake call(), and the words. The DOM in the built shell is in e2e/machines-only.spec.ts.
 import { describe, expect, it } from "vitest";
-import { OWN_BAD, OWN_FAILED, OWN_HELP, OWN_NO_TEXT, OWN_OPEN, OWN_PERSONAL, OWN_REFUSED, BUY_FAILED, BUY_REFUSED, BUY_WORDS, LICENCES_URL, NO_LICENCE_YET, PAID_ONCE, RETURNED, WAIT_PAUSES, createLicences, licenceLine, licenceSection, readLicences, readReturn } from "../apps/runners/runners-workspaces.js";
+import { OWN_BAD, OWN_FAILED, OWN_HELP, OWN_LICENSED, OWN_NO_TEXT, OWN_OPEN, OWN_PERSONAL, OWN_REFUSED, BUY_FAILED, BUY_REFUSED, BUY_WORDS, LICENCES_URL, NO_LICENCE_YET, PAID_ONCE, RETURNED, WAIT_PAUSES, createLicences, licenceLine, licenceSection, readLicences, readReturn } from "../apps/runners/runners-workspaces.js";
 
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(Infinity).filter(Boolean) });
 const text = (node) => (typeof node === "string" ? node : node.kids.map(text).join(" "));
@@ -11,7 +11,7 @@ const line = (more) => licenceLine(readLicences(answer([licence(more)])).items[0
 
 describe("a server of your own", () => {
   const NUMBER = "11111111-2222-4333-8444-555555555555";
-  const owned = (more, data) => ({ ...answer(data || [licence(more)]), own_server: true });
+  const owned = (more, data) => ({ ...answer(data || [licence(more)]), own_server: true, own_server_ask: true });
   const find = (node, id) => (typeof node === "string" ? null : node.props["data-testid"] === id ? node : node.kids.map((k) => find(k, id)).find(Boolean) || null);
   const show = (licences) => licenceSection(h, licences.state, NOW, () => {}, () => {}, licences);
   const store = async (post, list = () => owned({})) => {
@@ -64,6 +64,31 @@ describe("a server of your own", () => {
       expect(text(find(show(refused.licences), "runners-own-said")), code).toBe(words);
       expect(refused.calls.filter((c) => c[0] === "GET").length, code).toBe(2); // the place may be taken now
     }
+  });
+
+  it("offers no text under a licence with an end date, and says when it ends", async () => {
+    const dated = await store(undefined, () => owned({ expires_at: "2031-01-05T12:00:00Z", servers: 2, servers_used: 1, installations: [{ installation: NUMBER, text: null, licensed: false, added_at: "2027-01-15T12:00:00Z" }] }));
+    const shown = show(dated.licences);
+    expect(text(find(shown, "runners-own-ends"))).toBe("This licence ends on 5 January 2031; it can't be used on a server you set up yourself.");
+    for (const id of ["runners-own-again", "runners-own-text", "runners-own-open"]) expect(find(shown, id)).toBeNull();
+  });
+
+  it("tells a member that a server is licensed, with no text and nothing to ask for", async () => {
+    const member = await store(undefined, () => ({ ...owned({ servers: 3, servers_used: 2, installations: [{ installation: NUMBER, text: null, licensed: true, added_at: "2027-01-15T12:00:00Z" }, { installation: NUMBER.replace(/.$/, "0"), text: null, licensed: false, added_at: "2027-01-15T12:00:00Z" }] }), own_server_ask: false }));
+    const shown = show(member.licences);
+    expect(find(shown, "runners-own-open")).toBeNull();
+    expect(text(find(shown, "runners-own-licensed"))).toBe(OWN_LICENSED);
+    for (const id of ["runners-own-again", "runners-own-text"]) expect(find(shown, id)).toBeNull();
+  });
+
+  it("shows the text it just received when the list cannot be read again", async () => {
+    let reads = 0;
+    const { licences } = await store(async () => ({ installation: NUMBER, text: "signed-text" }), () => {
+      if (reads++) throw new Error("offline");
+      return owned({});
+    });
+    await licences.ask("l1", NUMBER);
+    expect(find(show(licences), "runners-own-text").props.value).toBe("signed-text");
   });
 
   it("asks again for a listed server that has no text, and gives no text under a taken back licence", async () => {

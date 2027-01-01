@@ -9,7 +9,14 @@ const FIELDS = ["installation", "kind", "licence", "people", "updatesUntil"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What the next request meets: a status of the service's, no answer at all, or a dropped connection. */
-export type Fault = 400 | 409 | 429 | 500 | 503 | "silent" | "drop" | "not_the_licence";
+export type Fault = 400 | 409 | 429 | 500 | 503 | "silent" | "drop" | "not_the_licence" | "installations_full";
+
+/** The latest day of updates the service signs: three years after today (UTC). */
+const threeYearsOn = (): string => {
+  const day = new Date();
+  day.setUTCFullYear(day.getUTCFullYear() + 3);
+  return day.toISOString().slice(0, 10);
+};
 
 export interface StrictSigner {
   url: string;
@@ -37,7 +44,8 @@ export async function startStrictSigner(): Promise<StrictSigner> {
     req.on("end", () => void (async () => {
       if (req.method !== "POST" || req.url !== "/v1/site/sign") return say(404, { error: "not_found" });
       if (req.headers.authorization !== `Bearer ${stand.secret}`) return say(401, { error: "unauthorized" });
-      if (req.headers["content-type"] !== "application/json" || !req.headers["user-agent"]) return say(400, { error: "bad_request" });
+      if (req.headers["content-type"] !== "application/json") return say(415, { error: "bad_request" });
+      if (!req.headers["user-agent"]) return say(400, { error: "bad_request" });
       let asked: Record<string, unknown>;
       try {
         asked = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
@@ -49,15 +57,16 @@ export async function startStrictSigner(): Promise<StrictSigner> {
         || typeof licence !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(licence)
         || typeof installation !== "string" || !UUID.test(installation)
         || (kind !== "personal" && kind !== "business")
-        || !Number.isInteger(people) || (people as number) < 1 || (people as number) > 100_000 || (kind === "personal" && people !== 1)
-        || typeof updatesUntil !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(updatesUntil)) return say(400, { error: "bad_request" });
+        || !Number.isInteger(people) || (people as number) < 1 || (people as number) > 1000 || (kind === "personal" && people !== 1) || licence.startsWith("lic_")
+        || typeof updatesUntil !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(updatesUntil) || updatesUntil > threeYearsOn()) return say(400, { error: "bad_request" });
       stand.requests.push(asked as StrictSigner["requests"][number]);
       await stand.onRequest?.();
       const fault = stand.faults.shift();
       if (fault === "silent") return;
       if (fault === "drop") return void req.socket.destroy();
       if (fault === "not_the_licence") return say(200, { licence: "eyJ9.AAAA" });
-      if (fault !== undefined) return say(fault, { error: "no", message: `not shown: ${randomBytes(4).toString("hex")}` });
+      if (fault === "installations_full") return say(409, { error: "installations_full", message: "not shown: full" });
+      if (fault !== undefined) return say(fault,{ error: "no", message: `not shown: ${randomBytes(4).toString("hex")}` });
       const pair = `${licence}|${installation}`;
       const facts = JSON.stringify([kind, people, updatesUntil]);
       const before = signed.get(pair);

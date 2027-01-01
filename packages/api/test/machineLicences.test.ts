@@ -69,12 +69,12 @@ describe('machine licence routes', () => {
 
   it('says what can be bought: nothing without settings, and then a purchase is refused without touching Stripe', async () => {
     const who = await seed();
-    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: true, business: false }, data: [], own_server: false });
+    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: true, business: false }, data: [], own_server: false, own_server_ask: false });
     for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_PRICE_ID_MACHINE_PERSONAL']) delete process.env[name];
     billingLinkDeps.getStripe = () => {
       throw new Error('no client is made without settings');
     };
-    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: false, business: false }, data: [], own_server: false });
+    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: false, business: false }, data: [], own_server: false, own_server_ask: false });
     expect(await refusal(buy(who))).toEqual([503, 'billing_not_configured']);
   });
 

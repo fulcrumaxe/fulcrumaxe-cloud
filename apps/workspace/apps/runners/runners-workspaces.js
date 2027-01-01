@@ -14,8 +14,8 @@ export function readLicences(body) {
   const items = body.data
     .filter((l) => l && typeof l.id === "string" && (l.kind === "personal" || l.kind === "business") && count(l.people) !== null && count(l.servers) !== null && count(l.servers_used) !== null)
     .map((l) => ({ id: l.id, kind: l.kind, people: l.people, servers: l.servers, used: l.servers_used, takenBack: l.taken_back === true, grantedAt: typeof l.granted_at === "string" ? Date.parse(l.granted_at) : NaN, endsAt: typeof l.expires_at === "string" ? Date.parse(l.expires_at) : NaN,
-      installations: (Array.isArray(l.installations) ? l.installations : []).filter((i) => i && typeof i.installation === "string").map((i) => ({ installation: i.installation, text: typeof i.text === "string" && i.text ? i.text : "" })) }));
-  return { forSale: { personal: body.for_sale.personal === true, business: body.for_sale.business === true }, ownServer: body.own_server === true, items };
+      installations: (Array.isArray(l.installations) ? l.installations : []).filter((i) => i && typeof i.installation === "string").map((i) => ({ installation: i.installation, text: typeof i.text === "string" && i.text ? i.text : "", licensed: i.licensed === true })) }));
+  return { forSale: { personal: body.for_sale.personal === true, business: body.for_sale.business === true }, ownServer: body.own_server === true, ownAsk: body.own_server_ask === true, items };
 }
 
 // A server the person set up themselves: its installation number goes in, a licence text comes out, to paste into that server's Licence window. The cloud signs nothing itself and the words are all ours.
@@ -24,6 +24,8 @@ export const OWN_ASK = "Get licence text";
 export const OWN_HELP = "In your server, open the Licence window and copy its installation number. Paste it here, then paste the licence text you get back into that window. The number takes one of this licence's server places.";
 export const OWN_PERSONAL = "A personal licence is for one person: on a server shared by several people it counts as none.";
 export const OWN_NO_TEXT = "No licence text yet for this server.";
+export const OWN_LICENSED = "Licensed. Only an owner of the account can see the licence text.";
+export const ownEndsWords = (endsAt) => "This licence ends on " + new Date(endsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) + "; it can't be used on a server you set up yourself.";
 export const OWN_BAD = "That isn't an installation number. Copy it exactly as the server's Licence window shows it.";
 export const OWN_FAILED = "The licence text couldn't be fetched. Try again; the same number takes no second place.";
 export const OWN_REFUSED = {
@@ -31,9 +33,13 @@ export const OWN_REFUSED = {
   licence_taken_back: "This licence was taken back, so no new licence text is made under it.",
   licence_ended: "This licence has ended, so no new licence text is made under it.",
   licence_text_changed: "Something else was already signed for this server under this licence, so no new text is made. The place stays yours. Ask support.",
-  licence_service_busy: "The licence service signs no more for now. The place stays yours: try again tomorrow, and ask support if it still doesn't work.",
+  licence_service_busy: "The licence service signs no more for now. The place stays yours: try again later, and ask support if it still doesn't work.",
+  installations_full: "This licence has been set up on too many servers. Asking again won't help: ask support (Help in the menu), who can free one.",
+  licence_too_large: "This licence is for more people than a licence text can carry. Ask support.",
   licence_service_refused: "The licence service refused. Asking again won't help: ask support. The place stays yours.",
   licence_service_unavailable: "The licence service didn't answer. The place is kept for this server: try again in a moment with the same number.",
+  licence_service_setup: "Something is set up wrongly on our side. Try again later. The place stays yours.",
+  licence_ends: "This licence has an end date; it can't be used on a server you set up yourself.",
   server_creating: "A server is being made for this account. Wait for it to finish, then try again.",
   deletion_pending: "This account is waiting to be deleted. Cancel the deletion first.",
   rate_limited: "Too many requests. Try again later.",
@@ -223,7 +229,10 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
         if (!answer || typeof answer.text !== "string") said = OWN_FAILED;
         else {
           drafts.delete(id);
-          state = { ...state, own: { ...state.own, open: "" } };
+          // Shown at once: if the list can't be read again, the text that just came must still be there.
+          const got = { installation, text: answer.text, licensed: true };
+          const items = state.items.map((l) => (l.id === id ? { ...l, installations: [...l.installations.filter((i) => i.installation !== installation), got] } : l));
+          state = { ...state, items, own: { ...state.own, open: "" } };
         }
       } catch (e) {
         if (e && e.name === "AbortError") return;
@@ -240,15 +249,19 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
 /** What a licence offers for servers of the person's own. A taken back or ended one only says which it has. */
 function ownNodes(h, l, state, nowMs, own) {
   const live = !l.takenBack && !(l.endsAt <= nowMs);
+  // A licence with an end date makes no text: the text could not carry the end.
+  const ends = live && Number.isFinite(l.endsAt);
   const { asking, about, said, open } = state.own;
   const press = (id, testid, words, fn) => h("button", { type: "button", class: "runners-btn", id, "data-testid": testid, "aria-disabled": asking ? "true" : "false", onClick: () => !asking && fn() }, words);
   const listed = l.installations.map((i, n) => h("div", { "data-testid": "runners-own-server" },
     h("p", { class: "runners-muted" }, "Your own server, installation " + i.installation),
-    !live ? null
+    !live || ends ? null
+    : !i.text && i.licensed ? h("p", { class: "runners-muted", "data-testid": "runners-own-licensed" }, OWN_LICENSED)
     : i.text ? h("textarea", { class: "runners-input", id: "runners-own-text-" + l.id + "-" + n, "data-testid": "runners-own-text", readOnly: true, rows: 4, spellcheck: false, "aria-label": "Licence text for installation " + i.installation, value: i.text, onFocus: (e) => e.target.select() })
-    : [h("p", { class: "runners-muted" }, OWN_NO_TEXT), press("runners-own-again-" + l.id + "-" + n, "runners-own-again", OWN_ASK, () => own.ask(l.id, i.installation))]));
-  const free = live && l.used < l.servers;
-  const form = !free ? null
+    : [h("p", { class: "runners-muted" }, OWN_NO_TEXT), state.ownAsk ? press("runners-own-again-" + l.id + "-" + n, "runners-own-again", OWN_ASK, () => own.ask(l.id, i.installation)) : null]));
+  const free = live && !ends && l.used < l.servers;
+  const form = ends ? h("p", { class: "runners-muted", "data-testid": "runners-own-ends" }, ownEndsWords(l.endsAt))
+    : !free || !state.ownAsk ? null
     : open !== l.id ? h("div", { class: "runners-controls" }, press("runners-own-open-" + l.id, "runners-own-open", OWN_OPEN, () => own.open(l.id)))
     : h("div", null,
         h("p", { class: "runners-muted" }, OWN_HELP),

@@ -29,12 +29,14 @@ const listResponseSchema = z.object({
       expires_at: z.string().nullable(),
       /** Taken back: no new server is made under it. Servers that exist are not touched. */
       taken_back: z.boolean(),
-      /** Servers the person set up themselves. `text` is the licence to paste into that server; null while none was signed, and for a licence that was taken back or has ended. */
-      installations: z.array(z.object({ installation: z.string().uuid(), text: z.string().nullable(), added_at: z.string() })),
+      /** Servers the person set up themselves. `licensed` says a text was signed for it; `text` is that licence, to paste into the server, and only an owner gets it. Both are empty for a licence that was taken back or that has an end date. */
+      installations: z.array(z.object({ installation: z.string().uuid(), text: z.string().nullable(), licensed: z.boolean(), added_at: z.string() })),
     }),
   ),
   /** Whether a licence text for a server of the person's own can be asked for here. */
   own_server: z.boolean(),
+  /** Whether this person may ask for one: owners only. */
+  own_server_ask: z.boolean(),
 });
 
 const idParams = z.object({ id: z.string() });
@@ -109,6 +111,8 @@ export const machineLicenceRoutes: RouteEntry[] = [
     responseSchema: listResponseSchema,
     async handler(ctx) {
       const ownServer = signerSettings() !== null;
+      // The text is the licence itself: owners only. Everyone else learns that the server is licensed.
+      const mayRead = ctx.principal.kind === "session" && ctx.principal.role === "owner";
       const { rows, installed } = await withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (client) => ({
         rows: (await client.query<LicenceRow>(
           `SELECT l.id, l.kind, l.people_included AS people, l.servers_included AS servers, ${licencePlacesUsedSql("l")} AS used, l.granted_at, l.expires_at, l.revoked_at IS NOT NULL AS taken_back, l.replaces_id
@@ -123,13 +127,15 @@ export const machineLicenceRoutes: RouteEntry[] = [
       return {
         for_sale: { personal: machineLicenceOffer("personal") !== null, business: machineLicenceOffer("business") !== null },
         own_server: ownServer,
+        own_server_ask: ownServer && mayRead,
         data: rows.map((r) => {
-          const ended = r.taken_back || (r.expires_at !== null && r.expires_at.getTime() <= Date.now());
+          // A text carries no end date, so none is shown under a licence that has one, whether that day has come or not.
+          const ended = r.taken_back || r.expires_at !== null;
           return {
             id: r.id, kind: r.kind, people: r.people, servers: r.servers, servers_used: r.used,
             granted_at: r.granted_at.toISOString(), expires_at: r.expires_at?.toISOString() ?? null, taken_back: r.taken_back,
             installations: installed.filter((i) => i.licence_id === r.id || i.licence_id === r.replaces_id)
-              .map((i) => ({ installation: i.installation, text: ended ? null : i.signed_text, added_at: i.created_at.toISOString() })),
+              .map((i) => ({ installation: i.installation, text: ended || !mayRead ? null : i.signed_text, licensed: !ended && i.signed_text !== null, added_at: i.created_at.toISOString() })),
           };
         }),
       };
@@ -140,9 +146,9 @@ export const machineLicenceRoutes: RouteEntry[] = [
     path: "/api/v1/machine-licences/{id}/installations",
     operationId: "createMachineLicenceInstallation",
     summary: "The licence text for a Workspaces server of your own",
-    description: "Session only, owner or admin. `installation` is the number that server shows. It takes one of the licence's server places, and the same number asked again answers the same text without taking another. The place is kept also when no text could be made.",
+    description: "Session only, owner. `installation` is the number that server shows. It takes one of the licence's server places, and the same number asked again answers the same text without taking another. The place is kept also when no text could be made.",
     // principals omitted -> session-only: a token never takes a place of a licence.
-    minRole: "admin",
+    minRole: "owner",
     idempotency: "never",
     rateClass: "write",
     paramsSchema: idParams,
@@ -150,10 +156,10 @@ export const machineLicenceRoutes: RouteEntry[] = [
     responseSchema: installationResponseSchema,
     extraResponses: {
       "404": "`not_found`: no such licence of this account, or this deployment makes no licence texts.",
-      "409": "`licence_servers` (every server place is taken), `licence_taken_back`, `licence_ended`, `licence_text_changed` (the licence service signed something else for this server before), `server_creating` or `deletion_pending`.",
+      "409": "`licence_servers` (every server place is taken), `licence_taken_back`, `licence_ended`, `licence_ends` (it has an end date, which a licence text cannot carry), `licence_too_large`, `installations_full` (final: set up on too many servers; support frees one), `licence_text_changed` (the licence service signed something else for this server before), `server_creating` or `deletion_pending`.",
       "429": "`licence_service_busy`: the licence service signs no more for now. The place is kept.",
       "502": "`licence_service_refused`: the licence service would not sign. The place is kept.",
-      "503": "`licence_service_unavailable`: the licence service did not answer. The place is kept; ask again with the same number.",
+      "503": "`licence_service_unavailable`: the licence service did not answer. The place is kept; ask again with the same number. `licence_service_setup`: this deployment's secret or address for the service is wrong; try later.",
     },
     async handler(ctx, input) {
       const settings = signerSettings();

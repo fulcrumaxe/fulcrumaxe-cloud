@@ -107,7 +107,7 @@ test.describe("machines-only deployment", () => {
     const licence = "77777777-7777-4777-8777-777777777771";
     const number = "11111111-2222-4333-8444-555555555555";
     let signed = false;
-    await page.route((u) => u.pathname === "/api/v1/machine-licences", (route) => route.fulfill({ json: { for_sale: { personal: false, business: false }, own_server: true, data: [{ id: licence, kind: "personal", people: 1, servers: 1, servers_used: signed ? 1 : 0, granted_at: "2027-01-01T00:00:00Z", expires_at: null, taken_back: false, installations: signed ? [{ installation: number, text: "signed-licence-text", added_at: "2027-01-02T00:00:00Z" }] : [] }] } }));
+    await page.route((u) => u.pathname === "/api/v1/machine-licences", (route) => route.fulfill({ json: { for_sale: { personal: false, business: false }, own_server: true, own_server_ask: true, data: [{ id: licence, kind: "personal", people: 1, servers: 1, servers_used: signed ? 1 : 0, granted_at: "2027-01-01T00:00:00Z", expires_at: null, taken_back: false, installations: signed ? [{ installation: number, text: "signed-licence-text", added_at: "2027-01-02T00:00:00Z" }] : [] }] } }));
     await page.route((u) => u.pathname === `/api/v1/machine-licences/${licence}/installations`, (route) => {
       signed = true;
       return route.fulfill({ json: { installation: number, text: "signed-licence-text" } });

@@ -3,17 +3,22 @@
 import type { Pool, PoolClient } from "pg";
 import { licencePlacesUsedSql } from "@fx/billing/machinePlaces";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { reportError } from "@fx/telemetry";
 import { ApiError, DeletionPendingError } from "../errors.js";
 import { LICENCE_SERVERS_MESSAGE } from "./licence.js";
-import { askForLicence, type SignAnswer, type SignerSettings } from "./licenceSigner.js";
+import { MOST_PEOPLE_SIGNED, askForLicence,type SignAnswer, type SignerSettings } from "./licenceSigner.js";
 
 export const LICENCE_TAKEN_BACK_MESSAGE = "This licence was taken back, so no new licence text is made under it.";
 export const LICENCE_ENDED_MESSAGE = "This licence has ended, so no new licence text is made under it.";
+export const licenceEndsMessage = (end: Date): string =>
+  `This licence ends on ${end.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}; it can't be used on a server you set up yourself.`;
 export const SIGNER_MESSAGES = {
   unanswered: [503, "licence_service_unavailable", "The licence service didn't answer, so there is no licence text yet. The place is kept for this server: ask again in a moment with the same number, and no second place is taken."],
   changed: [409, "licence_text_changed", "The licence service has already signed something else for this server under this licence, so it would not sign again. The place stays yours. Ask support."],
-  too_many: [429, "licence_service_busy", "The licence service has signed as much as it will for now, so there is no licence text yet. The place stays yours: try again tomorrow, and ask support if it still doesn't work."],
+  too_many: [429, "licence_service_busy", "The licence service signs no more for now, so there is no licence text yet. The place stays yours: try again later, and ask support if it still doesn't work."],
+  full: [409, "installations_full", "This licence has been set up on too many servers, so no text is made for another one. Asking again won't help: ask support (Help in the menu), who can free one."],
   refused: [502, "licence_service_refused", "The licence service refused, so there is no licence text. Asking again won't help: ask support. The place stays yours."],
+  misconfigured: [503, "licence_service_setup", "Something is set up wrongly on our side, so there is no licence text yet. Try again later. The place stays yours."],
 } as const satisfies Record<Extract<SignAnswer, { ok: false }>["why"], readonly [number, string, string]>;
 
 /** How long to wait for a server create of the same account, which holds the lock for as long as it runs. */
@@ -50,6 +55,8 @@ async function licenceOf(c: PoolClient, accountId: string, licenceId: string): P
   if (!licence) throw new ApiError(404, "not_found", "not found");
   if (licence.revoked_at !== null) throw new ApiError(409, "licence_taken_back", LICENCE_TAKEN_BACK_MESSAGE);
   if (licence.expires_at !== null && licence.expires_at.getTime() <= Date.now()) throw new ApiError(409, "licence_ended", LICENCE_ENDED_MESSAGE);
+  // The signed text carries no end, so on the person's own server it would work for good.
+  if (licence.expires_at !== null) throw new ApiError(409, "licence_ends", licenceEndsMessage(licence.expires_at));
   return licence;
 }
 
@@ -67,6 +74,8 @@ async function placeFor(c: PoolClient, who: { accountId: string; userId: string 
     [who.accountId, installation, licence.id, licence.replaces_id])).rows[0];
   const held = await find();
   if (held) return held;
+  // Before a place is taken: the service would refuse this for good.
+  if (licence.people > MOST_PEOPLE_SIGNED) throw new ApiError(409, "licence_too_large", "This licence is for more people than a licence text can carry. Ask support.");
   if (licence.used >= licence.servers) throw new ApiError(409, "licence_servers", LICENCE_SERVERS_MESSAGE);
   await c.query(
     `INSERT INTO machine_licence_installations (account_id, licence_id, installation, kind, people, updates_until, created_by)
@@ -83,6 +92,8 @@ export async function licenceText(pool: Pool, who: { accountId: string; userId: 
   // No transaction is open while the service is asked.
   const answer = await askForLicence(settings, { licence: `w-${place.licence_id}`, installation, kind: place.kind, people: place.people, updatesUntil: place.updates_until });
   if (!answer.ok) {
+    // The person is told to try later, so the operator has to hear of it. No detail: the secret and the address stay out of it.
+    if (answer.why === "misconfigured") reportError(new Error("the licence service does not accept this deployment"), { stage: "machine_licence.sign_setup", route: "/api/v1/machine-licences/{id}/installations" });
     const [status, code, message] = SIGNER_MESSAGES[answer.why];
     throw new ApiError(status, code, message);
   }
