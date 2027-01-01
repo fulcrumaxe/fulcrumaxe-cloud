@@ -10,6 +10,7 @@ import { provisionEphemeralPostgres, type EphemeralPostgres } from "@fx/db/test/
 import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
 import { rehearse, world, type Database, type Item, type Scenario } from "./drive";
+import { loadRecording, promptHash, replay, type Recording } from "./recording";
 
 interface Case {
   name: string;
@@ -28,6 +29,14 @@ vi.mock("workflow", () => ({
 vi.mock("workflow/api", () => ({
   start: (fn: never, args: unknown[]) => world.scheduler!.start(fn, args),
   resumeHook: (token: string, payload: unknown) => world.scheduler!.resumeHook(token, payload),
+}));
+// The app asks GitHub for its own bot's login with its private key, over a pinned connection of its own: answered here, and that connection refuses everything.
+vi.mock("../../lib/github/installationHttp", async (original) => ({
+  ...(await original<typeof import("../../lib/github/installationHttp")>()),
+  readRepoAppLogin: async () => "fulcrumaxe[bot]",
+  createPinnedAppFetch: () => async () => {
+    throw new Error("the rehearsal has no network");
+  },
 }));
 // Every pool the app makes for itself is kept, so it can be closed before the database goes.
 const appPools = vi.hoisted(() => [] as Array<{ end(): Promise<void> }>);
@@ -54,6 +63,22 @@ const FIVE: Item[] = [
   { key: "E", category: "small", changes: "migration" },
 ];
 
+/** `FX_REHEARSAL_RECORDING` names a recording to replay; without one this hand-written one proves the replay itself. */
+const answer = (value: unknown): string => `Done.\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
+const handStep = (role: string, value: unknown, patch = ""): Recording["steps"][number] => ({ role, round: 1, promptHash: "", exit: "answer", answer: answer(value), patch, model: "hand-written", cli: "none", ms: 0, turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+const recorded: Recording = process.env.FX_REHEARSAL_RECORDING
+  ? loadRecording(process.env.FX_REHEARSAL_RECORDING)
+  : {
+      item: { title: "Say when the list was loaded", body: "Next to the heading, say when the list was loaded." },
+      steps: [
+        // The planner runs twice: it sizes the item, then writes the Spec.
+        ...[1, 2].map((round) => ({ ...handStep("project-manager", { category: "small", feasible: true, reason: "", split_proposed: false, summary: "loaded at", spec: "1. The heading says when the list was loaded.\n2. A test pins it.", acceptance_files: ["src/loaded.ts"] }), round })),
+        handStep("executor", { verdict: "done", summary: "done", files_touched: ["src/loaded.ts"], tests: "1 passed" }, "diff --git a/src/loaded.ts b/src/loaded.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/loaded.ts\n@@ -0,0 +1 @@\n+export const loadedAt = () => new Date();\n"),
+        handStep("code-reviewer", { verdict: "pass", summary: "ok" }),
+        handStep("acceptance-tester", { verdict: "pass", summary: "ok" }),
+      ],
+    };
+
 const CASES: Case[] = [
   { name: "a small item goes through", scenario: { items: [one] }, happens: opened },
   // An item whose Spec a person approves, because only such an item asks the platform's own setting before it repairs anything.
@@ -69,6 +94,8 @@ const CASES: Case[] = [
   { name: "CI takes a while and mergeability is unknown at first", scenario: { items: [one], slowCi: true }, happens: [...opened, "CI finishes"] },
   // No race at all: the second item is built after the first one's change is on the public main only.
   { name: "a second item changes a file the first one already merged", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1 } },
+  { name: "private main follows the first merge late", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1, privateFollows: "late" } },
+  { name: "an item whose agents are replayed from a recording", scenario: { items: [{ ...one, text: recorded.item }], agentSteps: replay(recorded) }, happens: ["person approves proposal A", "push A1", "publish A pr_opened"] },
   // The way a round runs: five at once on one pair, every public pull request open before CI lets any of them merge. B and C change one file (cleanly); D and E each
   // bring a migration with the same number.
   { name: "five items at once", scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true } },
@@ -128,6 +155,34 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     }
   }, 60_000);
 
+  it("an item whose agents are replayed from a recording stays green on unchanged prompts and turns red on a changed one", async () => {
+    // The prompts of one run, as a recording would hold them.
+    const seen = new Map<string, string>();
+    const held = replay({ ...recorded, steps: recorded.steps.map((s) => ({ ...s, promptHash: "" })) });
+    const items = [{ ...one, text: recorded.item }];
+    const noting: Scenario = { items, agentSteps: async (ask) => (seen.set(`${ask.role} ${ask.round}`, promptHash(ask.prompt)), held(ask)) };
+    expect((await rehearse(db, CASES.length, noting)).done).toBe(true);
+    const hashed: Recording = { ...recorded, steps: recorded.steps.map((s) => ({ ...s, promptHash: seen.get(`${s.role} ${s.round}`) ?? "" })) };
+    expect(seen.size).toBeGreaterThan(1);
+    expect((await rehearse(db, CASES.length + 1, { items, agentSteps: replay(hashed) })).done).toBe(true);
+    // One word of the task changes.
+    const changed = [{ ...one, text: { ...recorded.item, title: `${recorded.item.title} today` } }];
+    await expect(rehearse(db, CASES.length + 2, { items: changed, agentSteps: replay(hashed) })).rejects.toThrow("the prompt for project-manager, round 1 differs from the recorded one");
+  });
+
+  it("a replayed builder's commit message with a reason reaches the reviewer's prompt", async () => {
+    const why = "the note the test reads";
+    const patch = "diff --git a/src/outside.ts b/src/outside.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/outside.ts\n@@ -0,0 +1 @@\n+export const outside = 1;\n";
+    const messages = ["say when it was loaded", `and its note\n\nOutside the Spec's list: src/outside.ts: ${why}`];
+    const steps = recorded.steps.map((s) => ({ ...s, promptHash: "", ...(s.role === "executor" ? { patch: s.patch + patch, commits: messages } : {}) }));
+    // A file outside the list brings the security reviewer in too.
+    const held = replay({ ...recorded, steps: [...steps, { ...handStep("security-reviewer", { verdict: "pass", summary: "ok" }), promptHash: "" }] });
+    let reviewed = "";
+    const scenario: Scenario = { items: [{ ...one, text: recorded.item }], agentSteps: async (ask) => (ask.role === "code-reviewer" && (reviewed = ask.prompt), held(ask)) };
+    expect((await rehearse(db, CASES.length + 3, scenario)).done).toBe(true);
+    expect(reviewed).toContain(why);
+  });
+
   it.each(CASES.map((c, n) => ({ ...c, n })))("$name", async ({ n, scenario, happens }) => {
     const out = await rehearse(db, n, scenario);
     // One line per item, whether or not it got there.
@@ -140,7 +195,9 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     // Each item's own change is on the public default branch, and no sibling's merge took it away again.
     for (const item of scenario.items) {
       const pushed = out.did.filter((d) => d.startsWith(`push ${item.key}`)).length;
-      if (item.changes === "shared") expect(out.files["src/shared.ts"]).toContain(`line${item.key} = ${pushed}`);
+      // A replayed item changes what its recorded patch changes.
+      if (scenario.agentSteps) expect(Object.keys(out.files)).toEqual(expect.arrayContaining(recorded.steps.flatMap((s) => [...s.patch.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => m[1]!))));
+      else if (item.changes === "shared") expect(out.files["src/shared.ts"]).toContain(`line${item.key} = ${pushed}`);
       else if (item.changes === "own") expect(out.files[`src/${item.key.toLowerCase()}.ts`]).toContain(`= ${pushed}`);
     }
     // Every migration on the public branch has its own number.

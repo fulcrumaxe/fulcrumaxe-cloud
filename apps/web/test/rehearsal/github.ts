@@ -55,12 +55,13 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
   const repos = new Map<string, FakeRepo>();
   const unknown: string[] = [];
   let nextPull = 100;
+  const madeByApp = new Set<string>();
   let statusId = 0;
 
   const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { env: ENV, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
 
   /** A commit made by "somebody": files written on `branch` (created from `from`) of the bare repository. Returns the new head. */
-  function commit(repo: FakeRepo, branch: string, files: Record<string, string>, message: string, from = "main"): string {
+  function commit(repo: FakeRepo, branch: string, files: Record<string, string>, message: string, from = "main", patch = ""): string {
     const work = mkdtempSync(path.join(root, "work-"));
     execFileSync("git", ["clone", "-q", repo.dir, work], { env: ENV, stdio: "ignore" });
     const exists = git(work, "branch", "-r", "--list", `origin/${branch}`) !== "";
@@ -70,7 +71,10 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       writeFileSync(path.join(work, file), text);
     }
     git(work, "add", "-A");
-    git(work, "commit", "-q", "--allow-empty", "-m", message);
+    // A recorded agent's change, as a patch against the commit its working copy was on.
+    if (patch !== "") execFileSync("git", ["-C", work, "apply", "--index", "--3way", "--binary", "-"], { env: ENV, input: patch, stdio: ["pipe", "ignore", "pipe"] });
+    // The message can be an agent's own text: it goes to git on standard input, never on the command line.
+    execFileSync("git", ["-C", work, "commit", "-q", "--allow-empty", "-F", "-"], { env: ENV, input: message, stdio: ["pipe", "ignore", "pipe"] });
     git(work, "push", "-q", "origin", branch);
     const sha = git(work, "rev-parse", "HEAD");
     rmSync(work, { recursive: true, force: true });
@@ -165,6 +169,18 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       const files = git(r.dir, "diff", "--name-status", "--no-renames", `${merge}..${tip}`).split("\n").filter(Boolean).map((line) => ({ status: { A: "added", M: "modified", D: "removed" }[line[0] as "A"] ?? "modified", filename: line.split("\t")[1]!, changes: 1, patch: patchOf(r, `${merge}..${tip}`, line.split("\t")[1]!) }));
       return ok({ status: commits.length === 0 ? (behind ? "behind" : "identical") : behind ? "diverged" : "ahead", ahead_by: commits.length, behind_by: behind, total_commits: commits.length, merge_base_commit: { sha: merge }, base_commit: { sha: base }, commits: commits.map((sha) => ({ sha })), files });
     }],
+    // The commit list, newest first. A merge the app asked for is written by its bot and signed by GitHub; anything else is a person's.
+    ["GET", /^\/commits$/, (r, _m, req) => {
+      const q = (req.query ?? {}) as { sha?: string; per_page?: number; page?: number };
+      const per = Number(q.per_page ?? 30);
+      const shas = git(r.dir, "rev-list", `--max-count=${per}`, `--skip=${(Number(q.page ?? 1) - 1) * per}`, String(q.sha ?? "main")).split("\n").filter(Boolean);
+      return ok(shas.map((sha) => {
+        const app = madeByApp.has(sha);
+        const parents = git(r.dir, "show", "-s", "--format=%P", sha).split(" ").filter(Boolean);
+        const login = { author: { login: app ? "fulcrumaxe[bot]" : "person" }, committer: { login: app ? "web-flow" : "person" } };
+        return { sha, parents: parents.map((p) => ({ sha: p })), ...login, commit: { message: git(r.dir, "show", "-s", "--format=%B", sha), verification: { verified: app } } };
+      }));
+    }],
     ["GET", /^\/commits\/([0-9a-f]{40})$/, (r, m) => {
       if (!head(r, m[1]!)) return missing();
       const parents = git(r.dir, "show", "-s", "--format=%P", m[1]!).split(" ").filter(Boolean);
@@ -209,10 +225,16 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       const [base, tip] = [head(r, b.base), head(r, b.head)];
       if (!base || !tip) return missing();
       if (git(r.dir, "merge-base", base, tip) === tip) return { status: 204, body: undefined, headers: {} };
-      const tree = git(r.dir, "merge-tree", "--write-tree", base, tip).split("\n")[0]!;
+      let tree: string;
+      try {
+        tree = git(r.dir, "merge-tree", "--write-tree", base, tip).split("\n")[0]!;
+      } catch {
+        return { status: 409, body: { message: "Merge conflict" }, headers: {} };
+      }
       const sha = git(r.dir, "commit-tree", tree, "-p", base, "-p", tip, "-m", b.commit_message ?? "merge");
       git(r.dir, "update-ref", `refs/heads/${b.base}`, sha, base);
-      return ok({ sha }, 201);
+      madeByApp.add(sha);
+      return ok({ sha, parents: [{ sha: base }, { sha: tip }] }, 201);
     }],
     ["GET", /^\/pulls$/, (r, _m, req) => {
       const q = req.query ?? {};
@@ -230,6 +252,24 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       const read = (reads.get(p.number) ?? 0) + 1;
       reads.set(p.number, read);
       return ok(read <= (faults.unknownReads ?? 0) ? { ...pullJson(r, p), mergeable: null, mergeable_state: "unknown" } : pullJson(r, p));
+    }],
+    // Oldest first, as GitHub lists them. One page is all the rehearsal ever has.
+    // A review round reads named files at the head it reviews.
+    ["GET", /^\/contents\/(.+)$/, (r, m, req) => {
+      const at = `${String(req.query?.ref ?? "main")}:${decodeURIComponent(m[1]!)}`;
+      try {
+        if (git(r.dir, "cat-file", "-t", at) !== "blob") return ok([]);
+        return ok({ type: "file", encoding: "base64", content: execFileSync("git", ["-C", r.dir, "cat-file", "blob", at], { env: ENV, maxBuffer: 1 << 28 }).toString("base64") });
+      } catch {
+        return missing();
+      }
+    }],
+    ["GET", /^\/pulls\/(\d+)\/commits$/, (r, m, req) => {
+      const p = pullOf(r, m[1]!);
+      if (!p) return missing();
+      if (Number(req.query?.page ?? 1) > 1) return ok([]);
+      const log = git(r.dir, "log", "--reverse", "-z", "--format=%H%n%B", `${p.base}..${p.headSha}`);
+      return ok(log.split("\0").filter(Boolean).map((entry) => ({ sha: entry.slice(0, 40), commit: { message: entry.slice(41).trimEnd() } })));
     }],
     ["GET", /^\/pulls\/(\d+)\/files$/, (r, m) => {
       const p = pullOf(r, m[1]!);
