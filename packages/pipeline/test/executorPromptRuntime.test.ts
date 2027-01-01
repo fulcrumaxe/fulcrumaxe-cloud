@@ -43,6 +43,18 @@ describe("promptRuntimeOf", () => {
   });
 });
 
+// A builder that has to work out how to run one file can spend its whole time limit on it: `pnpm test -- file` runs every test, and a piped run says nothing until it ends.
+describe("how to run one test file", () => {
+  it.each(["sandbox", "runner"] as const)("%s: the build and the fix prompt say it, ahead of the untrusted text", (runtime) => {
+    for (const p of [buildExecutorPrompt({ ...BUILD, runtime }), buildFixPrompt({ ...FIX, runtime })]) {
+      expect(p).toContain("if your test runner takes a file, give the path to the runner or linter itself, with no `--` before it (for example `pnpm exec vitest run path/to/file.test.mjs`)");
+      expect(p).toContain("use the tool's folder switch (`pnpm --dir apps/x exec vitest run test/y.test.mjs`)");
+      expect(p).toContain("Do not pipe a test or lint run through `tail` or `head`");
+      expect(p.indexOf("pnpm exec vitest run path/to/file")).toBeLessThan(p.indexOf(UNTRUSTED_DELIMITER_START));
+    }
+  });
+});
+
 describe("buildExecutorPrompt by runtime", () => {
   it("the runner prompt forbids copying private plan data, on both runtimes, in the platform's own lines ahead of the untrusted Spec", () => {
     for (const rebuild of [false, true]) {
