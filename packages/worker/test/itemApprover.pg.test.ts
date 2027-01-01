@@ -71,6 +71,11 @@ describe("the person whose approval an item was started on [pg]", { timeout: 90_
     await approval(a, await card(a, "closed"));
     expect(await read(a.accountId, unrecorded)).toBeNull();
 
+    // Somebody who is no owner or admin here (any more).
+    const gone = await card(a);
+    await approval({ ...a, userId: randomUUID() }, gone);
+    expect(await read(a.accountId, gone)).toBeNull();
+
     const other = await seedAccount(admin, randomUUID());
     const theirs = await card(other);
     await approval(other, theirs);

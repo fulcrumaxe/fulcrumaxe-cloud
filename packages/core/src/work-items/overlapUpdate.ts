@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { readItemApprover } from './itemApprover.js';
 import { blockingReasons } from './mergeReadiness.js';
 
 /**
@@ -26,18 +27,30 @@ export async function countOverlapUpdates(client: Pick<PoolClient, 'query'>, acc
 
 /** What the merge check says of a paired item that only what merged before it holds. */
 const OVERTAKEN = ['overlap_unreviewed', 'ordered_resource_out_of_order'];
+const UNPUBLISHED = 'public_head_not_reviewed';
 
-/**
- * `update`: the newest merge check is about the private head the public pull request shows now, and shared files are all that holds the merge. `ask`: that
- * update has reached the public pull request and the new head has not been looked at yet. `renumber`: a number was taken as well, and no round for it has
- * stopped: the review is looked at again, and its renumber round takes the private default branch in itself. Null: none of these.
- */
-export async function readOverlapUpdateDue(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<'update' | 'ask' | 'renumber' | null> {
-  const { rows } = await client.query<{ reasons: string[]; gate_head: string; source_head: string; updated: boolean; stopped: boolean }>(
-    `SELECT g.reasons, g.head_sha AS gate_head, p.source_head,
+export interface OverlapDue {
+  /**
+   * `update`: the newest merge check is about the private head the public pull request shows now, and shared files are all that holds the merge. `asked`: that head
+   * was already published for this very answer, so only the merge check is owed. `ask`: an update has reached the public pull request and the new head has not been
+   * looked at yet. `renumber`: a number was taken as well, and no round for it has stopped: the review is looked at again, and its renumber round takes the private
+   * default branch in itself. `publish`: a renumber round's head passed its whole review and never reached the public pull request.
+   */
+  state: 'update' | 'asked' | 'ask' | 'renumber' | 'publish';
+  /** The private head the merge check answered about, and the number of that answer. */
+  gateHead: string;
+  answer: string;
+}
+
+export async function readOverlapDue(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<OverlapDue | null> {
+  const { rows } = await client.query<{ reasons: string[]; gate_head: string; source_head: string; answer: string; updated: boolean; published: boolean; stopped: boolean; renumbered: boolean }>(
+    `SELECT g.reasons, g.head_sha AS gate_head, g.seq::text AS answer, p.source_head,
             EXISTS (SELECT 1 FROM work_item_driver_events s WHERE s.account_id = w.account_id AND s.work_item_id = w.id AND s.kind IN ('stopped', 'escalated') AND s.seq > g.seq) AS stopped,
             EXISTS (SELECT 1 FROM run_events u JOIN agent_runs x ON x.account_id = u.account_id AND x.id = u.run_id
-                     WHERE u.account_id = w.account_id AND x.work_item_id = w.id AND u.kind = $3 AND u.payload->>'head' = p.source_head AND u.payload->>'from' = g.head_sha) AS updated
+                     WHERE u.account_id = w.account_id AND x.work_item_id = w.id AND u.kind = $3 AND u.payload->>'head' = p.source_head AND u.payload->>'from' = g.head_sha) AS updated,
+            EXISTS (SELECT 1 FROM run_events u JOIN agent_runs x ON x.account_id = u.account_id AND x.id = u.run_id
+                     WHERE u.account_id = w.account_id AND x.work_item_id = w.id AND u.kind = $3 AND u.payload->>'answer' = g.seq::text) AS published,
+            EXISTS (SELECT 1 FROM merge_conflict_rounds c WHERE c.account_id = w.account_id AND c.work_item_id = w.id AND c.kind = 'renumber' AND c.outcome = 'paired_renumber' AND c.to_sha = g.head_sha) AS renumbered
        FROM work_items w
        JOIN plane_pushes p ON p.account_id = w.account_id AND p.work_item_id = w.id AND p.repo_id = w.repo_id AND p.state = 'pr_opened' AND p.managed_by_person_at IS NULL
        JOIN repo_pairing r ON r.account_id = w.account_id AND r.repo_id = w.repo_id AND lower(r.code_repo) = lower(p.code_repo)
@@ -47,16 +60,26 @@ export async function readOverlapUpdateDue(client: Pick<PoolClient, 'query'>, ac
       LIMIT 1`, [accountId, workItemId, OVERLAP_UPDATE_EVENT]);
   const found = rows[0];
   const blocking = found ? blockingReasons(found.reasons) : [];
-  if (!found || blocking.length === 0 || !blocking.every((reason) => OVERTAKEN.includes(reason))) return null;
-  if (blocking.includes('ordered_resource_out_of_order')) return found.gate_head === found.source_head && !found.stopped ? 'renumber' : null;
-  if (found.gate_head !== found.source_head) return found.updated ? 'ask' : null;
-  return (await countOverlapUpdates(client, accountId, workItemId)) < OVERLAP_UPDATES_MAX ? 'update' : null;
+  if (!found || blocking.length === 0 || !blocking.every((reason) => reason === UNPUBLISHED || OVERTAKEN.includes(reason))) return null;
+  const due = (state: OverlapDue['state']): OverlapDue => ({ state, gateHead: found.gate_head, answer: found.answer });
+  const shown = found.gate_head === found.source_head;
+  if (blocking.includes(UNPUBLISHED)) return !shown && found.renumbered ? due('publish') : null;
+  if (blocking.includes('ordered_resource_out_of_order')) return shown && !found.stopped ? due('renumber') : null;
+  if (!shown) return found.updated ? due('ask') : null;
+  if (found.published) return due('asked');
+  return (await countOverlapUpdates(client, accountId, workItemId)) < OVERLAP_UPDATES_MAX ? due('update') : null;
+}
+
+export async function readOverlapUpdateDue(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<OverlapDue['state'] | null> {
+  return (await readOverlapDue(client, accountId, workItemId))?.state ?? null;
 }
 
 /** The card's sentence while such an update is due: what the item waits for. */
-export async function readOverlapWaitSentence(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<string | null> {
+export async function readOverlapWaitSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
   const due = await readOverlapUpdateDue(client, accountId, workItemId);
+  if (due === null || due === 'ask' || due === 'asked') return null;
+  if ((await readItemApprover(client, accountId, workItemId)) === null) return 'A person has to approve this again before the public pull request is brought up to date.';
   if (due === 'update') return 'Waits for the private repository to receive what merged in the public one, which changed files this also changes; then it is brought up to date and reviewed again by itself.';
   if (due === 'renumber') return 'Waits for the private repository to receive what merged in the public one, which took the same number; then it is renumbered and reviewed again by itself.';
-  return null;
+  return 'The renumbered change passed review; it is put on the public pull request by itself.';
 }

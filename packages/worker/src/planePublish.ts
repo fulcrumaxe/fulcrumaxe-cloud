@@ -16,7 +16,8 @@ import { resumeAfterRefusedUpdate, UPDATE_WAKE_EVENT } from "@fx/core/src/repos/
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { FIX_BASE_EVENT, recordRepublishRefusal } from "./fixRoundBase.js";
-import { countOverlapUpdates, OVERLAP_UPDATE_EVENT, readOverlapUpdateDue } from "@fx/core/src/work-items/overlapUpdate.js";
+import { readItemApprover } from "@fx/core/src/work-items/itemApprover.js";
+import { countOverlapUpdates, OVERLAP_UPDATE_EVENT, readOverlapDue } from "@fx/core/src/work-items/overlapUpdate.js";
 import { haltOnScanRefusal } from "./publishHalt.js";
 import { raiseAfterLeaseFailure, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { BASE_FIX_OWED, MAX_UPDATE_RECOVERIES, bringUpToDate, hasRunEvent, oweBaseFix } from "./publishRecovery.js";
@@ -1279,9 +1280,10 @@ async function lookUpdate(deps: PlanePublishDeps, accountId: string, workItemId:
  */
 async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItemId: string, facts: Facts): Promise<PublishResult | null> {
   if (facts.itemStage !== "review_passed" || facts.pairing === null) return null;
-  const due = await withTenant(deps.pool, accountId, (c) => readOverlapUpdateDue(c, accountId, workItemId));
-  if (due === null) return null;
-  const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
+  const found = await withTenant(deps.pool, accountId, (c) => readOverlapDue(c, accountId, workItemId));
+  if (found === null) return null;
+  const due = found.state;
+  const no =(why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
   const { askLook, mainHoldsChange } = deps;
   const { sourceHead, prNumber } = facts;
   const base = facts.fixBase?.sha ?? facts.baseSha;
@@ -1297,9 +1299,18 @@ async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItem
     if (main !== null) await ask(sourceHead, main);
     return no("not_retryable");
   }
+  // Already published for the answer on record, and no newer one came: only the merge check is owed. Nothing is sent and no attempt is counted.
+  if (due === "asked") {
+    await askGateAbout(deps, accountId, workItemId, { kind: "updated", attemptNo: 0 });
+    return no("not_retryable");
+  }
+  // The public pull request changes only under an approval that still stands; the card says a person has to give it again.
+  if ((await withTenant(deps.pool, accountId, (c) => readItemApprover(c, accountId, workItemId))) === null) return no("not_retryable");
   if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId)))) return no("not_retryable");
   if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId, null)))) return no("busy");
-  const { rows: live } = await withTenant(deps.pool, accountId, (c) =>
+  // The private head this works from: the one the public pull request shows, or (`publish`) the reviewed one that never reached it. `republish` proves either.
+  const from = due === "publish" ? found.gateHead : sourceHead;
+  const { rows: live } =await withTenant(deps.pool, accountId, (c) =>
     c.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = $2 AND dispatch_repo_id = $3 AND status IN ('pending', 'running') LIMIT 1", [accountId, PLANE_PUBLISH_ROLE, facts.repo.id]),
   );
   if (live.length > 0) return no("busy");
@@ -1310,8 +1321,8 @@ async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItem
   let head: string;
   try {
     const { rows } = await withTenant(deps.pool, accountId, (c) => c.query<{ id: string }>("SELECT id FROM repos WHERE account_id = $1 AND id <> $2 AND lower(gh_owner || '/' || gh_name) = lower($3) ORDER BY id LIMIT 1", [accountId, facts.repo.id, facts.codeRepo]));
-    if (!rows[0] || !(await mainHoldsChange({ repo: facts.repo, publicRepoId: rows[0].id, codeRepo: facts.codeRepo, overlayGlobs: facts.pairing.overlayGlobs, base, head: sourceHead }))) return no("not_retryable");
-    const up = await bringUpToDate(deps.pool, deps.fixHeads, { accountId, workItemId }, facts.repo, branch, `publish:${facts.runId}:overlap:${sourceHead}`);
+    if (!rows[0] || !(await mainHoldsChange({ repo: facts.repo, publicRepoId: rows[0].id, codeRepo: facts.codeRepo, overlayGlobs: facts.pairing.overlayGlobs, base, head: from }))) return no("not_retryable");
+    const up = await bringUpToDate(deps.pool, deps.fixHeads, { accountId, workItemId }, facts.repo, branch, `publish:${facts.runId}:overlap:${from}`);
     if (up.kind === "conflict") {
       if (up.stacked) return no("not_retryable");
       await oweBaseFix(deps.pool, accountId, facts.runId);
@@ -1325,20 +1336,23 @@ async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItem
     // fx-swallow-ok: GitHub could not be asked; nothing is spent and the next pass asks again
     return no("not_retryable");
   }
-  if (!(await onlyPlatformMerges(deps, accountId, facts, branch, sourceHead, head))) {
+  if (!(await onlyPlatformMerges(deps, accountId, facts, branch, from, head))) {
     return { kind: "refused", code: await withTenant(deps.pool, accountId, (c) => recordRepublishRefusal(c, { accountId, workItemId }, { code: REPUBLISH_BRANCH_CHANGED, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId })), attemptNo: null };
   }
   await withTenant(deps.pool, accountId, async (c) => {
     await insertRunEvent(c, accountId, facts.runId, FIX_BASE_EVENT, { base_sha: mainSha, branch });
-    await insertRunEvent(c, accountId, facts.runId, OVERLAP_UPDATE_EVENT, { from: sourceHead, head });
+    await insertRunEvent(c, accountId, facts.runId, OVERLAP_UPDATE_EVENT, { from, head });
   });
   const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
   if (next === null || next.fixBase === null) return no("not_retryable");
   console.info(JSON.stringify({ event: "plane.overlap_update", work_item_id: workItemId }));
   const result = await republish(deps, accountId, next, true, undefined, { head, uncounted: true });
   if (result.kind !== "updated") return result;
-  // The same private head published on a newer public main: its reviews stand, and only the merge check is asked again.
-  if (head === sourceHead) return askGateAbout(deps, accountId, workItemId, result);
+  // A reviewed head published as it is (the one already shown, on a newer public main, or `publish`'s): its reviews stand, and only the merge check is asked.
+  if (head === from) {
+    await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, OVERLAP_UPDATE_EVENT, { from, head, answer: found.answer }));
+    return askGateAbout(deps, accountId, workItemId, result);
+  }
   await ask(head);
   return result;
 }

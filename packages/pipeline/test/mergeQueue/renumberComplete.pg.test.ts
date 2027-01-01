@@ -135,8 +135,8 @@ describe("D#519 MQ5-b2 renumber round end [pg]", () => {
     };
     const entry = async (): Promise<MergeQueueEntry> => (await tenant(r.accountId, (c) => getEntry(c, r.accountId, a.entryId)))!;
     /** What the republish of a paired item's public copy says; unset for an item with none. */
-    const copy: { outcome?: "pending" | "done" | "failed" } = {};
-    ports.publicOutcome = async () => copy.outcome ?? "none";
+    const copy: { outcome?: "pending" | "done" | "failed"; asked: number } = { asked: 0 };
+    ports.publicOutcome = async () => (copy.asked++, copy.outcome ?? "none");
     return {
       copy,
       log,
@@ -441,6 +441,33 @@ describe("D#519 MQ5-b2 renumber round end [pg]", () => {
     await idle.s.endRun(idle.round.runId!);
     expect(await idle.s.complete()).toEqual({ outcome: "stopped", reason: "ordered_resource_out_of_order" });
     expect((await rounds(idle.r, idle.a))[0]).toMatchObject({ outcome: "pushed_nothing" });
+  });
+
+  /** A paired round that began with the platform's merge of the default branch, and the renamed head its run pushed on top of it. */
+  async function pairedRound(extra: string[] = []) {
+    const t = await running();
+    const merged = "7".repeat(40);
+    await db.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'pr_head_pushed', 'base_synced', $3, $4)", [t.r.accountId, t.a.workItemId, merged, `base_synced:${t.round.fromSha}..${merged}`]);
+    const to = push(t.a, { ...t.round, fromSha: merged }, { old: mig(710), neu: mig(713), changed: [...mig(713), ...mig(710), ...extra] });
+    t.a.g.world.compares[`${t.round.fromSha}...${to}`] = { status: "ahead", aheadBy: 2, behindBy: 0, mergeBaseSha: t.round.fromSha, files: [] };
+    return { ...t, to };
+  }
+
+  // A run that pushed and then failed has no republish outcome at all; the head still carries the merge.
+  it("a paired round whose run failed after pushing is reviewed whole, not on the renamed files alone", async () => {
+    const t = await pairedRound();
+    await t.s.endRun(t.round.runId!, "failed");
+    expect(await t.s.complete()).toEqual({ outcome: "returned", reason: "paired_renumber" });
+    expect(t.s.started).toEqual([]);
+    expect((await rounds(t.r, t.a))[0]).toMatchObject({ outcome: "paired_renumber", toSha: t.to });
+  });
+
+  it("a paired round that changed files outside its scope stops before anything is published", async () => {
+    const t = await pairedRound(["src/unrelated.ts"]);
+    await t.s.endRun(t.round.runId!);
+    t.s.copy.outcome = "done";
+    expect(await t.s.complete()).toEqual({ outcome: "stopped", reason: "renumber_out_of_scope" });
+    expect(t.s.copy.asked).toBe(0);
   });
 
   describe("MQ5-b2-6: the round's bound and start decisions hold after the flip", () => {
