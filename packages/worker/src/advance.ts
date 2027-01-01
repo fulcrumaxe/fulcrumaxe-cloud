@@ -442,6 +442,8 @@ export interface AdvanceRoundResult {
   /** Fix rounds already started when the decision was made. */
   round: number;
   recorded: Array<{ role: string; runId: string; verdict: string; outcome: string }>;
+  /** `item_ended` only: the item had already merged or closed. */
+  ended?: string;
   nextRound?: number;
   /** `ci_pending` only: why CI is not finished (fixed words), and the required checks that never reported (public check names) when `required_missing` is one. */
   ciReasons?: string[];

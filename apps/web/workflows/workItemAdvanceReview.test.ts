@@ -180,7 +180,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     }),
     advanceRecordRound: vi.fn(async (_who: unknown, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">) => {
       const r = w.realDecide ? { decision: decideRound({ requiredRoles: input.requiredRoles as never, verdicts: input.verdicts as never, fixRoundsStarted: 0 }) as string } : rounds.length > 1 ? rounds.shift()! : rounds[0]!;
-      return { decision: r.decision, round: r.round ?? 0, ...((r as { reason?: string }).reason ? { reason: (r as { reason?: string }).reason } : {}), ...(r.ciReasons ? { ciReasons: r.ciReasons } : {}), ...(r.ciMissing ? { ciMissing: r.ciMissing } : {}), ...(r.ciRunning ? { ciRunning: r.ciRunning } : {}), ...(r.ciFailed ? { ciFailed: r.ciFailed } : {}), ...(r.nextRound !== null ? { nextRound: r.nextRound ?? (r.round ?? 0) + 1 } : {}), recorded: input.verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: "passed" })) };
+      return { decision: r.decision, round: r.round ?? 0, ...((r as { reason?: string }).reason ? { reason: (r as { reason?: string }).reason } : {}), ...(r.ciReasons ? { ciReasons: r.ciReasons } : {}), ...(r.ciMissing ? { ciMissing: r.ciMissing } : {}), ...(r.ciRunning ? { ciRunning: r.ciRunning } : {}), ...(r.ciFailed ? { ciFailed: r.ciFailed } : {}), ...((r as { ended?: string }).ended ? { ended: (r as { ended?: string }).ended } : {}), ...(r.nextRound !== null ? { nextRound: r.nextRound ?? (r.round ?? 0) + 1 } : {}), recorded: input.verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: "passed" })) };
     }),
     advanceRecordMergeOnly: vi.fn(async (_who: unknown, _input: { headSha: string; prNumber: number; baseRef: string; requiredRoles: string[] }) => {
       const list = w.mergeOnly ?? [{ decision: "full_review", reason: "no_prior_review" }];
@@ -533,6 +533,17 @@ describe("reviews on the pull request's exact head", () => {
     expect(out).toEqual({ status: "needs_human", detail: "reviewer_unverifiable" });
     expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
     expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
+  });
+
+  it("merged by a person while the review ran: the workflow ends as merged, with no fix round and no merge gate", async () => {
+    const w = fresh({
+      verdict: () => ({ status: "succeeded", envelope: { verdict: "needs-fix", findings: ["a.ts:1 - wrong"], summary: "" } }),
+      rounds: [{ decision: "item_ended", ended: "merged" } as { decision: string }],
+    });
+    const t = setup(w);
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged" });
+    expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
+    expect(t.worker.advanceRecordRound).toHaveBeenCalledTimes(1);
   });
 
   it("an unverifiable acceptance tester beside a needs-fix: the fix round goes ahead and carries only the reviewer that asked for changes", async () => {

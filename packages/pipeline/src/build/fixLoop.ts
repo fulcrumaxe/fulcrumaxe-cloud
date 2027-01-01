@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
-import { WorkItemHaltedError, type WorkItemTransitionReviewer } from "@fx/core/src/work-items/stages.js";
+import { IllegalStageTransitionError, TERMINAL_WORK_ITEM_STAGES, WorkItemHaltedError, type WorkItemTransitionReviewer } from "@fx/core/src/work-items/stages.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import { failClosedOnQueued, NoSpecVersionError, WorkItemHaltedError as RunWorkItemHaltedError, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
@@ -81,6 +81,8 @@ export type RecordReviewVerdictResult =
   | { outcome: "escalated"; labels: LabelDiff; roundNumber: number }
   /** The item is halted: nothing was recorded, no label diff applies, no fix round started. */
   | { outcome: "halted"; labels: LabelDiff }
+  /** The item was already merged or closed: no transition, no label diff, no fix round. */
+  | { outcome: "item_ended"; labels: LabelDiff }
   /** D#6 R4d-5c (C36): the fix round was not started: the build it continues has no Spec version (built before the pin). No run row, no job. */
   | { outcome: "refused"; labels: LabelDiff; reason: "no_spec_version" };
 
@@ -93,6 +95,9 @@ async function countChangesRequestedRounds(client: PoolClient, accountId: string
   );
   return Number(rows[0]?.count ?? "0");
 }
+
+/** recordStage refused a move because the item is already merged or closed. */
+const isEnded = (err: unknown): boolean => err instanceof IllegalStageTransitionError && (TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(err.from);
 
 /** C7/C18: the escalation domain event, in the SAME transaction as its
  * `needs_human` stage transition. Payload carries ids and the triggering
@@ -107,13 +112,20 @@ export async function escalate(
   /** Replaces the default payload; reused by continuation.ts (H14c-5d C7). */
   payload: Record<string, string | number | boolean | null> = { workItemId, sourceRunId: runId },
 ): Promise<void> {
-  const result = await recordStage(client, {
-    workItemId,
-    toStage: "needs_human",
-    at,
-    source: "control_plane",
-    sourceRef: `escalate-${runId}`,
-  });
+  let result: { recorded: boolean };
+  try {
+    result = await recordStage(client, {
+      workItemId,
+      toStage: "needs_human",
+      at,
+      source: "control_plane",
+      sourceRef: `escalate-${runId}`,
+    });
+  } catch (err) {
+    // A merged or closed item needs nobody.
+    if (isEnded(err)) return;
+    throw err;
+  }
   if (result.recorded) {
     await emitDomainEvent(client, {
       type: "work_item.needs_human",
@@ -174,6 +186,8 @@ export async function recordReviewVerdict(
   } catch (err) {
     // A review that was still running when the customer halted must not take the item out of the halt: nothing is written.
     if (err instanceof WorkItemHaltedError) return { outcome: "halted", labels: { add: [], remove: [] } };
+    // A person merged or closed while the review ran: the stage stays, and the caller goes on to keep the rest of the round.
+    if (isEnded(err)) return { outcome: "item_ended", labels: { add: [], remove: [] } };
     throw err;
   }
   const { recorded, roundNumber } = stored;
