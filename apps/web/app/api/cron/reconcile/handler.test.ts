@@ -77,6 +77,7 @@ describe("GET /api/cron/reconcile: the tick", () => {
       "sandbox_reap_idle",
       "sandbox_inventory",
       "machine_server_sweep",
+      "machine_checkout_check",
       "engine_session_stops",
       "setup_install_pr",
       "setup_finish",

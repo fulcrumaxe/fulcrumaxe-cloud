@@ -74,7 +74,9 @@ export const EXPORT_MANIFEST: readonly ExportEntry[] = [
   own("work_items", ["id", "repo_id", "kind", "gh_number", "state", "stage", "title", "priority", "discussion_id", "parent_id", "created_at", "updated_at"]),
   { ...own("work_item_closings", ["transition_id", "work_item_id", "reason", "closed_by", "closed_at"]), orderBy: "transition_id" },
   own("machine_licences", ["id", "kind", "people_included", "servers_included", "source", "granted_at", "expires_at", "revoked_at", "revoked_cause", "replaces_id"]),
-  own("agent_runs", ["id", "work_item_id", "role", "runtime", "status", "model", "tokens_in", "tokens_out", "usd", "head_sha", "execution_mode", "created_at", "started_at", "ended_at"]),
+  // The account's own licence purchases as started: what was asked for and how it ended. No price and no provider id.
+  { ...own("machine_checkouts", ["kind", "people_included", "licence_id", "ended_as", "created_at"]), orderBy: "created_at" },
+  own("agent_runs",["id", "work_item_id", "role", "runtime", "status", "model", "tokens_in", "tokens_out", "usd", "head_sha", "execution_mode", "created_at", "started_at", "ended_at"]),
   own("run_events", ["id", "run_id", "seq", "kind", "payload", "created_at"]),
   own("ledger", ["id", "kind", "source", "usd", "run_id", "budget", "reason", "created_at"]),
   own("memory_entries", ["id", "scope", "scope_ref", "kind", "body", "why", "author_kind", "provenance", "status", "created_by", "approved_by", "approved_at", "expires_at", "deleted_at", "version", "supersedes_id", "created_at", "updated_at"]),

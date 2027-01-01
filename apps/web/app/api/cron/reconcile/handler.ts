@@ -7,7 +7,7 @@ import { createErrorReporter, reportError } from "@fx/telemetry";
 import { opsAlertSinkFromEnv } from "../../../../lib/opsAlertSink";
 import { githubInstallationsJobFromEnv } from "../../../../lib/github/installationReconcile";
 import { githubReposJobFromEnv } from "../../../../lib/github/repoReconcile";
-import { reconcileStripeClient, stripeKeyIsLive, stripeReconcileKeyFromEnv } from "@fx/billing";
+import { checkMachineCheckouts, reconcileStripeClient, stripeKeyIsLive, stripeReconcileKeyFromEnv, type StripeLike } from "@fx/billing";
 import { applyFetchedSubscription } from "@fx/billing/subscriptionSync";
 import { envKekSource, fetchValidationHttpClient, healthCheck, revalidateCreditsExhausted } from "@fx/model-connection";
 import {
@@ -30,6 +30,7 @@ import {
   createEngineSessionStarts,
   createEngineSessionStops,
   createMachineServerSweep,
+  createMachineCheckoutCheck,
   createSetupInstallPrJob,
   type EngineSessionStartsPass,
   type EngineSessionStopsPass,
@@ -275,6 +276,13 @@ export function accountPurgeJobFromEnv(report: ReportError): ReconcileJob {
   return createAccountPurge({ stripe: process.env.STRIPE_SECRET_KEY ? reconcileStripeClient(process.env.STRIPE_SECRET_KEY) : null, reportError: report });
 }
 
+/** D#6 (M4): follows up licence checkouts. Without STRIPE_SECRET_KEY nothing is sold here and the job says not_configured; without an alert sink the operator's notices wait in the database. */
+export function machineCheckoutJobFromEnv(pool: TickDeps["pool"], sink: OpsAlertSink | null): ReconcileJob {
+  if (!process.env.STRIPE_SECRET_KEY) return createMachineCheckoutCheck(null);
+  const stripe = reconcileStripeClient(process.env.STRIPE_SECRET_KEY) as unknown as StripeLike;
+  return createMachineCheckoutCheck((msLeft) => checkMachineCheckouts({ pool, stripe, msLeft, tell: sink ? (text) => sink.send({ kind: "payment", text }) : null }));
+}
+
 let cachedAppUserPool: ReturnType<typeof createPool> | undefined;
 
 /**
@@ -518,7 +526,7 @@ export async function reconcileHandler(
         modelKeyHealth: modelKeyHealthJobFromEnv(deps.platformOpsPool, deps.reportError),
         modelCreditsRevalidate: modelCreditsRevalidateJobFromEnv(deps.platformOpsPool, deps.reportError),
         accountPurge: accountPurgeJobFromEnv(deps.reportError),
-        machine: [createMachineServerSweep(deps.startMachineSweep ?? null), createEngineSessionStops(deps.engineSystemStops ?? null)],
+        machine: [createMachineServerSweep(deps.startMachineSweep ?? null), machineCheckoutJobFromEnv(deps.platformOpsPool, deps.opsAlertSink === undefined ? opsAlertSinkFromEnv() : deps.opsAlertSink),createEngineSessionStops(deps.engineSystemStops ?? null)],
         setupInstall: createSetupInstallPrJob(setupInstallStep(deps)),
         setupFinish: createSetupFinishJob(setupFinishStep(deps)),
         engineStarts: createEngineSessionStarts(deps.engineSystemStarts ?? null),

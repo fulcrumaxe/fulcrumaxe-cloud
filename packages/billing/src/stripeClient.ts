@@ -34,6 +34,8 @@ export interface StripeLike {
   subscriptionItems?: Partial<Pick<Stripe.SubscriptionItemsResource, 'update'>>;
   /** PH-4.10n: the configured prices are read (never written) to compare them with the plan data. Optional like the other late additions; without it the check is skipped. */
   prices?: Partial<Pick<Stripe.PricesResource, 'retrieve'>>;
+  /** D#6: read when a paid licence session's charge says it was disputed. Optional like the other late additions; without it such a session gets no licence yet. */
+  disputes?: Pick<Stripe.DisputesResource, 'list'>;
 }
 
 /**

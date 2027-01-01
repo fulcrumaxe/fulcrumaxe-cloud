@@ -2,12 +2,13 @@
  * D#6 (M4): buying a machine licence: one payment-mode Checkout Session for one licence of the signed-in account, made on our server. Its id is stored before the URL is returned, because the webhook
  * finds the account through that row. Nothing here writes `accounts`. Owner or admin only.
  *
- * Before a new session, the account's earlier ones are closed. One that was paid in that very moment becomes a licence here and now, without waiting for the webhook; where that can't be told, no
- * new session is made, the answer says so (`payment_uncertain`) and the account's audit log gets an entry for a person to find.
+ * One request of an account runs at a time (a short lease), and only so many an hour. Before a new session, the account's earlier ones that have not ended are closed. One that was paid in that very
+ * moment becomes a licence here and now, without waiting for the webhook; where that can't be told, no new session is made, the answer says so (`payment_uncertain`) and the account's audit log gets an
+ * entry for a person to find. The payment provider is never asked inside a database transaction.
  */
+import { randomUUID } from 'node:crypto';
 import { reportError } from '@fx/telemetry';
-import type { Pool, PoolClient } from 'pg';
-import type Stripe from 'stripe';
+import type { Pool } from 'pg';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
 import { authorizeAccountWrite } from '../authorize.js';
 import { appOriginFromEnv } from '../env.js';
@@ -16,8 +17,9 @@ import { buildValidatedReturnUrl } from '../returnUrl.js';
 import { STRIPE_UNAVAILABLE_RESULT, privacyUrlFromEnv, termsUrlFromEnv, type StripeLike } from '../stripeClient.js';
 import { TAX_UNAVAILABLE_RESULT, checkoutTaxParams, isTaxUnavailableError } from '../tax.js';
 import type { BillingCtx } from '../types.js';
-import { fulfilMachineCheckout, noteOnce } from './fulfil.js';
+import { noteOnce } from './fulfil.js';
 import { licencePlacesUsedSql } from './places.js';
+import { IN_THE_WAY, STRIPE_CALL_TIMEOUT_MS, endSession, settleSession, within } from './settle.js';
 import { machineLicenceOffer, type MachineLicenceKind } from './settings.js';
 
 export interface MachineCheckoutInput {
@@ -35,17 +37,7 @@ export type MachineCheckoutResult = { ok: true; url: string } | { ok: false; rea
 
 /** A new session stays payable for an hour (Stripe's minimum is 30 minutes, its default 24 hours). */
 const SESSION_LIFETIME_SECONDS = 3600;
-/** Earlier sessions this far back are looked at. */
-const EARLIER_SESSION_WINDOW_HOURS = 25;
-const STRIPE_CALL_TIMEOUT_MS = 10_000;
-
-function within<T>(ms: number, call: () => Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('stripe_timeout')), ms);
-  });
-  return Promise.race([call(), limit]).finally(() => clearTimeout(timer));
-}
+export const MACHINE_CHECKOUTS_PER_HOUR = 20;
 
 export async function createMachineLicenceCheckout(ctx: BillingCtx, input: MachineCheckoutInput): Promise<MachineCheckoutResult> {
   const { accountId, userId } = ctx.principal;
@@ -58,12 +50,23 @@ export async function createMachineLicenceCheckout(ctx: BillingCtx, input: Machi
   const cancelUrl = buildValidatedReturnUrl(input.cancelPath, appOrigin);
   if (!successUrl || !cancelUrl) return { ok: false, reason: 'invalid_return_url' };
 
-  // One request of an account at a time, Stripe calls included; the lock is never waited for.
-  return withPlatformOps(ctx.pool, async (client): Promise<MachineCheckoutResult> => {
-    const lock = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok', [`machine_checkout:${accountId}`]);
-    if (!lock.rows[0]?.ok) return { ok: false, reason: 'checkout_in_progress' };
+  const lease = randomUUID();
+  const claim = await ctx.pool.query(
+    `INSERT INTO machine_checkout_accounts AS a (account_id, lease, lease_until, presses) VALUES ($1, $2, now() + interval '2 minutes', 1)
+     ON CONFLICT (account_id) DO UPDATE SET lease = EXCLUDED.lease, lease_until = EXCLUDED.lease_until,
+       window_start = CASE WHEN a.window_start < now() - interval '1 hour' THEN now() ELSE a.window_start END,
+       presses = CASE WHEN a.window_start < now() - interval '1 hour' THEN 1 ELSE a.presses + 1 END
+     WHERE (a.lease_until IS NULL OR a.lease_until < now()) AND (a.window_start < now() - interval '1 hour' OR a.presses < $3)
+     RETURNING account_id`,
+    [accountId, lease, MACHINE_CHECKOUTS_PER_HOUR],
+  );
+  if (!claim.rowCount) {
+    const busy = await ctx.pool.query('SELECT 1 FROM machine_checkout_accounts WHERE account_id = $1 AND lease_until > now()', [accountId]);
+    return { ok: false, reason: busy.rowCount ? 'checkout_in_progress' : 'too_many_attempts' };
+  }
 
-    const earlier = await closeEarlierSessions(client, accountId, input);
+  try {
+    const earlier = await closeEarlierSessions(ctx.pool, accountId, input);
     if (earlier) return earlier;
 
     // A bought licence of this kind with a free place means this press is a second one by mistake. With every place in use, another licence is how one gets another server.
@@ -95,62 +98,62 @@ export async function createMachineLicenceCheckout(ctx: BillingCtx, input: Machi
     if (!session.url || !session.id) return STRIPE_UNAVAILABLE_RESULT;
 
     // The row goes in before the URL goes out: the webhook can only credit a session it finds here.
-    await client.query('INSERT INTO machine_checkouts (session_id, account_id, kind, price_id, people_included) VALUES ($1, $2, $3, $4, $5)', [
+    await ctx.pool.query('INSERT INTO machine_checkouts (session_id, account_id, kind, price_id, people_included) VALUES ($1, $2, $3, $4, $5)', [
       session.id, accountId, input.kind, offer.priceId, offer.people,
     ]);
     return { ok: true, url: session.url };
-  });
+  } finally {
+    await ctx.pool.query('UPDATE machine_checkout_accounts SET lease = NULL, lease_until = NULL WHERE account_id = $1 AND lease = $2', [accountId, lease]);
+  }
 }
 
-/** Closes the account's earlier sessions. Null when none of them stands in the way of a new one. */
-async function closeEarlierSessions(client: PoolClient, accountId: string, input: MachineCheckoutInput): Promise<{ ok: false; reason: string } | null> {
+/** Closes the account's earlier sessions, however old. Null when none of them stands in the way of a new one. */
+async function closeEarlierSessions(pool: Pool, accountId: string, input: MachineCheckoutInput): Promise<{ ok: false; reason: string } | null> {
   const sessions = input.stripe.checkout.sessions;
   const timeout = input.stripeTimeoutMs ?? STRIPE_CALL_TIMEOUT_MS;
-  if (!sessions.retrieve || !sessions.expire) return STRIPE_UNAVAILABLE_RESULT;
-  const retrieve = (id: string): Promise<Stripe.Checkout.Session> => within(timeout, () => sessions.retrieve!(id, {}, { timeout }));
-  const { rows } = await client.query<{ session_id: string }>(
-    `SELECT session_id FROM machine_checkouts WHERE account_id = $1 AND licence_id IS NULL AND created_at > now() - make_interval(hours => $2::int) ORDER BY created_at`,
-    [accountId, EARLIER_SESSION_WINDOW_HOURS],
+  if (!sessions.expire) return STRIPE_UNAVAILABLE_RESULT;
+  const { rows } = await pool.query<{ session_id: string }>(
+    `SELECT c.session_id FROM machine_checkouts c WHERE c.account_id = $1 AND ${IN_THE_WAY} ORDER BY c.created_at`,
+    [accountId],
   );
 
   /** It may have been paid and we can't tell: never a second session on top of that. */
   const uncertain = async (sessionId: string) => {
-    await noteOnce(client, accountId, `machine_unclear:${sessionId}`, 'licence.checkout_unclear', { session_id: sessionId });
+    await withPlatformOps(pool, (client) => noteOnce(client, accountId, `machine_unclear:${sessionId}`, 'licence.checkout_unclear', { session_id: sessionId }));
     return { ok: false as const, reason: 'payment_uncertain' };
   };
 
   for (const { session_id: id } of rows) {
-    let session: Stripe.Checkout.Session;
-    try {
-      session = await retrieve(id);
-    } catch (err) {
-      reportError(err, { stage: 'billing.machine.close_earlier' });
-      return STRIPE_UNAVAILABLE_RESULT;
-    }
-    if (session.status === 'open') {
+    let state = await settleSession(pool, input.stripe, id, timeout);
+    if (state === 'unreachable') {
+      // Stripe expires only an open session, so an expiry that works proves this one was never paid.
       try {
         await within(timeout, () => sessions.expire!(id, {}, { timeout }));
+      } catch (err) {
+        reportError(err, { stage: 'billing.machine.close_earlier' });
+        // Once it is a case for a person, trying again does not help, and the answer must not suggest it.
+        const held = await pool.query("SELECT 1 FROM machine_payment_problems WHERE session_id = $1 AND reason = 'unreadable' AND resolved_at IS NULL", [id]);
+        return held.rowCount ? { ok: false, reason: 'payment_held' } : STRIPE_UNAVAILABLE_RESULT;
+      }
+      await endSession(pool, id, 'expired');
+      continue;
+    }
+    if (state === 'open') {
+      try {
+        await within(timeout, () => sessions.expire!(id, {}, { timeout }));
+        await endSession(pool, id, 'expired');
         continue;
       } catch (err) {
         // Stripe refuses to expire a session that has just been paid: look again.
         reportError(err, { stage: 'billing.machine.close_earlier' });
-        try {
-          session = await retrieve(id);
-        } catch (again) {
-          reportError(again, { stage: 'billing.machine.close_earlier' });
-          return uncertain(id);
-        }
+        state = await settleSession(pool, input.stripe, id, timeout);
+        if (state === 'open' || state === 'unreachable') return uncertain(id);
       }
     }
-    if (session.status === 'expired') continue;
-    if (session.status !== 'complete') return uncertain(id);
-    // Paid later (a bank payment): the webhook gives the licence when it does.
-    if (session.payment_status !== 'paid') return { ok: false, reason: 'payment_pending' };
-    const intent = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
-    if (!intent) return uncertain(id);
-    const outcome = await fulfilMachineCheckout(client, id, intent);
-    if (outcome === 'made') return { ok: false, reason: 'licence_bought' };
-    if (outcome !== 'reversed') return uncertain(id);
+    if (state === 'licensed') return { ok: false, reason: 'licence_bought' };
+    // Paid later (a bank payment): the licence comes when the money does.
+    if (state === 'pending') return { ok: false, reason: 'payment_pending' };
+    if (state === 'unclear') return uncertain(id);
   }
   return null;
 }

@@ -247,7 +247,7 @@ describe("D#6: the profile setting", () => {
   });
 
   it("the reconcile tick runs only the machines jobs", () => {
-    expect(MACHINES_RECONCILE_JOBS).toEqual([...RECONCILE_JOBS.map((j) => j.name).filter((n) => n === "error_events_prune"), MACHINE_PRUNE_JOB, MACHINE_SERVER_SWEEP_JOB, ACCOUNT_PURGE_JOB]);
+    expect(MACHINES_RECONCILE_JOBS).toEqual([...RECONCILE_JOBS.map((j) => j.name).filter((n) => n === "error_events_prune"), MACHINE_PRUNE_JOB, MACHINE_SERVER_SWEEP_JOB, "machine_checkout_check", ACCOUNT_PURGE_JOB]);
     const all = [...RECONCILE_JOBS, { name: ACCOUNT_PURGE_JOB, maxCalls: 0, run: async () => ({ cursor: null, wrapped: true }) }];
     expect(inProfile(all).map((j) => j.name)).toEqual(["error_events_prune", MACHINE_PRUNE_JOB, ACCOUNT_PURGE_JOB]);
     delete process.env.FX_DEPLOY_PROFILE;

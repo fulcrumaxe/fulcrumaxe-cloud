@@ -10,6 +10,8 @@
  * here no longer exists, so a new table cannot ship unclassified and this list cannot rot.
  */
 export const EXCLUDED_TABLES: readonly string[] = [
+  // machine_checkout_accounts (D#6): the Buy button's lease and hourly press count, machinery nothing a person typed. The purchases themselves are exported (`machine_checkouts`).
+  // machine_payment_problems (D#6): the operator's own list of payments that made no licence and sessions the provider does not tell of, with provider ids; it is our follow-up, kept past the account.
   // engine_update_auto_apply (D#587 B): one on/off switch per project and who set it, a setting of the engine bridge rather than something a person wrote; it comes back off by default and is one click to set again.
   // twin_create_requests (D#845): the record of one private-twin create on a person's machine (the job, the machine, the steps and codes it reported), machinery; the twin it makes is exported as a twin.
   // account_wallpaper_attempts (D#955): the generation guard rows (counters and a lease), machinery nothing a person typed. The wallpapers table is exported as metadata only (no bytea, no digest).
@@ -28,7 +30,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "engine_session_leases", "engine_sessions", "engine_update_auto_apply", "engine_updates", "engine_watch_leases", "env_builds",
   "env_secret_access", "env_secret_refs", "env_versions", "envelope_margin_settings", "envelope_pause_asks",
   "envelope_run_charges", "follow_up_settings", "head_refreshes", "idempotency_keys", "installation_pending_claims",
-  "interview_session_holds", "interview_turns", "invitations", "machine_checkouts", "machine_cleanups",
+  "interview_session_holds", "interview_turns", "invitations", "machine_checkout_accounts", "machine_cleanups", "machine_payment_problems",
   "machine_commands", "machine_jobs", "machine_login_requests", "machine_orphan_snapshots", "machine_park_jobs",
   "machine_provider_credentials", "machine_snapshots", "machine_usage_daily", "managed_servers", 
   "memory_entry_evidence", "memory_entry_local_deletes", "memory_entry_opens", "memory_sync_notices", "merge_conflict_rounds", "merge_queue_entries", "notify_deliveries",
