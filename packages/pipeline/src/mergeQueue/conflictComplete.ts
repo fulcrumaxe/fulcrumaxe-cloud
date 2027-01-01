@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { BASE_SYNCED } from "@fx/core/src/work-items/baseSync.js";
 import type { ConflictReaderPort, DefaultBranchReaderPort, OrderedResourceReaderPort } from "../build/githubMergePort.js";
 import type { PullRequestRef } from "../build/types.js";
 import { readPlatformCommitProof, recordStop, type EntrylessStart, type PlatformCommitProofReader } from "./conflict.js";
@@ -193,13 +194,24 @@ export async function judgeRenumberRound<S extends RoundSubject>(ports: Conflict
   if ("done" in first) return first.done;
   const { head, ended, stillRunning } = first;
   if (!ended) return stillRunning();
-  const own = round.runId === null ? "foreign" : await roundOwnPushes(async (sha) => (await readPlatformCommitProof()?.(who, [sha]))?.pushes ?? null, { fromSha: round.fromSha, runId: round.runId }, head);
+  // A paired item's round starts by merging the default branch in (the worker's own merge, recorded by it): the run's work, and its pushes, begin at that merge.
+  const from = (who.workItemId === null ? null : await ports.inTenant(accountId, async (c) => (await c.query<{ head_sha: string }>(
+    "SELECT head_sha FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'pr_head_pushed' AND starts_with(dedupe_key, $3) ORDER BY seq DESC LIMIT 1",
+    [accountId, who.workItemId, `${BASE_SYNCED}:${round.fromSha}..`])).rows[0]?.head_sha ?? null)) ?? round.fromSha;
+  if (head === from) return { kind: "stop", reason: "ordered_resource_out_of_order", outcome: "pushed_nothing" };
+  const pub = await ports.publicOutcome?.(who, round);
+  if (pub === "pending") return stillRunning();
+  if (pub === "branch_moved") return { kind: "stop", reason: "ordered_resource_out_of_order", outcome: "foreign_commits" };
+  if (pub === "failed") return { kind: "stop", reason: "ordered_resource_out_of_order", outcome: "republish_failed" };
+  if (pub === "history_rewritten") return { kind: "stop", reason: "history_rewritten", outcome: "history_rewritten" };
+  const own = round.runId === null ? "foreign" : await roundOwnPushes(async (sha) => (await readPlatformCommitProof()?.(who, [sha]))?.pushes ?? null, { fromSha: from, runId: round.runId }, head);
   if (own === "unread") return { kind: "review", reason: "identity_unread", toSha: head };
   if (own === "foreign") return { kind: "stop", reason: "ordered_resource_out_of_order", outcome: "foreign_commits" };
-  const src = roundSource(await roundsOf(ports, who), round, head, null);
+  // The scope of the round is read from where its own work began; the merge below it is the default branch's, not the round's.
+  const src = roundSource(await roundsOf(ports, who), { ...round, fromSha: from }, head, null);
   const read = await readPlainDiff(ports.github, who, src);
   if (!read.ok) return { kind: "review", reason: read.reason, toSha: head };
-  const mine = await ports.github.compareCommits(pr, round.baseSha, round.fromSha, { files: true });
+  const mine = await ports.github.compareCommits(pr, round.baseSha, from, { files: true });
   if (mine.files === null || mine.filesTruncated) return { kind: "review", reason: "files_unknown", toSha: head };
   const resolved = await resolveOrdered({ github: ports.github, inTenant: ports.inTenant }, accountId, pr);
   if (resolved.state === "unknown") return stillRunning();
@@ -209,6 +221,8 @@ export async function judgeRenumberRound<S extends RoundSubject>(ports: Conflict
   if (!adds?.complete) return stillRunning();
   if (resolved.resources.some((r) => !checkOrdering(r, adds.paths, resolved.tip).ok) && (await ports.github.getDefaultBranchTip(pr)).sha === round.baseSha) return { kind: "stop", reason: "ordered_resource_out_of_order", outcome: "ordered_resource_out_of_order" };
   await ports.inTenant(accountId, (c) => recordRoundHead(c, { accountId, roundId: round.id, toSha: head }));
+  // A review of the renamed files alone would not cover what the merge brought in, so a paired item's new head gets a whole review.
+  if (pub === "done") return { kind: "review", reason: "paired_renumber", toSha: head };
   return startRoundDelta(ports, who, src, read);
 }
 

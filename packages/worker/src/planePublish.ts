@@ -119,7 +119,7 @@ export interface PlanePublishDeps {
    * Start the one review of a held part of a paired repository, once its public pull request shows `privateHead` (`lookUpdate`). `prNumber` is that pull request,
    * `mergedPr` the other part's. Absent: such a part is left to a person.
    */
-  askLook?: (input: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number; /** The new head of an item held for shared files (`overlapUpdate`). */ overlap?: true }) => Promise<void>;
+  askLook?: (input: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number; /** The new head of an item held for shared files (`overlapUpdate`). */ overlap?: true; /** The private default head a look for a taken number is about: one look for each. */ since?: string }) => Promise<void>;
   /** `observe`: what a push nobody pressed cannot account for is logged and sent as before. Absent or anything else: it is held for a person (`publishProof.ts`). */
   proofMode?: "enforce" | "observe";
   /** The waits for a late push record; a real timer when absent. */
@@ -1286,9 +1286,15 @@ async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItem
   const { sourceHead, prNumber } = facts;
   const base = facts.fixBase?.sha ?? facts.baseSha;
   if (!askLook || !mainHoldsChange || !deps.onlyBaseMerges || !deps.fixHeads || facts.managedByPerson || facts.status !== "succeeded" || sourceHead === null || prNumber === null || base === null) return no("not_retryable");
-  const ask = async (head: string): Promise<void> => askLook({ accountId, workItemId, privateHead: head, prNumber, codeRepo: facts.codeRepo, mergedPr: prNumber, overlap: true });
+  const ask = async (head: string, since?: string): Promise<void> => askLook({ accountId, workItemId, privateHead: head, prNumber, codeRepo: facts.codeRepo, mergedPr: prNumber, overlap: true, ...(since ? { since } : {}) });
   if (due === "ask") {
     await ask(sourceHead);
+    return no("not_retryable");
+  }
+  // A taken number: nothing is merged or published here. The review's gate answers again and starts the renumber round, which does both.
+  if (due === "renumber") {
+    const main = await deps.privateDefaultHead({ repo: facts.repo }).catch(() => null);
+    if (main !== null) await ask(sourceHead, main);
     return no("not_retryable");
   }
   if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, workItemId)))) return no("not_retryable");

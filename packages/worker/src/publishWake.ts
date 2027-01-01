@@ -61,7 +61,7 @@ async function pairedOverlapped(c: PoolClient, accountId: string, repoId: string
        JOIN repo_pairing g ON g.account_id = w.account_id AND g.repo_id = w.repo_id AND lower(g.code_repo) = lower(p.code_repo)
        CROSS JOIN LATERAL (SELECT e.reasons FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_gate' ORDER BY e.seq DESC LIMIT 1) m
       WHERE w.account_id = $1 AND ($2::uuid IS NULL OR w.repo_id = $2) AND w.stage = 'review_passed' AND w.halted_at IS NULL AND w.stack_parent_id IS NULL
-        AND 'overlap_unreviewed' = ANY(m.reasons)
+        AND m.reasons && ARRAY['overlap_unreviewed', 'ordered_resource_out_of_order']
       ORDER BY w.created_at, w.id LIMIT $3`,
     [accountId, repoId, WAKE_LIST_LIMIT],
   );

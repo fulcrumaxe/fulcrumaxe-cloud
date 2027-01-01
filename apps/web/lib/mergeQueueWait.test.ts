@@ -49,6 +49,8 @@ const h = vi.hoisted(() => ({
   publicAsked: [] as string[],
   /** What `readOverlapUpdateDue` answers. */
   overlapDue: null as "update" | "ask" | null,
+  /** The item's rounds, as `listConflictRounds` reads them. */
+  rounds: [] as Array<{ outcome: string }>,
 }));
 vi.mock("@fx/core/src/work-items/overlapUpdate.js", () => ({ readOverlapUpdateDue: async () => h.overlapDue }));
 
@@ -79,6 +81,7 @@ vi.mock("@fx/pipeline", () => ({
     cancelWorkItemEntry: async (_c: unknown, input: unknown) => void h.cancelled.push(input),
     startEntrylessConflict: async (_ports: unknown, subject: unknown, eventCode?: unknown) => (h.started.push(subject), h.eventCodes.push(eventCode), h.startOut),
     startEntrylessRenumber: async (_ports: unknown, subject: unknown) => (h.renumbers.push(subject), h.startOut),
+    listConflictRounds: async () => h.rounds,
     recordStop: async (...a: unknown[]) => void h.stops.push(a),
     startEntrylessFromRunnerFacts: async (_ports: unknown, subject: unknown, facts: unknown, shape?: unknown) => (h.runnerStarts.push(shape === undefined ? [subject, facts] : [subject, facts, shape]), h.startOut),
   },
@@ -138,6 +141,9 @@ beforeEach(() => {
   h.roundDone = 0;
   h.afterRound = null;
   h.subject = { id: "item", headSha: "c".repeat(40) };
+  h.rounds = [];
+  h.gateEvent = null;
+  h.overlapDue = null;
   h.github = {};
   h.startOut = { outcome: "started" };
   h.started = [];
@@ -396,6 +402,33 @@ describe("rerouteStartBody", () => {
     expect(h.renumbers).toEqual([]);
   });
 
+  describe("a paired item whose number a sibling took", () => {
+    const PUBLIC = "e".repeat(40);
+    const pr = { stampedHead: PUBLIC, sourceHead: HEAD };
+
+    it("starts the renumber round from the published private head, also where the gate's answer names shared files beside it", async () => {
+      h.paired = { paired: true, pr };
+      expect(await rerouteStartBody(worker, WHO, "renumber", PUBLIC)).toEqual({ state: "started" });
+      h.gateEvent = { reasons: ["overlap_unreviewed", "ordered_resource_out_of_order"] };
+      expect(await rerouteStartBody(worker, WHO, "overlap", PUBLIC)).toEqual({ state: "started" });
+      expect(h.renumbers).toHaveLength(2);
+      expect(h.started).toEqual([]);
+    });
+
+    it("is in review when the public head moved, and keeps the gate's stop where there is nothing to renumber from", async () => {
+      h.paired = { paired: true, pr };
+      expect(await rerouteStartBody(worker, WHO, "renumber", MOVED)).toEqual({ state: "in_review" });
+      h.subject = { id: "item", headSha: MOVED };
+      expect(await rerouteStartBody(worker, WHO, "renumber", PUBLIC)).toEqual({ state: "not_applicable" });
+      h.subject = { id: "item", headSha: HEAD };
+      h.startOut = { outcome: "not_applicable" };
+      expect(await rerouteStartBody(worker, WHO, "renumber", PUBLIC)).toEqual({ state: "not_applicable" });
+      h.stackParent = { parentId: "p" };
+      expect(await rerouteStartBody(worker, WHO, "renumber", PUBLIC)).toEqual({ state: "not_applicable" });
+      expect(h.renumbers).toHaveLength(1);
+    });
+  });
+
   it("a paired item held for shared files starts no round here: the retry of its repository is started to update it", async () => {
     h.paired = { paired: true, pr: null };
     const retries: unknown[] = [];
@@ -452,6 +485,12 @@ describe("conflictWaitBody", () => {
   ])("a completion of %j is reported as %j", async (done, out) => {
     h.entrylessDone = done;
     expect(await conflictWaitBody(worker, WHO)).toEqual(out);
+  });
+
+  it("a paired renumber round the sweep ended first is still owed its whole review", async () => {
+    h.entrylessDone = { outcome: "not_waiting" };
+    h.rounds = [{ outcome: "paired_renumber" }];
+    expect(await conflictWaitBody(worker, WHO)).toEqual({ state: "in_review" });
   });
 
   it("C18-15: a runner round whose target changed mid-round is stopped by the end-of-round check, and the hosted completion is never run for it", async () => {

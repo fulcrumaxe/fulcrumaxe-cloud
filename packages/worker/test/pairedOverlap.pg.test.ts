@@ -75,7 +75,7 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
     await gate(HEAD);
 
     /** `arrived`: private main holds what merged in public. `behind`: the branch does not hold private main's newest. */
-    const git = { head: HEAD, arrived: true, behind: true, conflict: false, merges: 0 };
+    const git = { head: HEAD, main: MAIN, arrived: true, behind: true, conflict: false, merges: 0 };
     const started: string[] = [];
     const asked: string[] = [];
     const fake = createFakeSandbox(noRuntime);
@@ -95,14 +95,14 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
       networkPolicy: async () => [{ host: "gh-proxy.fixture.test", purpose: "github_proxy" }],
       identity: () => ({ name: "Fulcrumaxe Bot", email: "bot@example.com" }),
       privateHead: async () => git.head,
-      privateDefaultHead: async () => MAIN,
+      privateDefaultHead: async () => git.main,
       hosted: { verifyPushed: async () => true, verifyPullRequest: async () => ({ url: "https://github.com/acme/widgets-public/pull/9" }), pullRequestState: async () => "open" },
       fixHeads: { syncBase, privateHead: async () => git.head },
       mainHoldsChange: async () => git.arrived,
       onlyBaseMerges: async () => true,
       askGate: async (i: { publicHead: string }) => void asked.push(i.publicHead),
-      askLook: async (i: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number; overlap?: true }) => {
-        await requestSiblingAdvance(writerPool, { startAdvance: async () => void started.push(i.privateHead), log: () => undefined }, { accountId: i.accountId, workItemId: i.workItemId, prNumber: i.prNumber, merged: { repoFullName: i.codeRepo, prNumber: i.mergedPr }, lookHead: i.privateHead, ...(i.overlap ? { overlap: true } : {}) });
+      askLook: async (i: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number; overlap?: true; since?: string }) => {
+        await requestSiblingAdvance(writerPool, { startAdvance: async () => void started.push(i.privateHead), log: () => undefined }, { accountId: i.accountId, workItemId: i.workItemId, prNumber: i.prNumber, merged: { repoFullName: i.codeRepo, prNumber: i.mergedPr }, lookHead: i.since ? `${i.privateHead}:${i.since}` : i.privateHead, ...(i.overlap ? { overlap: true } : {}) });
       },
       now: () => 1_000_000,
       sleep: async () => {},
@@ -117,7 +117,8 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
     const card = () => withTenant(appPool, account, f.t.userId, (c) => readOverlapWaitSentence(c, account, id));
     const listed = () => refusedPublishItems(writerPool, { accountId: account, repoId: repo });
     const stage = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [id])).rows[0].stage as string;
-    return { id, repo, git, started, asked, gate, pass, sandboxes, sourceHead, due, card, listed, stage };
+    const stop = (code: string) => admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', $3, $4)", [account, id, code, `stop:${++checks}`]);
+    return { id, repo, git, started, asked, gate, stop,pass, sandboxes, sourceHead, due, card, listed, stage };
   }
 
   it("waits for the private repository and says so, then takes what merged in at once, publishes and starts one review of exactly that head", async () => {
@@ -170,10 +171,31 @@ describe("a paired item held for files a sibling merged first [pg]", { timeout: 
 
   it("is not due where something else holds the merge as well", async () => {
     const w = await world();
-    await w.gate(HEAD, ["overlap_unreviewed", "ordered_resource_out_of_order"]);
+    await w.gate(HEAD, ["overlap_unreviewed", "ci_not_green"]);
     expect(await w.due()).toBeNull();
     await w.pass();
     expect([await w.sandboxes(), w.git.merges]).toEqual([0, 0]);
+  });
+
+  it("looks again, once for each state of the private default branch, where a number was taken: the renumber round starts from there", async () => {
+    const w = await world();
+    await w.gate(HEAD, ["overlap_unreviewed", "ordered_resource_out_of_order"]);
+    expect([await w.due(), await w.listed()]).toEqual(["renumber", [w.id]]);
+    expect(await w.card()).toBe("Waits for the private repository to receive what merged in the public one, which took the same number; then it is renumbered and reviewed again by itself.");
+    await w.pass();
+    await w.pass();
+    // Nothing is merged or published here, and the same state of private main is looked at once.
+    expect([w.started, w.git.merges, await w.sandboxes()]).toEqual([[HEAD], 0, 0]);
+    w.git.main = merged(7);
+    await w.pass();
+    expect(w.started).toEqual([HEAD, HEAD]);
+  });
+
+  it("does not wait on a number once the round has stopped for a person", async () => {
+    const w = await world();
+    await w.gate(HEAD, ["ordered_resource_out_of_order"]);
+    await w.stop("renumber_out_of_scope");
+    expect([await w.due(), await w.card()]).toEqual([null, null]);
   });
 
   it("finds the repository on the backstop, for a push delivery that was lost", async () => {
