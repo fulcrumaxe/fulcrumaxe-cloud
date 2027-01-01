@@ -3,7 +3,8 @@
  * sandbox (pp-) answers with what the scripted publish says. The recorder behaviour the real VM has comes from the runner package's `recordingSdk`.
  */
 import type { SdkCommand, SdkSandbox, VercelSandboxSdk } from "@fx/runner";
-import { CLAUDE_CLI_VERSION, DETECT_NONE, DETECT_SCRIPT, recordingSdk } from "../../../../packages/worker/test/support/rehearsalRunner.js";
+import { RUNNER_ELIGIBLE_ROLES } from "../../../../packages/runner-protocol/src/job.js";
+import { CLAUDE_CLI_VERSION, DETECT_NONE, DETECT_SCRIPT, parseSandboxName, recordingSdk } from "../../../../packages/worker/test/support/rehearsalRunner.js";
 
 export interface AgentCall {
   sandbox: string;
@@ -14,6 +15,11 @@ export interface AgentCall {
   argv: readonly string[];
   /** The one file the product feeds the agent on its standard input, byte for byte (set for an agent run). */
   promptFile: string;
+  /**
+   * The agent has said something and is still at work. A real sandbox streams each message, and the app ends a run that streams nothing for its silence limit;
+   * only a recorded step, which takes real minutes, needs to call this. A step that is really silent stays silent.
+   */
+  alive?: () => void;
 }
 
 export interface SandboxScript {
@@ -25,9 +31,16 @@ export interface SandboxScript {
   checkoutHead(call: AgentCall): string;
 }
 
-/** The roles the scripted agent plays. A sandbox of any other is named "unknown", which fails the run. */
-export const PANEL_ROLES = ["technical-architect", "product-owner", "performance-expert"];
-const ROLES = ["project-manager", "executor", "code-reviewer", "security-reviewer", "acceptance-tester", ...PANEL_ROLES];
+/**
+ * The role a sandbox's name says, read by the product's own parser, against the product's own list of roles: no second list to fall behind it. A name of neither
+ * kind is "unknown"; a role the product does not list is "unknown (its name)". Both fail the run.
+ */
+export function roleOf(sandbox: string): string {
+  const parsed = parseSandboxName(sandbox);
+  const role = parsed?.kind === "executor" ? "executor" : parsed?.kind === "ephemeral" ? parsed.role : undefined;
+  if (role === undefined) return "unknown";
+  return (RUNNER_ELIGIBLE_ROLES as readonly string[]).includes(role) ? role : `unknown (${role})`;
+}
 
 export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSandboxSdk {
   const boxes = new Map<string, SdkSandbox>();
@@ -35,7 +48,21 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
     const files = new Map<string, string>();
     let argv: readonly string[] = [];
     let promptFile = "";
-    const call = (): AgentCall => ({ sandbox: name, role: ROLES.find((r) => name.includes(r)) ?? "unknown", files, argv, promptFile });
+    /** How often the running agent has shown it is at work, and who is waiting to hear of the next time. */
+    let beats = 0;
+    const waiting = new Set<() => void>();
+    const wake = (): void => {
+      for (const next of waiting) next();
+      waiting.clear();
+    };
+    const alive = (): void => {
+      beats += 1;
+      wake();
+    };
+    const call = (): AgentCall => ({ sandbox: name, role: roleOf(name), files, argv, promptFile, alive });
+    /** One streamed message for the meter: the same id, so that it counts as one call however often it comes, with a token count that has grown. */
+    const beat = (n: number): string =>
+      `${JSON.stringify({ type: "assistant", session_id: `cc-${name}`, message: { id: "msg_recorded_step", role: "assistant", content: [], usage: { input_tokens: 1, output_tokens: n } } })}\n`;
     return {
       name,
       status: "running",
@@ -63,6 +90,20 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
         }
         return {
           async *logs() {
+            let over = !answering;
+            const end = (): void => {
+              over = true;
+              wake();
+            };
+            void answering?.then(end, end);
+            for (let sent = 0; !over; ) {
+              if (sent === beats) {
+                await new Promise<void>((next) => waiting.add(next));
+                continue;
+              }
+              sent = beats;
+              yield { stream: "stdout", data: beat(sent) };
+            }
             const data = answering ? await answering : out;
             if (data) yield { stream: "stdout", data };
           },

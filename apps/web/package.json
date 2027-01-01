@@ -8,11 +8,12 @@
     "generate": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs",
     "dev": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs && next dev",
     "build:prepare": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs && node --experimental-strip-types scripts/check-env-manifest.mjs && node --experimental-strip-types scripts/migrate-on-build.mjs",
-    "build": "pnpm run build:prepare && next build",
+    "build": "pnpm run build:prepare && NODE_OPTIONS=\"--max-old-space-size=4096 ${NODE_OPTIONS:-}\" next build",
     "start": "next start",
     "test:rehearsal": "vitest run -c vitest.rehearsal.config.ts",
-    "test:replay": "vitest run -c vitest.rehearsal.config.ts -t \"recording|replayed\"",
-    "typecheck": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs && tsc --noEmit"
+    "test:record": "vitest run -c vitest.record.config.ts",
+    "test:replay":"vitest run -c vitest.rehearsal.config.ts -t \"recording|replayed\"",
+    "typecheck": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs && NODE_OPTIONS=\"--max-old-space-size=4096 ${NODE_OPTIONS:-}\" tsc --noEmit"
   },
   "dependencies": {
     "@fulcrumaxe/release-verify": "workspace:*",

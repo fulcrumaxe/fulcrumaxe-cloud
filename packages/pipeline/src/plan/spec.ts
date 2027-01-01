@@ -488,6 +488,22 @@ export async function triggerBuildIfSpecReady(
   return { triggered: true };
 }
 
+/**
+ * Round after round, each in seat order. The rows come in the order the seats happened to finish, and the same answers must make the
+ * same prompt. A role's n-th comment is its round n: a seat is asked again only after it posted.
+ */
+function inSeatOrder<T extends { role: string }>(comments: readonly T[], seats: readonly string[]): T[] {
+  const seen = new Map<string, number>();
+  return comments
+    .map((c) => {
+      const round = seen.get(c.role) ?? 0;
+      seen.set(c.role, round + 1);
+      return { c, round, seat: seats.indexOf(c.role) };
+    })
+    .sort((a, b) => a.round - b.round || a.seat - b.seat)
+    .map((x) => x.c);
+}
+
 /** The signed comments' text, per role, from the database. Untrusted. */
 async function readSignedBodies(deps: Pick<PanelDeps, "pool" | "accountId">, discussionId: string, since: Date | null = null): Promise<Array<{ role: string; body: string }>> {
   return withTenant(deps.pool, deps.accountId, async (client) => {
@@ -687,7 +703,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
   const generation = await readPanelGeneration(deps, wi);
   const comments = await readSignedBodies(deps, panel.discussionId, generation.since);
   const postedRoles = new Set(panel.expectedRoles.filter((r) => comments.some((c) => c.role === r)));
-  const signedForPrompt = comments.filter((c) => postedRoles.has(c.role as PanelRole));
+  const signedForPrompt = inSeatOrder(comments.filter((c) => postedRoles.has(c.role as PanelRole)), panel.expectedRoles);
 
   // One synthesis per panel, after the last round has finished or timed out. SPEC-REFUSED-SILENT: a PM answer with no readable file list is asked for ONCE more, with the
   // refusal named in the prompt, before the step stops. The second run has its own key (`:fl`), so a replay of this step follows both runs and never starts a third.

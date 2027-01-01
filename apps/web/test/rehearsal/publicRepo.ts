@@ -24,7 +24,10 @@ export function createFakeHostedPort(github: FakeGithub, codeRepo: string) {
     pullRequestState: async (i: { number: number }) => (byNumber(i.number)?.merged ? ("merged" as const) : (byNumber(i.number)?.state ?? ("unknown" as const))),
     pullRequestBase: async (i: { number: number }) => {
       const p = byNumber(i.number);
-      return p ? { state: p.state, merged: p.merged, baseRef: p.base, defaultBranch: "main", mergeSha: p.mergeSha, commits: 1 } : null;
+      if (!p) return null;
+      // As GitHub counts them: the branch's commits that the base did not have, also after the merge.
+      const commits = Number(github.git(repo().dir, "rev-list", "--count", `${p.merged ? `${p.mergeSha}^1` : p.base}..${p.headSha}`));
+      return { state: p.state, merged: p.merged, baseRef: p.base, defaultBranch: "main", mergeSha: p.mergeSha, commits };
     },
     openPullRequest: async (i: { branch: string; title: string; body: string }) => {
       const pull = byBranch(i.branch) ?? github.open(repo(), { title: i.title, body: i.body, head: i.branch, base: "main" });
