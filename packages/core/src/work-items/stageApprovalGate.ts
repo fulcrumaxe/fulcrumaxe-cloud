@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { readReviewHold } from './reviewHold.js';
+import { readSpecBuildDecision } from '../decisions/specBuildDial.js';
 import { SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { jobFailuresSpentSql, notJobFailedSql } from './jobFailed.js';
 import { readsOwnSpecSql, specOfItemSql } from './stages.js';
@@ -64,12 +65,9 @@ export async function stageApprovalGate<H extends { sha: string }>(
   /**
    * D#587: `specChangeOk` is true only when the repository's `approve_spec_build` dial says `act`: the person decided, by setting the dial, that a Spec written after their
    * approval needs no second look. It lifts the `spec_changed` stop and nothing else (the approval, its person, halts, live runs and earlier runs are all still checked).
-   * `proposalApprovalOk` (D#587, live bug 140): the dial's pass also counts the "Approve and start" a person gave the PROPOSAL this item came from. That click is filed on the card the
-   * proposal first made; triage then retires that card and carries on in a new root (`work_item_supersedes`, and the proposal's link moves to the root), so the root itself never
-   * holds a click. Only a retired card of an APPROVED proposal that now points at this item counts, in the same account (the record is written only by a definer that also demands the same repository).
    * `splitParentOk` (D#587): lifts the `parent_splits` skip so the dial's pass can read the approver of a split parent (to make its children); the caller never builds the parent.
    */
-  opts: { specChangeOk?: boolean; splitParentOk?: boolean; proposalApprovalOk?: boolean } = {},
+  opts: { specChangeOk?: boolean; splitParentOk?: boolean } = {},
 ): Promise<StageGateResult<H>> {
   const item = (
     await client.query<{ stage: string; provenance: string; halted: boolean; halt_epoch: number; version: number | null; spec_at: Date | null; changed_at: Date | null; is_child: boolean; planned_count: number | null }>(
@@ -107,7 +105,9 @@ export async function stageApprovalGate<H extends { sha: string }>(
     const origin = await client.query<{ old_work_item_id: string }>('SELECT old_work_item_id FROM work_item_supersedes WHERE account_id = $1 AND root_work_item_id = $2', [accountId, workItemId]);
     targets.push(...origin.rows.map((r) => r.old_work_item_id));
   }
-  if (opts.proposalApprovalOk === true && entry.approval.from === 'self') {
+  // The build's own rule (`self`): a person who pressed "Approve and start" on a PROPOSAL filed that click on the card the proposal first made; triage retires that card and
+  // carries on in a new root. It counts only for a retired card of an APPROVED proposal that now points at this item (the record is written only by the retire step).
+  if (entry.approval.from === 'self') {
     const born = await client.query<{ old_work_item_id: string }>(
       `SELECT s.old_work_item_id FROM work_item_supersedes s
          JOIN proposals p ON p.account_id = s.account_id AND p.work_item_id = s.root_work_item_id AND p.state = 'approved'
@@ -120,10 +120,10 @@ export async function stageApprovalGate<H extends { sha: string }>(
   const open = await client.query("SELECT 1 FROM run_action_requests WHERE account_id = $1 AND target_id = ANY($2::uuid[]) AND kind IN ('advance_work_item', 'respec_work_item') AND state IN ('accepted', 'claimed') LIMIT 1", [accountId, targets]);
   if (open.rows.length > 0) return { skip: 'approval_in_flight' };
   const approval = (
-    await client.query<{ id: string; requested_by: string; principal_kind: string; finished_at: Date }>(
+    await client.query<{ id: string; target_id: string; requested_by: string; principal_kind: string; finished_at: Date }>(
       // A child that is parked at its stage accepts a launch that settled `waiting` for the slot as its approval: the launch gate's dial request (key `dial:<receipt>`) or a
       // person's own launch, both filed by a session. Nothing else is an approval of a child, and no item but a child gets this.
-      `SELECT id, requested_by, principal_kind, finished_at FROM run_action_requests
+      `SELECT id, target_id, requested_by, principal_kind, finished_at FROM run_action_requests
         WHERE account_id = $1 AND target_id = ANY($2::uuid[]) AND kind = $3 AND state = 'done'
           AND (outcome ->> 'advance' = 'started' OR ($4::boolean AND outcome ->> 'advance' = 'waiting' AND principal_kind = 'session'))
         ORDER BY finished_at DESC, id DESC LIMIT 1`,
@@ -134,7 +134,11 @@ export async function stageApprovalGate<H extends { sha: string }>(
   const who = SESSION_RE.exec(approval.requested_by);
   if (!who || approval.principal_kind !== 'session') return { skip: 'no_approval' };
   // The Spec the person approved is the newest one: one written after the approval was performed is a different Spec, and the person decides about it.
-  if (opts.specChangeOk !== true && entry.needsSpec && item.changed_at !== null && item.changed_at.getTime() > approval.finished_at.getTime()) return { skip: 'spec_changed' };
+  // A click on a retired card is older than the Spec by nature (the Spec is written after it), so there the question is whether that Spec was let through since.
+  if (opts.specChangeOk !== true && entry.needsSpec && item.changed_at !== null && item.changed_at.getTime() > approval.finished_at.getTime()) {
+    const let_through = approval.target_id !== workItemId && (await laterSpecLetThrough(client, accountId, workItemId, entry.stage, Number(item.version), approval.id));
+    if (!let_through) return { skip: 'spec_changed' };
+  }
   const member = await client.query<{ role: string }>('SELECT role FROM account_members WHERE account_id = $1 AND user_id = $2', [accountId, who[1]]);
   const role = member.rows[0]?.role;
   if (role !== 'owner' && role !== 'admin') return { skip: 'approver_gone' };
@@ -180,6 +184,20 @@ export async function stageApprovalGate<H extends { sha: string }>(
   // (A review starts several reviewers; a started one beside a denied one is the normal partial start, and the restart finds it by its key.)
   if (entry.startedRunsOk !== true && keys.rows.some((r) => r.status !== 'refused_spend' && !r.capacity_ended)) return { skip: 'stage_already_ran' };
   return { approval: { id: approval.id, userId: who[1]! }, haltEpoch: item.halt_epoch, specVersion: item.version === null ? null : Number(item.version), keys: keys.rows.map((r) => r.idempotency_key), head: onHead };
+}
+
+/**
+ * Whether the Spec version `version`, written after the click on the retired card, may be worked on under that click. Before the build: the repository's
+ * `approve_spec_build` dial says `act`, the person's decision that a later Spec needs no second look. After it: a build of exactly this version really ran under the click.
+ */
+async function laterSpecLetThrough(client: PoolClient, accountId: string, workItemId: string, stage: string, version: number, actionId: string): Promise<boolean> {
+  if (stage === 'build') return (await readSpecBuildDecision(client, accountId, workItemId, { allowSplit: true })).go;
+  const built = await client.query(
+    `SELECT 1 FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+      WHERE k.account_id = $1 AND k.idempotency_key LIKE $2 AND r.status <> 'refused_spend' LIMIT 1`,
+    [accountId, `advance:${likeEscape(workItemId)}:build:v${version}:${likeEscape(actionId)}%`],
+  );
+  return built.rows.length > 0;
 }
 
 /** Whether the worker's slot wake will start this item's build when its slot frees: the build stage's gate, no more and no less. */

@@ -815,17 +815,36 @@ describe("D#6: what a verification run changes", () => {
 
     const runLock = (run: string) => admin.query("SELECT pg_advisory_xact_lock(hashtext('fx.verify_changes'), hashtext($1))", [run]);
 
+    /**
+     * Makes the person's side the one Postgres ends in a deadlock. A waiter looks for a deadlock once, after its own `deadlock_timeout`: the server's is raised above
+     * what `blocked()` allows, so the person's look comes after both sides wait, and the test's own connection (`SET LOCAL` in the test) never looks first.
+     */
+    async function personLoses(test: () => Promise<void>): Promise<void> {
+      await admin.query("ALTER SYSTEM SET deadlock_timeout = '3s'");
+      await admin.query("SELECT pg_reload_conf()");
+      try {
+        await test();
+      } finally {
+        await admin.query("ALTER SYSTEM RESET deadlock_timeout");
+        await admin.query("SELECT pg_reload_conf()");
+      }
+    }
+    const patient = () => admin.query("SET LOCAL deadlock_timeout = '60s'");
+
     it("a person's setting that deadlocks with the put-back is made once more", async () => {
       const run = await newRun();
       await runAsVerify(run, () => setting(true));
       let person!: ReturnType<typeof call>;
       // The put-back's order: the run's lock, then the row. The person has the row and waits for the lock, so their first try is the one Postgres ends.
-      await holding(async () => {
-        await runLock(run);
-        person = call("PUT", "/interview-settings", { members_may_start: true });
-        await blocked();
-        await admin.query("SELECT 1 FROM account_interview_settings WHERE account_id = $1 FOR UPDATE", [me.accountId]);
-      });
+      await personLoses(() =>
+        holding(async () => {
+          await patient();
+          await runLock(run);
+          person = call("PUT", "/interview-settings", { members_may_start: true });
+          await blocked();
+          await admin.query("SELECT 1 FROM account_interview_settings WHERE account_id = $1 FOR UPDATE", [me.accountId]);
+        }),
+      );
       const res = await person;
       expect(res.status, JSON.stringify(res.json)).toBe(200);
       await restoreVerifyRun(platformOpsPool, run);
@@ -872,12 +891,15 @@ describe("D#6: what a verification run changes", () => {
       // The check's record stands and the row does not: the person's insert then holds the row while it asks for the run's lock.
       await admin.query("DELETE FROM onboarding_tracks WHERE account_id = $1", [me.accountId]);
       let person!: ReturnType<typeof call>;
-      await holding(async () => {
-        await runLock(run);
-        person = call("PUT", "/onboarding/track", { track: "pipeline" });
-        await blocked();
-        await admin.query("INSERT INTO onboarding_tracks (account_id, track, chosen_by) VALUES ($1, 'pipeline', $2)", [me.accountId, me.userId]);
-      });
+      await personLoses(() =>
+        holding(async () => {
+          await patient();
+          await runLock(run);
+          person = call("PUT", "/onboarding/track", { track: "pipeline" });
+          await blocked();
+          await admin.query("INSERT INTO onboarding_tracks (account_id, track, chosen_by) VALUES ($1, 'pipeline', $2)", [me.accountId, me.userId]);
+        }),
+      );
       const res = await person;
       expect(res.status, JSON.stringify(res.json)).toBe(200);
       expect(await tracks()).toEqual(["pipeline"]);

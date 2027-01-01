@@ -91,10 +91,10 @@ describe("S5-k1c: the registry entries", () => {
     expect([...PARKED_STAGE_REGISTRY.respec!.itemStages].sort()).toEqual(["needs_human", "spec_ready"]);
   });
 
-  it("which approval each restart runs under: classify and the re-spec on the item's own, the first Spec also on the card it replaced; only Spec-based stages need a Spec", () => {
-    expect(PARKED_STAGE_REGISTRY.classify).toMatchObject({ approval: { kind: "advance_work_item", from: "self" }, needsSpec: false, respec: false });
+  it("which approval each restart runs under: every stage also on the card the item replaced, the build only on an approved proposal's; only Spec-based stages need a Spec", () => {
+    expect(PARKED_STAGE_REGISTRY.classify).toMatchObject({ approval: { kind: "advance_work_item", from: "origin" }, needsSpec: false, respec: false });
     expect(PARKED_STAGE_REGISTRY.spec).toMatchObject({ approval: { kind: "advance_work_item", from: "origin" }, needsSpec: false, respec: false });
-    expect(PARKED_STAGE_REGISTRY.respec).toMatchObject({ approval: { kind: "respec_work_item", from: "self" }, needsSpec: true, respec: true });
+    expect(PARKED_STAGE_REGISTRY.respec).toMatchObject({ approval: { kind: "respec_work_item", from: "origin" }, needsSpec: true, respec: true });
     expect(PARKED_STAGE_REGISTRY.build).toMatchObject({ approval: { kind: "advance_work_item", from: "self" }, needsSpec: true, respec: false });
   });
 

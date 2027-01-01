@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
+import { readItemApprover } from "@fx/core/src/work-items/itemApprover.js";
 import { withoutChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
@@ -258,14 +259,8 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
           fix = { headSha: round.head_sha, round: round.round, reviewer: moved.reviewer, failingRunId: failing, prNumber: round.pr_number };
         }
       }
-      const approver = (
-        await client.query<{ u: string }>(
-          `SELECT substring(requested_by from 9) AS u FROM run_action_requests
-            WHERE account_id = $1 AND kind = 'advance_work_item' AND target_id = $2 AND state = 'done' AND principal_kind = 'session'
-            ORDER BY finished_at DESC LIMIT 1`,
-          [accountId, ask.work_item_id],
-        )
-      ).rows[0]?.u;
+      // The item's own approval, otherwise the one on the card retired into it (an item born from a proposal). Whether they may still approve is checked below.
+      const approver = (await readItemApprover(client, accountId, ask.work_item_id))?.userId;
       return {
         ask,
         item,
