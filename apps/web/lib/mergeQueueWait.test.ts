@@ -47,10 +47,13 @@ const h = vi.hoisted(() => ({
   /** S5-j2e-RUNNER: what the fence reads of the public pull request: its LAST commit only, whatever sha is asked; the shas asked are kept. */
   publicLive: { head: "1".repeat(40), names: [] as string[], fail: false } as { head: string; names: string[]; fail: boolean },
   publicAsked: [] as string[],
+  /** What `readOverlapUpdateDue` answers. */
+  overlapDue: null as "update" | "ask" | null,
 }));
+vi.mock("@fx/core/src/work-items/overlapUpdate.js", () => ({ readOverlapUpdateDue: async () => h.overlapDue }));
 
 vi.mock("@fx/core/src/tenancy/withTenant.js", () => ({
-  withTenant: async (_pool: unknown, _account: string, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => ({ rows: /plane_merge_orders/.test(sql) ? (h.order ? [h.order] : []) : /work_item_driver_events/.test(sql) ? (h.gateEvent ? [h.gateEvent] : []) : [h.halt] }) }),
+  withTenant: async (_pool: unknown, _account: string, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => ({ rows: /plane_merge_orders/.test(sql) ? (h.order ? [h.order] : []) : /work_item_driver_events/.test(sql) ? (h.gateEvent ? [h.gateEvent] : []) : /SELECT repo_id FROM work_items/.test(sql) ? [{ repo_id: "repo-1" }] : [h.halt] }) }),
 }));
 vi.mock("@fx/core/src/pendingWork.js", () => ({ markWorkPending: async (...a: unknown[]) => void h.pending.push(a) }));
 vi.mock("@fx/core/src/work-items/stackParentPull.js", () => ({ readStackParentPull: async () => h.stackParent }));
@@ -391,6 +394,21 @@ describe("rerouteStartBody", () => {
     expect(await rerouteStartBody(null, WHO, "overlap", HEAD)).toEqual({ state: "not_applicable" });
     expect(h.started).toEqual([]);
     expect(h.renumbers).toEqual([]);
+  });
+
+  it("a paired item held for shared files starts no round here: the retry of its repository is started to update it", async () => {
+    h.paired = { paired: true, pr: null };
+    const retries: unknown[] = [];
+    const startRetry = async (target: { accountId: string; repoId: string }) => void retries.push(target);
+    expect(await rerouteStartBody(worker, WHO, "overlap", HEAD, startRetry)).toEqual({ state: "not_applicable" });
+    expect(retries).toEqual([]);
+    h.overlapDue = "update";
+    expect(await rerouteStartBody(worker, WHO, "renumber", HEAD, startRetry)).toEqual({ state: "not_applicable" });
+    expect(retries).toEqual([]);
+    expect(await rerouteStartBody(worker, WHO, "overlap", HEAD, startRetry)).toEqual({ state: "not_applicable" });
+    expect(retries).toEqual([{ accountId: WHO.accountId, repoId: "repo-1" }]);
+    h.overlapDue = null;
+    expect(h.started).toEqual([]);
   });
 
   it("a head that moved since the gate read it: review-again, no round of either kind starts (the renumber path included)", async () => {

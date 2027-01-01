@@ -4,6 +4,7 @@ import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { readGateBlockReasonsSince } from "@fx/core/src/work-items/driverEvents.js";
+import { readOverlapUpdateDue } from "@fx/core/src/work-items/overlapUpdate.js";
 import { createReviewGitHubPort, expectedSignalNames, loadReviewContext, mergeQueue, readPublicPullRequest, type GitHubHttp } from "@fx/pipeline";
 import { bindCompleteConflictRound, bindCompleteEntryless, completeRunnerEntryless, endRoundWithoutPr, endRunnerRoundIfTargetChanged, entrylessStartPorts, openRunnerRound, readEntrylessSubject, runnerStartPorts } from "./mergeQueueConflict";
 import { bindCompleteDeltaReview } from "./mergeQueueDeltaReview";
@@ -130,6 +131,16 @@ export async function conflictStartBody(worker: QueueWorker | null, who: StepWho
   });
 }
 
+async function kickOverlapUpdate(pool: Pool, who: StepWho, startRetry?: (target: { accountId: string; repoId: string }) => Promise<void>): Promise<void> {
+  try {
+    const { rows } = await withTenant(pool, who.accountId, async (c) => ((await readOverlapUpdateDue(c, who.accountId, who.workItemId)) === null ? { rows: [] } : c.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2", [who.accountId, who.workItemId])));
+    if (rows[0]) await (startRetry ?? (await import("./refusedPublishRetry")).startRefusedPublishRetry)({ accountId: who.accountId, repoId: rows[0].repo_id });
+  } catch {
+    // fx-swallow-ok: a fixed-code line; the private push and the sweep find the item as well
+    console.warn(JSON.stringify({ event: "merge.overlap_update_not_started", work_item_id: who.workItemId }));
+  }
+}
+
 /**
  * D#483 S5-j2e: the direct gate answered `overlap_unreviewed` (a clean merge that overlaps what the default branch gained) or `ordered_resource_out_of_order` for an item with no queue entry.
  * The round is the one `conflictStartBody` starts (the agent merges the default branch; for a number out of order, `renumber`), with the same end, the same delta review of what it pushed,
@@ -137,11 +148,16 @@ export async function conflictStartBody(worker: QueueWorker | null, who: StepWho
  * `runner_local` repository (the runner's facts carry no overlap or number yet), or a check that finds nothing to renumber now. A start that stops records its stop under the gate's code.
  * `in_review`: the head is no longer the one the gate read.
  */
-export async function rerouteStartBody(worker: QueueWorker | null, who: StepWho, kind: "overlap" | "renumber", expectedHead: string): Promise<ConflictStartOut> {
+export async function rerouteStartBody(worker: QueueWorker | null, who: StepWho, kind: "overlap" | "renumber", expectedHead: string, startRetry?: (target: { accountId: string; repoId: string }) => Promise<void>): Promise<ConflictStartOut> {
   if (!worker?.withRunnerPool) return { state: "not_applicable" };
   return worker.withRunnerPool(async (pool) => {
     if ((await haltState(pool, who)).stale) return { state: "halted" };
-    if ((await readPublicPullRequest(pool)(who.accountId, who.workItemId)) !== null) return { state: "not_applicable" };
+    if ((await readPublicPullRequest(pool)(who.accountId, who.workItemId)) !== null) {
+      // A public copy gets no round here: one held for shared files is updated and published again by the retry of its repository (planePublish.ts
+      // `overlapUpdate`), started now in case the private repository has already received what merged. Otherwise the push that brings it, or the sweep, does.
+      if (kind === "overlap") await kickOverlapUpdate(pool, who, startRetry);
+      return { state: "not_applicable" };
+    }
     if ((await withTenant(pool, who.accountId, (c) => readStackParentPull(c, who.workItemId))) !== null) return { state: "not_applicable" };
     const base = { pool, worker, open: openInstallationHttp };
     const subject = await readEntrylessSubject(base, who.accountId, who.workItemId);

@@ -1,0 +1,186 @@
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createFakeSandbox, type AgentRuntime } from "@fx/runner";
+import { createPool } from "@fx/db/src/pool.js";
+import { plannedFixture, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
+import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { OVERLAP_UPDATES_MAX, readOverlapUpdateDue, readOverlapWaitSentence } from "@fx/core/src/work-items/overlapUpdate.js";
+import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
+import { phaseLine } from "../../runner/src/planePublish/protocol.js";
+import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { createRefusedPublishScan, refusedPublishItems } from "../src/publishWake.js";
+import { requestSiblingAdvance } from "../src/siblingConflictWake.js";
+
+/**
+ * [pg] Items built side by side in a paired repository: the ones that merge later are held for the files the earlier ones changed. Each takes private main in by
+ * itself once it holds what merged, is published again and reviewed on exactly that head. GitHub and the sandbox are stand-ins.
+ */
+describe("a paired item held for files a sibling merged first [pg]", { timeout: 90_000 }, () => {
+  let adminPool: Pool;
+  let admin: PoolClient;
+  let writerPool: Pool;
+  let appPool: Pool;
+  beforeAll(async () => {
+    adminPool = createPool(process.env.WORKER_DATABASE_URL!);
+    admin = await adminPool.connect();
+    writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
+    appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
+  });
+  afterAll(async () => {
+    admin.release();
+    for (const p of [adminPool, writerPool, appPool]) await p.end();
+  });
+
+  /** The reviewed and published private head, and the platform's merges of private main on top of it. */
+  const HEAD = "b".repeat(40);
+  const merged = (n: number): string => String(n).repeat(40);
+  const MAIN = "f".repeat(40);
+  const STAMP = "c".repeat(40);
+  const TIP = "d".repeat(40);
+  const noRuntime = { start: async () => undefined, stop: async () => undefined, resume: async () => undefined } as unknown as AgentRuntime;
+
+  /** `api` passed review, its public pull request is open, and the merge check holds it for shared files only. */
+  async function world() {
+    const f: PlannedFixture = await plannedFixture(admin, appPool, { dial: null, weeklyUsd: null });
+    const account = f.t.accountId;
+    const id = f.kids.api!;
+    await admin.query("UPDATE agent_runs SET status = 'cancelled' WHERE account_id = $1 AND status IN ('pending', 'running')", [account]);
+    const repo = (await admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [id])).rows[0]!.repo_id;
+    await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [repo]);
+    await admin.query(
+      `INSERT INTO repos SELECT (jsonb_populate_record(r, jsonb_build_object('id', $2::uuid, 'gh_name', 'widgets-public', 'gh_repo_id', $3::bigint))).* FROM repos r WHERE r.id = $1`,
+      [repo, randomUUID(), Math.floor(Math.random() * 1_000_000_000) + 1_000_000_000],
+    );
+    await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/'])", [repo, account]);
+    await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [id]);
+    await admin.query("UPDATE work_items SET gh_number = COALESCE(gh_number, 42) WHERE id = $1", [f.parent]);
+    const run = randomUUID();
+    await admin.query(
+      "INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, head_sha) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5)",
+      [run, account, id, repo, "a".repeat(40)],
+    );
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, $3, $4)", [account, run, PRIVATE_PR_MARKER, JSON.stringify({ pr: 90 })]);
+    await withTenant(appPool, account, f.t.userId, (c) => stampPlanePush(c, { accountId: account, workItemId: id, repoId: repo }));
+    await admin.query("UPDATE plane_pushes SET state = 'pr_opened', head_sha = $2, tip_sha = $3, source_head = $4, pr_number = 9, pr_url = 'https://github.com/acme/widgets-public/pull/9' WHERE work_item_id = $1", [id, STAMP, TIP, HEAD]);
+    await admin.query(
+      `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+       VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+      [randomUUID(), account, id, `session:${f.t.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: id, advance: "started" })]);
+    let checks = 0;
+    /** The merge check's answer about a private head. */
+    const gate = (head: string, reasons: string[] = ["overlap_unreviewed"]) =>
+      admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key, reasons) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', $3, 9, $4, $5)", [account, id, head, `gate${++checks}`, reasons]);
+    await gate(HEAD);
+
+    /** `arrived`: private main holds what merged in public. `behind`: the branch does not hold private main's newest. */
+    const git = { head: HEAD, arrived: true, behind: true, conflict: false, merges: 0 };
+    const started: string[] = [];
+    const asked: string[] = [];
+    const fake = createFakeSandbox(noRuntime);
+    const syncBase = async () => {
+      if (git.conflict) return { kind: "conflict" as const, baseSha: MAIN, baseRef: "main", stacked: false };
+      if (!git.behind) return { kind: "up_to_date" as const, baseSha: MAIN, baseRef: "main", stacked: false };
+      const from = git.head;
+      git.head = merged(++git.merges);
+      git.behind = false;
+      return { kind: "merged" as const, sha: git.head, parents: [from, MAIN], baseSha: MAIN, baseRef: "main", stacked: false };
+    };
+    let sends = 0;
+    const deps = {
+      pool: writerPool,
+      port: { ...fake.port, createSandbox: async (o: { sandboxName: string }) => (fake.scriptCommand(o.sandboxName, { exitCode: 0, stdout: phaseLine({ phase: "updated", head_sha: String(++sends).repeat(40), tip_sha: "e".repeat(40) }) + "\n" }), fake.port.createSandbox(o as never)) },
+      hook: () => "// the built hook",
+      networkPolicy: async () => [{ host: "gh-proxy.fixture.test", purpose: "github_proxy" }],
+      identity: () => ({ name: "Fulcrumaxe Bot", email: "bot@example.com" }),
+      privateHead: async () => git.head,
+      privateDefaultHead: async () => MAIN,
+      hosted: { verifyPushed: async () => true, verifyPullRequest: async () => ({ url: "https://github.com/acme/widgets-public/pull/9" }), pullRequestState: async () => "open" },
+      fixHeads: { syncBase, privateHead: async () => git.head },
+      mainHoldsChange: async () => git.arrived,
+      onlyBaseMerges: async () => true,
+      askGate: async (i: { publicHead: string }) => void asked.push(i.publicHead),
+      askLook: async (i: { accountId: string; workItemId: string; privateHead: string; prNumber: number; codeRepo: string; mergedPr: number; overlap?: true }) => {
+        await requestSiblingAdvance(writerPool, { startAdvance: async () => void started.push(i.privateHead), log: () => undefined }, { accountId: i.accountId, workItemId: i.workItemId, prNumber: i.prNumber, merged: { repoFullName: i.codeRepo, prNumber: i.mergedPr }, lookHead: i.privateHead, ...(i.overlap ? { overlap: true } : {}) });
+      },
+      now: () => 1_000_000,
+      sleep: async () => {},
+      // The made-up build has no push records; what may be sent here is the published head with the platform's merges on top.
+      proofMode: "observe",
+    } as unknown as PlanePublishDeps;
+    const pass = () => createPlanePublish(deps).autoRetryPublish({ accountId: account, workItemId: id });
+    const sandboxes = async () => (await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'plane_publish'", [account])).rows.length;
+    const sourceHead = async () => (await admin.query("SELECT source_head FROM plane_pushes WHERE work_item_id = $1", [id])).rows[0].source_head as string;
+    const due = () => withTenant(writerPool, account, (c) => readOverlapUpdateDue(c, account, id));
+    // Read as the card reads it: by a signed-in member.
+    const card = () => withTenant(appPool, account, f.t.userId, (c) => readOverlapWaitSentence(c, account, id));
+    const listed = () => refusedPublishItems(writerPool, { accountId: account, repoId: repo });
+    const stage = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [id])).rows[0].stage as string;
+    return { id, repo, git, started, asked, gate, pass, sandboxes, sourceHead, due, card, listed, stage };
+  }
+
+  it("waits for the private repository and says so, then takes what merged in at once, publishes and starts one review of exactly that head", async () => {
+    const w = await world();
+    w.git.arrived = false;
+    expect(await w.listed()).toEqual([w.id]);
+    expect(await w.pass()).toMatchObject({ kind: "skipped" });
+    expect([await w.sandboxes(), w.git.merges, w.started]).toEqual([0, 0, []]);
+    expect(await w.card()).toBe("Waits for the private repository to receive what merged in the public one, which changed files this also changes; then it is brought up to date and reviewed again by itself.");
+
+    w.git.arrived = true;
+    expect(await w.pass()).toMatchObject({ kind: "updated" });
+    expect([await w.sandboxes(), w.git.merges, w.started, await w.sourceHead()]).toEqual([1, 1, [merged(1)], merged(1)]);
+    expect(await w.card()).toBeNull();
+    // A second delivery, or the backstop, does nothing more.
+    await w.pass();
+    await w.pass();
+    expect([await w.sandboxes(), w.git.merges, w.started.length]).toEqual([1, 1, 1]);
+    // The check of the new head ends it.
+    await w.gate(merged(1), []);
+    expect([await w.due(), await w.listed()]).toEqual([null, []]);
+  });
+
+  it("goes again each time something overlapping lands later: four siblings ahead do not send the fifth to a person", async () => {
+    const w = await world();
+    for (let n = 1; n <= 4; n++) {
+      w.git.behind = true;
+      expect(await w.pass()).toMatchObject({ kind: "updated" });
+      expect([w.started.length, await w.sourceHead()]).toEqual([n, merged(n)]);
+      await w.gate(merged(n));
+    }
+    expect([await w.stage(), await w.sandboxes()]).toEqual(["review_passed", 4]);
+    expect(OVERLAP_UPDATES_MAX).toBeGreaterThan(4);
+  });
+
+  it("asks only the merge check again where the branch already held what merged: its reviews stand", async () => {
+    const w = await world();
+    w.git.behind = false;
+    expect(await w.pass()).toMatchObject({ kind: "updated" });
+    expect([w.git.merges, w.started.length, w.asked.length]).toEqual([0, 0, 1]);
+  });
+
+  it("owes the ordinary merge round where the merge conflicts, and publishes nothing", async () => {
+    const w = await world();
+    w.git.conflict = true;
+    expect(await w.pass()).toMatchObject({ kind: "refused", code: "base_diverged" });
+    await w.pass();
+    expect([await w.sandboxes(), w.started]).toEqual([0, [HEAD]]);
+  });
+
+  it("is not due where something else holds the merge as well", async () => {
+    const w = await world();
+    await w.gate(HEAD, ["overlap_unreviewed", "ordered_resource_out_of_order"]);
+    expect(await w.due()).toBeNull();
+    await w.pass();
+    expect([await w.sandboxes(), w.git.merges]).toEqual([0, 0]);
+  });
+
+  it("finds the repository on the backstop, for a push delivery that was lost", async () => {
+    const w = await world();
+    const scan = createRefusedPublishScan({ platformOpsPool: adminPool, runnerPool: writerPool });
+    const found: Array<{ repoId: string }> = [];
+    for (let page = 0; page < 50 && !found.some((r) => r.repoId === w.repo); page++) found.push(...(await scan()));
+    expect(found.map((r) => r.repoId)).toContain(w.repo);
+  });
+});

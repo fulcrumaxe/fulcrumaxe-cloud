@@ -26,6 +26,8 @@ import type { GateReaskDeps } from "./gateReask.js";
  */
 
 export const SIBLING_WAKE_CODE = "sibling_merged";
+/** The claim for the review of a head brought up to date because of shared files (planePublish.ts `overlapUpdate`). */
+export const OVERLAP_WAKE_CODE = "base_overlap_review";
 /** The reason code a claim carries for the merged pull request's number. */
 export const afterPrReason = (prNumber: number): string => `after_pr_${prNumber}`;
 export const SIBLING_WAKE_MAX_ITEMS = 10;
@@ -34,7 +36,8 @@ export const SIBLING_WAKE_MAX_ITEMS = 10;
 export const SIBLING_ENTRY: StageGateEntry = Object.freeze({
   stage: "review",
   itemStages: Object.freeze(["pr_opened", "review_passed", "changes_requested", "needs_human"]) as readonly string[],
-  approval: Object.freeze({ kind: "advance_work_item", from: "self" }) as { kind: "advance_work_item"; from: "self" },
+  // `origin`, as the gate re-ask reads it: an item born from a proposal has its person's approval on the card the proposal first made, which was retired into it.
+  approval: Object.freeze({ kind: "advance_work_item", from: "origin" }) as { kind: "advance_work_item"; from: "origin" },
   needsSpec: false,
   runKeyLikes: (): string[] => [],
   startedRunsOk: true,
@@ -120,7 +123,7 @@ export async function readDueParts(client: PoolClient, accountId: string, repoId
 }
 
 /** Asks one item's review workflow to run again because `merged` merged. Skips unless the item has its approval, no live run and no request in flight; claims once per merge. */
-export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; prNumber: number; merged: MergedSibling; partLook?: boolean; lookHead?: string }): Promise<SiblingWakeOutcome> {
+export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; prNumber: number; merged: MergedSibling; partLook?: boolean; lookHead?: string; overlap?: boolean }): Promise<SiblingWakeOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): SiblingWakeOutcome => {
@@ -171,12 +174,12 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
       workItemId,
       kind: "stage_waiting",
       stage: "review",
-      code: input.partLook === true ? PART_LOOK_CODE : SIBLING_WAKE_CODE,
+      code: input.partLook === true ? PART_LOOK_CODE : input.overlap === true ? OVERLAP_WAKE_CODE : SIBLING_WAKE_CODE,
       attempt: 0,
       reasons: [afterPrReason(input.merged.prNumber)],
       // The look is once per reviewed head and state of the other parts, however many deliveries report the merge; a part that ends during a look makes it owed
       // again. In a paired repository the head is the private one (`lookHead`).
-      dedupeKey: input.partLook === true ? `part_look:${input.lookHead ?? head ?? "none"}:${(await readNamedParts(client, accountId, workItemId))?.keys.join(",") ?? ""}`.slice(0, 200) : `sibling:${input.merged.repoFullName.toLowerCase()}#${input.merged.prNumber}`,
+      dedupeKey: input.overlap === true ? `overlap:${input.lookHead ?? head ?? "none"}` : input.partLook === true ? `part_look:${input.lookHead ?? head ?? "none"}:${(await readNamedParts(client, accountId, workItemId))?.keys.join(",") ?? ""}`.slice(0, 200) : `sibling:${input.merged.repoFullName.toLowerCase()}#${input.merged.prNumber}`,
       prNumber: input.prNumber,
       ...(head !== null ? { headSha: head } : {}),
     });
