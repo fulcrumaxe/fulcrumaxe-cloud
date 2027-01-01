@@ -1351,7 +1351,17 @@ async function enqueueIntoQueue(deps: MergeGateDeps, pr: PullRequestRef, headSha
       // fx-swallow-ok: a jump rule that cannot be read means no jump; the pull request is enqueued at the back, which is what every other enqueue does
     }
   }
-  const enqueue = deps.github.enqueuePullRequest.bind(deps.github);
+  const host = deps.github.enqueuePullRequest.bind(deps.github);
+  // GitHub refuses to enqueue what is already queued (a person's Check the merge after a long silence): the entry it has is the answer, read back, never assumed.
+  const enqueue = async (ref: PullRequestRef, args: { expectedHeadOid: string; jump?: boolean }): Promise<EnqueueOutcome> => {
+    try {
+      return await host(ref, args);
+    } catch (err) {
+      const now = (await deps.github.getQueueEntry?.(ref).catch(() => null)) ?? null;
+      if (now === null || now.entry === null || now.headSha !== headSha) throw err;
+      return { enqueued: true, via: "queue", entryId: now.entry.id, position: now.entry.position };
+    }
+  };
   const sent = await send(deps, headSha, () => enqueue(pr, want === "jump" ? { expectedHeadOid: headSha, jump: true } : { expectedHeadOid: headSha }), () => false, pr);
   if ("held" in sent) return sent.held;
   const out = sent.out;

@@ -1295,9 +1295,10 @@ describe("H14b merge gate: table [pg]", () => {
       expect(result).toMatchObject({ outcome: "ready_human_merges", reasons: ["merge_call_refused"] });
     });
 
-    it("an enqueue that throws propagates (the workflow step retries); nothing is merged or marked", async () => {
+    it("an enqueue that throws, and leaves no queue entry, propagates (the workflow step retries); nothing is merged or marked", async () => {
       const { world, github } = await ready({
         queueMode: "queue",
+        queueEntry: { state: "open", merged: false, headSha: HEAD, entry: null },
         enqueue: () => {
           throw new Error("GitHub enqueue: GraphQL error");
         },

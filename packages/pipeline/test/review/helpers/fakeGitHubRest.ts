@@ -124,7 +124,8 @@ export interface FakeRepoState {
    */
   mergeQueue?: {
     exists: boolean;
-    enqueue?: "ok" | "forbidden" | "head_moved";
+    /** `already`: GitHub refuses a pull request that is in the queue already, and `entry` is what the entry read then reports. `refused`: any other refusal. */
+    enqueue?: "ok" | "forbidden" | "head_moved" | "already" | "refused";
     autoMerge?: "ok" | "forbidden";
     /** B6-1: `dequeuePullRequest` answers `ok` (the entry it removed), `forbidden`, or `not_queued` (GitHub's refusal for a pull request with no entry). */
     dequeue?: "ok" | "forbidden" | "not_queued";
@@ -339,6 +340,7 @@ export function fakeGitHubRest(s: FakeRepoState, opts: { gate1?: Gate1World } = 
         }
         const mode = auto ? (q.autoMerge ?? "ok") : (q.enqueue ?? "ok");
         if (mode === "forbidden") return json(200, { data: null, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] });
+        if (mode === "already" || mode === "refused") return json(200, { data: null, errors: [{ type: "UNPROCESSABLE", message: mode === "already" ? "Pull request is already in the merge queue" : "Pull request is not mergeable" }] });
         if (variables["expectedHeadOid"] !== s.headSha || mode === "head_moved") return json(200, { data: null, errors: [{ type: "UNPROCESSABLE", message: "Head branch was modified. Review and try the merge again." }] });
         return json(200, { data: auto ? { enablePullRequestAutoMerge: { pullRequest: { id: `PR_kwDOfake${s.prNumber}` } } } : { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_kwDOfake1", position: 1 } } } });
       }

@@ -143,9 +143,12 @@ describe('R6: what counts as stalled', () => {
 
   it('a merge gate answer that is a fine place to sit is never silence, however old: ready for a person, merge handed to the runner, a merge order waiting', () => {
     const aged = SILENT_MS + 60 * MIN;
-    for (const [code, reasons] of [['ready_human_merges', ['local_review_not_enabled']], ['merge_delegated', []], ['merge_queue_waiting', []], ['ready_human_merges', ['auto_merge_not_allowed']]] as const) {
+    for (const [code, reasons] of [['ready_human_merges', ['local_review_not_enabled']], ['merge_queue_waiting', []], ['ready_human_merges', ['auto_merge_not_allowed']]] as const) {
       expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', code, [...reasons], aged), lastActivity: ago(aged) }))).toBeNull();
     }
+    // An order handed to the runner is a wait only as long as an order lasts.
+    expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'merge_delegated', [], 90 * MIN), lastActivity: ago(90 * MIN) }))).toBeNull();
+    expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'merge_delegated', [], aged), lastActivity: ago(aged) }))).toMatchObject({ code: 'wait_stale' });
     // The transient answer is still a stop at any age.
     expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['ci_not_green'], aged), lastActivity: ago(aged) }))).toMatchObject({ code: 'gate_not_ready' });
   });
@@ -187,8 +190,12 @@ describe('R6: what counts as stalled', () => {
       expect(s!.why).not.toMatch(/[_]/);
     }
     expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['public_head_unrecorded'], aged), lastActivity: ago(aged) }))!.why).toContain('A person has to merge it on GitHub.');
-    // The other waits keep the old wording.
-    expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['ci_not_green'], aged), lastActivity: ago(aged) }))!.why).toContain('it was not asked again');
+    // The other waits say what to press, and promise nothing: the app asks again by itself for some answers and only for a few days.
+    for (const age of [aged, 8 * 24 * 60 * MIN]) {
+      const why = classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['ci_not_green'], age), lastActivity: ago(age) }))!.why;
+      expect(why).toContain('Press Check the merge to ask again.');
+      expect(why).not.toMatch(/not asked again|by itself|asks again/);
+    }
   });
 
   it('D#483 S5-j2a1: an item that gave up waiting on a busy repository is on the stalled list, with its own words, and is a transient answer the gate may be asked again on', () => {

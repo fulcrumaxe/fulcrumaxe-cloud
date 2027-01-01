@@ -74,7 +74,15 @@ export const splitPlanSql = (w: string): string =>
   `COALESCE((SELECT CASE WHEN jsonb_typeof(sp.frontmatter -> 'planned_prs') = 'array' THEN jsonb_array_length(sp.frontmatter -> 'planned_prs') >= 2 ELSE false END
      FROM spec_versions sp WHERE sp.account_id = ${w}.account_id AND sp.work_item_id = ${w}.id AND sp.erased_at IS NULL ORDER BY sp.version DESC LIMIT 1), false)`;
 
-/** The run event a sandbox executor run's create transaction writes once: `{ branch }`, the branch the run pushes (the fixed name for a first build, the run branch for a rebuild). */
+/**
+ * SQL for "this item (alias `w`) is built although no GitHub issue is behind it": a proposal's approval made it and it goes by its discussion (or needs no number, having one part),
+ * or it is a planned part of such an item. The card's actions and the stalled list both ask it.
+ */
+export const buildsWithoutIssueSql = (w: string): string =>
+  `((${w}.gh_number IS NULL AND ${w}.planned_pr_key IS NULL AND ${fromProposalSql(w)} AND (${w}.discussion_id IS NOT NULL OR NOT ${splitPlanSql(w)}))
+    OR (${w}.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items p WHERE p.account_id = ${w}.account_id AND p.id = ${w}.parent_id AND ${numberedByDiscussionSql('p')})))`;
+
+/** The run event a sandbox executor run's create transaction writes once:`{ branch }`, the branch the run pushes (the fixed name for a first build, the run branch for a rebuild). */
 export const BUILD_BRANCH_KIND = "build.branch";
 
 export const BUILD_PURPOSES = ["start", "observe"] as const;
