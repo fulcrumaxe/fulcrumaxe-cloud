@@ -1,5 +1,62 @@
 // D#6: what a machines-only deployment adds to Machines, where a new server gets Workspaces: the extra questions of the create dialog and the lines of a server's card. Loaded with import(), only
 // there. The first sign-in code is made here, in the browser, and only its SHA-256 is ever sent.
+import { api } from "../_lib/api.js";
+
+// The account's licences: a new server needs one with a free place. Only what the cloud answers is shown, and never a price.
+export const LICENCES_URL = "/api/v1/machine-licences";
+export const NO_LICENCE_YET = "This account has no licence yet. A new server needs one.";
+export const LICENCES_FAILED = "Licences couldn't be loaded";
+const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+
+/** The list answer, or null when it is not one. A licence with a fact missing is left out rather than shown with a hole. */
+export function readLicences(body) {
+  if (!body || !Array.isArray(body.data) || !body.for_sale) return null;
+  const items = body.data
+    .filter((l) => l && typeof l.id === "string" && (l.kind === "personal" || l.kind === "business") && count(l.people) !== null && count(l.servers) !== null && count(l.servers_used) !== null)
+    .map((l) => ({ id: l.id, kind: l.kind, people: l.people, servers: l.servers, used: l.servers_used, takenBack: l.taken_back === true, endsAt: typeof l.expires_at === "string" ? Date.parse(l.expires_at) : NaN }));
+  return { forSale: { personal: body.for_sale.personal === true, business: body.for_sale.business === true }, items };
+}
+
+const NOT_FOR_NEW = " No new server can be made under it; servers you already have keep working.";
+export function licenceLine(l, nowMs) {
+  const name = l.kind === "business" ? "Business licence for up to " + l.people + (l.people === 1 ? " person" : " people") : "Personal licence";
+  if (l.takenBack) return { text: name + ": taken back." + NOT_FOR_NEW, bad: true };
+  if (l.endsAt <= nowMs) return { text: name + ": ended." + NOT_FOR_NEW, bad: false };
+  return { text: name + ": " + l.used + " of " + l.servers + (l.servers === 1 ? " server" : " servers") + " in use.", bad: false };
+}
+
+/** The read of the licences. A later failure keeps the last good answer; the newest read wins. */
+export function createLicences({ call = api, signal, onChange = () => {} } = {}) {
+  let state = { status: "loading", forSale: { personal: false, business: false }, items: [] };
+  let gen = 0;
+  async function load() {
+    const mine = ++gen;
+    let read = null;
+    try {
+      read = readLicences(await call("GET", LICENCES_URL, undefined, signal));
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+    if (mine !== gen) return;
+    if (read) state = { status: "ready", ...read };
+    else if (state.status !== "ready") state = { ...state, status: "error" };
+    onChange();
+  }
+  return { load, get state() { return state; } };
+}
+
+export function licenceSection(h, state, nowMs, onRetry) {
+  const body =
+    state.status === "loading" ? [h("p", { class: "runners-muted", "data-testid": "runners-licences-loading" }, "Loading licences…")]
+    : state.status === "error" ? [h("p", { class: "runners-error", role: "alert" }, LICENCES_FAILED),
+        h("button", { type: "button", class: "runners-btn", id: "runners-licences-retry", "data-testid": "runners-licences-retry", onClick: onRetry }, "Retry")]
+    : state.items.length === 0 ? [h("p", { class: "runners-muted", "data-testid": "runners-licences-none" }, NO_LICENCE_YET)]
+    : [h("ul", null, state.items.map((l) => {
+        const line = licenceLine(l, nowMs);
+        return h("li", { class: line.bad ? "runners-error" : "runners-muted", "data-testid": "runners-licence" }, line.text);
+      }))];
+  return h("section", { class: "runners-cred", "data-testid": "runners-licences", "aria-label": "Licences" }, h("h3", { class: "runners-subtitle" }, "Licences"), ...body);
+}
 
 export const WS_NOTICE = "Each server runs Workspaces. It is in your own Hetzner account, and Hetzner bills you until you delete it.";
 export const WS_PUBLIC_RISK = "Cloudflare and whoever holds our Cloudflare account can read and redirect this traffic; Private only avoids that.";

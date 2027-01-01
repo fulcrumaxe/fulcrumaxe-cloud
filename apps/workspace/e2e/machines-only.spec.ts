@@ -49,6 +49,7 @@ async function serve(page: Page, signedIn = true): Promise<Seen> {
   await answer("/api/v1/machine-credentials/hetzner", fx("getHetznerCredential", "200-connected.json"));
   await answer("/api/v1/machine-ssh-keys", fx("listHetznerSshKeys", "200-list.json"));
   await answer("/api/v1/machine-servers", { servers: servers() });
+  await answer("/api/v1/machine-licences", { for_sale: { personal: false, business: false }, data: [{ id: "77777777-7777-4777-8777-777777777771", kind: "personal", people: 1, servers: 1, servers_used: 1, granted_at: "2027-01-01T00:00:00Z", expires_at: null, taken_back: false }] });
   return seen;
 }
 
@@ -68,6 +69,7 @@ test.describe("machines-only deployment", () => {
     await expect(page).toHaveTitle(NAME);
     await expect(app(page).getByRole("tab")).toHaveText(["Servers"]);
     await expect(app(page).getByTestId("runners-server")).toHaveCount(2);
+    await expect(app(page).getByTestId("runners-licence")).toHaveText("Personal licence: 1 of 1 server in use.");
     await expect(app(page).getByTestId("runners-srv-closed")).toHaveText("New servers can't be made here yet: the Workspaces download isn't set up.");
 
     // Nothing on a card leads to a runner, a sign-in on the server, a project or stop and start.
