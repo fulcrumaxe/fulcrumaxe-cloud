@@ -81,7 +81,11 @@ export const promptRuntimeOf = (executionMode: string | null | undefined, role?:
  * A sandbox builder, first build and fix round alike: the whole suite outlasts the background time limit, and a run ended by time can lose what was not pushed.
  * A runner's line is below.
  */
-export const SANDBOX_TESTS_LINE = "Run only the test files you touched and their neighbours, not the whole suite: GitHub runs that. If the repository has no check on GitHub, run the whole suite once after the push.";
+/** How to run one file, in every build, fix and runner review prompt. A builder that had to find this out spent most of its time limit on it. */
+export const ONE_TEST_FILE_LINE =
+  "To test or lint a few files, stay in the repository's root folder and, if your test runner takes a file, give the path to the runner or linter itself, with no `--` before it (for example `pnpm exec vitest run path/to/file.test.mjs`): with pnpm, `pnpm test -- path` or `pnpm lint -- path` can run over everything. A command that starts with `cd` can be refused; for a package with its own test config use the tool's folder switch (`pnpm --dir apps/x exec vitest run test/y.test.mjs`). Do not pipe a test or lint run through `tail` or `head`: a long run moves to the background, and the pipe holds its output until it ends.";
+
+export const SANDBOX_TESTS_LINE = `Run only the test files you touched and their neighbours, not the whole suite: GitHub runs that. If the repository has no check on GitHub, run the whole suite once after the push. ${ONE_TEST_FILE_LINE}`;
 
 /**
  * D#6 RUNNER-AGENT-NO-FULLCHECK: what an agent on a runner runs itself, in every runner prompt (build, fix round, each review). A job on a runner has a memory
@@ -90,7 +94,7 @@ export const SANDBOX_TESTS_LINE = "Run only the test files you touched and their
  * know whether there is one, so it says "if"; the runner adds the exact command when the job carries it, and denies that command to the agent's shell.
  */
 export const RUNNER_TESTS_LINE =
-  "Run only the tests that cover the files this change touches, and say which ones you ran. Do not run the repository's whole check or full test suite (such as its top-level check script), not even piped through tail or grep: a run on your machine has its own memory limit, and the whole suite can exceed it and end your run. Real-browser end-to-end tests (Playwright) cannot run inside this job: the staging verify stage covers them after deploy, so do not try them and do not block on them. If the repository has an approved check, the runner runs it on this commit itself, separately, after you finish.";
+  `Run only the tests that cover the files this change touches, and say which ones you ran. Do not run the repository's whole check or full test suite (such as its top-level check script), not even piped through tail or grep: a run on your machine has its own memory limit, and the whole suite can exceed it and end your run. Real-browser end-to-end tests (Playwright) cannot run inside this job: the staging verify stage covers them after deploy, so do not try them and do not block on them. If the repository has an approved check, the runner runs it on this commit itself, separately, after you finish. ${ONE_TEST_FILE_LINE}`;
 
 /**
  * D#599 PL-2b-2: whether a round is on the other side of the one that opened the pull request. `opened` is the mode of the item's newest executor run (the
