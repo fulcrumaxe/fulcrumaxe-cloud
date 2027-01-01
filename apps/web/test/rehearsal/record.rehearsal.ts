@@ -5,10 +5,10 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { absoluteEntries, cloneForStep, continued, folderLockName, lockFolder,installPackages, knownSettings, pnpmCheck, protect, publicBase, recorder, recordNotes, refuseRecording } from "./record";
-import { loadRecording, saveRecording, stepSum, type Recording, type Step } from "./recording";
-import { roleOf } from "./sandbox";
-import { sandboxNameFor } from "../../../../packages/worker/test/support/rehearsalRunner.js";
+import { absoluteEntries, cloneForStep, continued, folderLockName, lockFolder,installPackages, knownSettings, pnpmCheck, protect, publicBase, recorder, recordNotes, refuseRecording, unfinished } from "./record";
+import { loadRecording, promptHash, saveRecording, stepSum, type Recording, type Step } from "./recording";
+import { createSandboxSdk, roleOf, type AgentCall } from "./sandbox";
+import { buildSandboxEnv, createVercelSandboxPort, sandboxNameFor } from "../../../../packages/worker/test/support/rehearsalRunner.js";
 import { RUNNER_ELIGIBLE_ROLES } from "../../../../packages/runner-protocol/src/job.js";
 import { PANEL_ROLES } from "../../../../packages/pipeline/src/plan/panelRoles.js";
 
@@ -272,6 +272,82 @@ describe("record mode", () => {
     expect(refuseRecording({}, path.join(inside, "deeper", "state"))).toContain("inside a git repository");
     symlinkSync(inside, path.join(root, "link"));
     expect(refuseRecording({}, path.join(root, "link", "state"))).toContain("inside a git repository");
+  });
+
+  // A real sandbox streams the agent's messages, and the app ends a run that is silent for a quarter of an hour. A recorded step answers once, at its end.
+  it.each([["working", true], ["silent", false]] as const)("keeps the app waiting for a recorded step only while its agent is %s", async (_name, working) => {
+    // The port's own waits on a command use real time (an abort signal), so real time has to pass for it to read what was streamed; the limits use the faked timers.
+    const real = setTimeout;
+    const pass = (): Promise<unknown> => new Promise((done) => real(done, 100));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let call: AgentCall | undefined;
+      let answer!: (text: string) => void;
+      const sdk = createSandboxSdk({ agent: (c) => ((call = c), new Promise<string>((done) => (answer = done))), publish: async () => "", checkoutHead: () => "0".repeat(40) }, []);
+      const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, reader: { probeMs: 5, pauseMs: 1 } });
+      const sandboxName = sandboxNameFor({ role: "executor", runId: "r1", accountId: "00000000-0000-4000-8000-000000000001", repoId: "00000000-0000-4000-8000-000000000002", pr: 1 });
+      // The port wants a key to inject for the model's host; nothing is sent anywhere.
+      const policy = [{ host: "api.anthropic.com", purpose: "model" as const, authHeader: "x-api-key", authValue: "none" }];
+      const handle = await port.createSandbox({ sandboxName, retention: { persistent: false }, timeoutMs: 7_200_000, networkPolicy: policy });
+      const run = await port.startDetached(handle, { runId: "r1", role: "executor", roleCard: "card", prompt: "go", model: "sonnet-5", capUsd: 5, networkPolicy: policy, env: buildSandboxEnv("executor"), onEvent: () => undefined });
+      let ended = "still running";
+      void run.hookFired.then(() => (ended = "answered"), (error: Error) => (ended = `given up: ${error.message}`));
+      await pass();
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        if (working) call!.alive?.();
+        await pass();
+        await vi.advanceTimersByTimeAsync(10);
+        await pass();
+      }
+      answer("done");
+      for (let i = 0; i < 20 && ended === "still running"; i++) {
+        await vi.advanceTimersByTimeAsync(10);
+        await pass();
+      }
+      expect(ended).toMatch(working ? /^answered$/ : /^given up: .*silence/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a cut-off step from the change it had made, says so, and passes on that its agent is at work", async () => {
+    const { dir, head } = source("carried");
+    const state = path.join(root, "carried-state");
+    const seen: Array<{ prompt: string; file: string | null }> = [];
+    let beats = 0;
+    // The first attempt writes a new file and hits its limit; the second reads what it finds.
+    const record = (file: string, attempt: "cut off" | "again", carried?: readonly Step[]) => {
+      const recording: Recording = { item: { title: "t", body: "b" }, steps: [] };
+      const start = async () => async (step: { prompt: string; copy: string; alive?: () => void }) => {
+        const made = path.join(step.copy, "made.txt");
+        seen.push({ prompt: step.prompt, file: existsSync(made) ? readFileSync(made, "utf8") : null });
+        if (attempt === "cut off") writeFileSync(made, "the code\n");
+        step.alive?.();
+        return { exit: attempt === "cut off" ? ("limit" as const) : ("answer" as const), result: { result: "ok" }, usage: {}, turns: 1, cli: "none" };
+      };
+      const run = recorder({ recording, file, root: state, source: dir, standIn: true, carried, start, say: () => undefined });
+      return run({ role: "executor", round: 1, prompt: "build it", argv: ["--model", "m"], checkout: head, repo: dir, alive: () => void beats++ });
+    };
+    const first = path.join(root, "carried-first.json");
+    await record(first, "cut off");
+    const left = unfinished(loadRecording(first));
+    expect(left.map((s) => [s.role, s.exit])).toEqual([["executor", "limit"]]);
+    const before = beats;
+
+    const step = await record(path.join(root, "carried-second.json"), "again", left);
+    expect(seen[1]!.file).toBe("the code\n");
+    expect(seen[1]!.prompt).toMatch(/already in this working copy[\s\S]*\n\nbuild it$/);
+    expect(beats).toBeGreaterThan(before);
+    // The recording holds the product's own prompt and the whole change, so a replay and a later resume see an ordinary step.
+    expect(step.patch).toContain("+the code");
+    expect(step.promptHash).toBe(promptHash("build it"));
+    expect(seen[0]!.prompt).toBe("build it");
+
+    // A change that no longer fits stops the step before any agent is started.
+    const spoiled = [{ ...left[0]!, patch: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-not there\n+x\n" }];
+    await expect(record(path.join(root, "carried-third.json"), "again", spoiled)).rejects.toThrow("the change left by the cut-off step does not apply");
+    expect(seen).toHaveLength(2);
   });
 
   it("continues a recording that stopped at its third step, running only that step and the later ones", async () => {

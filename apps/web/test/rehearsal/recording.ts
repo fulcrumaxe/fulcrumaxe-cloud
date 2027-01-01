@@ -60,6 +60,8 @@ export interface StepRequest {
   checkout: string;
   /** The git directory that commit is in. */
   repo: string;
+  /** Called while the step's agent is at work, so that the app which asked does not take the step for lost. */
+  alive?: () => void;
 }
 
 export type StepResult = Pick<Step, "exit" | "answer" | "patch"> & Partial<Step>;

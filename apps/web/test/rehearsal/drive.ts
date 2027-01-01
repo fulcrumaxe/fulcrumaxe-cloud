@@ -327,7 +327,7 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
           const round = seen.size + 1;
           const answered = (async () => {
             if (!call.promptFile) throw new Error(`${role}, round ${round}: the product fed the agent no prompt file`);
-            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, checkout: checkoutOf(call), repo: own.dir });
+            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, checkout: checkoutOf(call), repo: own.dir, ...(call.alive ? { alive: call.alive } : {}) });
             if (step.exit !== "answer") throw new Error(`${role}, round ${round} ended as "${step.exit}"`);
             if (branch && item) await build(item, branch, prompt, step.patch, step.commits);
             return step.answer;

@@ -16,7 +16,7 @@ import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
 import { rehearse, world, type Database, type Item, type Scenario } from "./drive";
 import { loadRecording, promptHash, replay, secretHits, type Recording } from "./recording";
-import { absoluteEntries, continued, knownSettings, publicBase, recorder, lockFolder, recordNotes, refuseRecording, usageLine, writtenBytes } from "./record";
+import { absoluteEntries, continued, knownSettings, publicBase, recorder, lockFolder, recordNotes, refuseRecording, unfinished, usageLine, writtenBytes } from "./record";
 import { shellEnv } from "../../../../packages/test-guard/src/hermetic";
 
 /** The item record mode builds, as a person would write it. */
@@ -141,7 +141,8 @@ if (RECORD) {
   const source = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   // A recording that stopped part way (a limit, a signal, the power) is continued into a new file: its steps are not paid for again.
   const standIn = Boolean(process.env.FX_REHEARSAL_STANDIN);
-  const saved = process.env.FX_REHEARSAL_RESUME ? continued(loadRecording(process.env.FX_REHEARSAL_RESUME), standIn) : undefined;
+  const earlier = process.env.FX_REHEARSAL_RESUME ? loadRecording(process.env.FX_REHEARSAL_RESUME) : undefined;
+  const saved = earlier ? continued(earlier, standIn) : undefined;
   const base = publicBase(source, saved?.base ?? process.env.FX_REHEARSAL_BASE);
   process.stdout.write(`record: on the public commit ${base}\n`);
   // The account's role settings and routing rows, so that the run asks for the models the real account would. The routing table is the whole database's, and
@@ -153,7 +154,7 @@ if (RECORD) {
   const file = path.join(ROOT, "recordings", `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
   const say = (line: string): void => void process.stdout.write(`${line}\n`);
   const limit = (name: string): number | undefined => (process.env[name] ? Number(process.env[name]) : undefined);
-  const record = recorder({ recording, file, root: ROOT, source, standIn, saved: saved?.steps,stepMs: limit("FX_REHEARSAL_STEP_MS"), itemMs: limit("FX_REHEARSAL_ITEM_MS"), say });
+  const record = recorder({ recording, file, root: ROOT, source, standIn, saved: saved?.steps, carried: earlier ? unfinished(earlier) : undefined, stepMs: limit("FX_REHEARSAL_STEP_MS"), itemMs: limit("FX_REHEARSAL_ITEM_MS"), say });
   CASES.splice(0, CASES.length, { name: "record one item", scenario: { items: [{ ...one, text: recording.item }], tree: { repo: source, commit: base }, patienceMs: 4 * 60 * 60_000, agentSteps: record, settings } });
   const writtenAtStart = writtenBytes();
   afterAll(() => {

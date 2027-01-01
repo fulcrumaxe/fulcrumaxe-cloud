@@ -36,7 +36,7 @@ interface Outcome {
   cli: string;
   problem?: string;
 }
-type Steps = (step: { name: string; role: string; prompt: string; model: string; copy: string; reads: string[]; turnLimit: number; timeoutMs: number; tries?: string[][] }) => Promise<Outcome>;
+type Steps = (step: { name: string; role: string; prompt: string; model: string; copy: string; reads: string[]; turnLimit: number; timeoutMs: number; tries?: string[][]; alive?: () => void }) => Promise<Outcome>;
 const TRIED_TEST = "packages/fx-runner/test/cleanEnv.test.ts";
 const TOOL_RUNS = [
   ["pnpm", "--filter", "web", "exec", "vitest", "--version"],
@@ -261,7 +261,7 @@ const fills = new Map<string, Promise<unknown>>();
  * prompt's own fetch, diff and push work in the sandbox and a push reaches nothing that is kept. The change is taken with the git data at `own`, outside the copy,
  * where no step can write, with the copy as nothing but a work tree.
  */
-export async function cloneForStep(repo: string, copy: string, own: string, checkout: string): Promise<{ origin: string; store: string;files: string[]; change: (branch?: string) => Promise<StepChange> }> {
+export async function cloneForStep(repo: string, copy: string, own: string, checkout: string): Promise<{ origin: string; store: string;files: string[]; change: (branch?: string) => Promise<StepChange>; apply: (patch: string) => Promise<void> }> {
   // A run that was stopped leaves any of these behind, and the same step is then made again under the same name.
   for (const left of [copy, `${copy}.tree`, `${copy}.tar`, own]) await rm(left, { recursive: true, force: true });
   const run =(args: readonly string[], objects?: string, index?: string): Promise<string> =>
@@ -325,7 +325,13 @@ export async function cloneForStep(repo: string, copy: string, own: string, chec
     const patch = (await read("diff", ...DIFF, checkout, pushed)).trimEnd();
     return { patch, commits, nested, unpushed: (await run([`--git-dir=${own}`, `--work-tree=${copy}`, "diff", "--cached", ...DIFF, pushed], path.join(origin, "objects"))).trim() !== "" };
   };
-  return { origin, store, files, change };
+  /** Puts a saved change into the copy, before any agent has it. A binary patch needs the blank line that saving cut off. */
+  const apply = async (patch: string): Promise<void> => {
+    const saved = path.join(own, "carried.patch");
+    writeFileSync(saved, `${patch.trimEnd()}\n${patch.includes("GIT binary patch") ? "\n" : ""}`);
+    await run(["-C", copy, "apply", "--whitespace=nowarn", saved]);
+  };
+  return { origin, store, files, change, apply };
 }
 
 /** Why recording must not start here, or nothing. `shell` is the environment as the person's shell had it; only the names are looked at. */
@@ -385,7 +391,16 @@ export function continued(recording: Recording, standIn: boolean): Recording {
   return { ...recording, steps: recording.steps.filter(whole) };
 }
 
+/** The steps of a saved file that were cut off after they had changed files: their change is paid for, so the same step is started from it. */
+export const unfinished = (recording: Recording): Step[] => recording.steps.filter((s) => s.exit !== "answer" && typeof s.patch === "string" && s.patch !== "");
+
+/** Said before the product's own prompt; the recording's prompt hash stays that of the product's prompt. */
+const CARRIED_LINE =
+  "An earlier attempt at this step was cut off. Its change is already in this working copy, uncommitted (`git status` lists it). Do not write it again: check it, run its tests, then commit and push as told below.";
+
 export interface RecorderOptions {
+  /** Cut-off steps of an earlier recording, whose change the same step starts from. */
+  carried?: readonly Step[];
   /** Steps of an earlier, unfinished recording: given back without a model call for as long as the product asks the same. */
   saved?: readonly Step[];
   /** What runs a step; left out, the local runner's sandbox and engine. */
@@ -422,7 +437,7 @@ export function recorder(options: RecorderOptions): StepRunner {
     });
   };
 
-  const record: StepRunner = async ({ role, round, prompt, argv, checkout, repo }) => {
+  const record: StepRunner = async ({ role, round, prompt, argv, checkout, repo, alive }) => {
     const model = argv[argv.indexOf("--model") + 1]!;
     const earlier = options.saved?.find((s) => s.role === role && s.round === round);
     if (earlier) {
@@ -465,12 +480,26 @@ export function recorder(options: RecorderOptions): StepRunner {
       options.say(`record: ${note}`);
     }
 
+    const carried = options.carried?.find((s) => s.role === role && s.round === round);
+    if (carried) {
+      try {
+        await clone.apply(carried.patch);
+      } catch (error) {
+        throw new Error(`the change left by the cut-off step does not apply (${(error as Error).message.split("\n")[0]}); no agent was started`);
+      }
+      const note = `${role}, round ${round}: started from the change a cut-off attempt left, and told so; a cloud run would have started without it`;
+      (options.recording.notes ??= []).push(note);
+      options.say(`record: ${note}`);
+    }
+
     if (base) pnpmCheck(copy, true);
 
+    alive?.();
     const at = Date.now();
     // The dry run also does what a builder and a tester do with the repository's own tools, under the agent's rules.
     const tries = options.standIn && base && /^(?:executor|acceptance-tester)$/.test(role) ? TOOL_RUNS : undefined;
-    const out = await run({ name: `rh-${role}-${round}`, role, prompt, model, copy, reads, turnLimit: turnLimit(role), timeoutMs: Math.min(options.stepMs ?? 45 * MINUTE, left), ...(tries ? { tries } : {}) });
+    const asked = carried ? `${CARRIED_LINE}\n\n${prompt}` : prompt;
+    const out = await run({ name: `rh-${role}-${round}`, role, prompt: asked, model, copy, reads, turnLimit: turnLimit(role), timeoutMs: Math.min(options.stepMs ?? 45 * MINUTE, left), ...(tries ? { tries } : {}), ...(alive ? { alive } : {}) });
     if (out.problem) options.say(`record: ${role}, round ${round} did not finish: ${out.problem}`);
     const usage = out.usage;
     const structured = out.result?.structured_output ? `<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(out.result.structured_output)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->` : "";

@@ -43,6 +43,8 @@ export interface ClaudeStep {
    * agent's own shell gets), with the agent's real home and without the extra package-manager settings only the product's own check sets.
    */
   tries?: readonly (readonly string[])[];
+  /** Called for each message the agent sends: it is at work. */
+  alive?: () => void;
 }
 
 export interface ClaudeStepOutcome {
@@ -233,6 +235,7 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
           networkPolicy: [{ host: MODEL_HOST, purpose: "model" }],
           onEvent: (event) => {
             if (event.type !== "assistant" || !event.messageId) return;
+            step.alive?.();
             turns.add(event.messageId);
             const u = event.usage;
             if (u) spent.set(event.messageId, { input_tokens: u.inputTokens, output_tokens: u.outputTokens, cache_read_input_tokens: u.cacheReadTokens ?? 0, cache_creation_input_tokens: u.cacheWriteTokens ?? 0 });

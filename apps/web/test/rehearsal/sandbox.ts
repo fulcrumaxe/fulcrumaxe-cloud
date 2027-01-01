@@ -15,6 +15,11 @@ export interface AgentCall {
   argv: readonly string[];
   /** The one file the product feeds the agent on its standard input, byte for byte (set for an agent run). */
   promptFile: string;
+  /**
+   * The agent has said something and is still at work. A real sandbox streams each message, and the app ends a run that streams nothing for its silence limit;
+   * only a recorded step, which takes real minutes, needs to call this. A step that is really silent stays silent.
+   */
+  alive?: () => void;
 }
 
 export interface SandboxScript {
@@ -43,7 +48,21 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
     const files = new Map<string, string>();
     let argv: readonly string[] = [];
     let promptFile = "";
-    const call = (): AgentCall => ({ sandbox: name, role: roleOf(name), files, argv, promptFile });
+    /** How often the running agent has shown it is at work, and who is waiting to hear of the next time. */
+    let beats = 0;
+    const waiting = new Set<() => void>();
+    const wake = (): void => {
+      for (const next of waiting) next();
+      waiting.clear();
+    };
+    const alive = (): void => {
+      beats += 1;
+      wake();
+    };
+    const call = (): AgentCall => ({ sandbox: name, role: roleOf(name), files, argv, promptFile, alive });
+    /** One streamed message for the meter: the same id, so that it counts as one call however often it comes, with a token count that has grown. */
+    const beat = (n: number): string =>
+      `${JSON.stringify({ type: "assistant", session_id: `cc-${name}`, message: { id: "msg_recorded_step", role: "assistant", content: [], usage: { input_tokens: 1, output_tokens: n } } })}\n`;
     return {
       name,
       status: "running",
@@ -71,6 +90,20 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
         }
         return {
           async *logs() {
+            let over = !answering;
+            const end = (): void => {
+              over = true;
+              wake();
+            };
+            void answering?.then(end, end);
+            for (let sent = 0; !over; ) {
+              if (sent === beats) {
+                await new Promise<void>((next) => waiting.add(next));
+                continue;
+              }
+              sent = beats;
+              yield { stream: "stdout", data: beat(sent) };
+            }
             const data = answering ? await answering : out;
             if (data) yield { stream: "stdout", data };
           },
