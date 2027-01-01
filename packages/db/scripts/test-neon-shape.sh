@@ -5080,6 +5080,49 @@ fi
 # D#94 parity path. A no-op today (discussion_eraser doesn't exist on main).
 ns_run_checks everywhere fx_d94_parity
 
+# A database that stopped at 1180 (a deployment last built on 2026-12-07 and paused since) takes everything after it in one run. The 497
+# files it has applied are pinned by content: the runner refuses a database whose applied file has changed, and a file added before 1180
+# would reach such a database out of order. Skipped when MIGRATIONS_DIR is overridden. The roles already exist in this cluster.
+if [ "$MIGRATIONS_DIR" = "$(pwd)/migrations" ]; then
+  echo "==> upgrade from 1180: the files a database stopped there has applied are unchanged, and the rest apply on top"
+  FROM_DIR="$PG_TMP_DIR/from_1180_migrations"
+  mkdir -p "$FROM_DIR"
+  for f in migrations/*.sql; do
+    if [[ "$(basename "$f")" < "1181" ]]; then cp "$f" "$FROM_DIR/"; fi
+  done
+  FROM_SHA="$(cd "$FROM_DIR" && LC_ALL=C ls ./*.sql | sed 's|^\./|migrations/|' | while read -r f; do
+    printf '%s  %s\n' "$(sha256sum "${f#migrations/}" | cut -d' ' -f1)" "$f"; done | sha256sum | cut -d' ' -f1)"
+  if [ "$FROM_SHA" != "31f8779345b6cedcfdbed0c2d4c4018ed1c43a2f24ff5c20dfb1f29b0733e8ad" ]; then
+    echo "neon-shape: the migrations up to 1180 are not what a database stopped there has applied (a file was edited, added or removed)" >&2
+    exit 1
+  fi
+  "${PSQL[@]}" -U postgres -d postgres -c "CREATE DATABASE fx_from_1180 OWNER fx_migrator;"
+  FX_FROM_URL="postgres://fx_migrator@127.0.0.1:${PG_PORT}/fx_from_1180"
+  "${MIGRATE_RUNNER[@]}" "$FX_FROM_URL" "$FROM_DIR" >/dev/null
+  # The rest runs the way the deploy runs it: the build step itself (it checks the owner's shape, then the runner), over this checkout's
+  # directory. What it says it applied, in the order it applied it, must be the later files in the runner's order (by code point, not locale).
+  FROM_T0="$(date +%s%N)"
+  FROM_OUT="$(FX_MIGRATE_ON_BUILD=1 DATABASE_URL_UNPOOLED="$FX_FROM_URL" node --experimental-strip-types "$(pwd)/../../apps/web/scripts/migrate-on-build.mjs" 2>&1)" || {
+    echo "neon-shape: upgrade from 1180 failed: $FROM_OUT" >&2
+    exit 1
+  }
+  FROM_MS=$(( ($(date +%s%N) - FROM_T0) / 1000000 ))
+  FROM_APPLIED="$(sed -n 's/^migrate-on-build: applied [0-9]* migration(s): //p' <<<"$FROM_OUT" | tr -d ' ' | tr ',' '\n')"
+  FROM_EXPECTED="$(cd "$MIGRATIONS_DIR" && LC_ALL=C ls ./*.sql | sed 's|^\./||' | LC_ALL=C awk '$0 >= "1181"')"
+  if [ "$FROM_APPLIED" != "$FROM_EXPECTED" ]; then
+    echo "neon-shape: upgrade from 1180 did not apply exactly the later files, in order" >&2
+    diff <(echo "$FROM_EXPECTED") <(echo "$FROM_APPLIED") >&2 || true
+    exit 1
+  fi
+  echo "neon-shape: upgrade from 1180 applied $(grep -c . <<<"$FROM_APPLIED") migrations in ${FROM_MS} ms (empty database, this machine)"
+  "${PSQL[@]}" -U fx_migrator -d fx_from_1180 -A -F'|' -f "$CATALOG_SQL" > "$PG_TMP_DIR/catalog_from_1180.txt"
+  if ! command diff -u "$PG_TMP_DIR/catalog_from_1180.txt" "$PG_TMP_DIR/catalog_neon.txt"; then
+    echo "neon-shape: upgrade from 1180 differs from a fresh database (see diff above)" >&2
+    exit 1
+  fi
+  ns_run_checks everywhere fx_from_1180
+fi
+
 # 0995 widened check_invoker_exception_shape by exactly one value: TimeZone=UTC beside the pinned search_path. Prove the widening is that
 # narrow: UTC passes, any other zone fails, and an extra setting of any other kind fails. Probed on aap_request_create (an aap_definer
 # function named by the AAPI group) as the superuser, then put back so nothing later sees the change.
