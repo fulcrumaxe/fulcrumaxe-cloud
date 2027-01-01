@@ -647,7 +647,7 @@ export interface Operations {
         finished_at: string | null;
       }>;
       notice: ({
-        kind: "not_feasible" | "needs_human" | "check_failed" | "no_file_list" | "respec_failed" | "build_slot_wait" | "resume_refused" | "spec_refused" | "superseded" | "review_limit_wait" | "public_update_stopped" | "no_change" | "job_failed";
+        kind: "not_feasible" | "needs_human" | "check_failed" | "no_file_list" | "respec_failed" | "build_slot_wait" | "resume_refused" | "spec_refused" | "superseded" | "review_limit_wait" | "public_update_stopped" | "no_change" | "job_failed" | "spend_wait";
         reason: string;
         resets_at?: string;
         failed_files?: Array<{

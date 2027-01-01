@@ -351,7 +351,9 @@ export async function isItemWaitingOnAnswer(client: Pick<PoolClient, 'query'>, w
     `SELECT EXISTS (
        SELECT 1 FROM decision_asks a
         WHERE a.work_item_id = $1::uuid AND a.state IN ('open', 'overdue')
-          AND a.run_id = (SELECT r.id FROM agent_runs r WHERE r.work_item_id = $1::uuid AND r.role = 'executor' ORDER BY r.created_at DESC, r.id DESC LIMIT 1)
+          -- A spending question with no run at all (the first round of seats did not fit) waits too, while no builder has run since.
+          AND (a.run_id = (SELECT r.id FROM agent_runs r WHERE r.work_item_id = $1::uuid AND r.role = 'executor' ORDER BY r.created_at DESC, r.id DESC LIMIT 1)
+               OR (a.decision_type = 'spend_past_envelope' AND a.run_id IS NULL AND NOT EXISTS (SELECT 1 FROM agent_runs x WHERE x.work_item_id = $1::uuid AND x.role = 'executor')))
           -- A member-plan ask waits only while its run does (pending, unapproved, unclaimed), the same test the withdraw sweep (0991) uses, so an item is not held until the next tick.
           AND NOT (a.decision_type = 'runner_run_on_member_plan' AND a.run_id IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM agent_runs m WHERE m.id = a.run_id AND m.status = 'pending' AND m.approved_by IS NULL AND m.runner_id IS NULL))

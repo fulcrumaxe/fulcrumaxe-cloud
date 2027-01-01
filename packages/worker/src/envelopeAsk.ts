@@ -28,8 +28,8 @@ import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
  *  - None for a finished or halted item. None for anything that is not the item's own limit (the monthly budget, platform holds): only `envelope_exceeded` leads here.
  *  - A planned piece drawing on its parent's limit is asked about on the parent, so pieces sharing one limit have one question between them. A piece at In progress
  *    keeps its own (answering it resumes its build), unless the parent's question is already open. A new question closes the other open ones of the item and its pieces.
- *  - The question hangs on the latest finished run; an item with none (its limit was used up by other work) on its latest refused start; with no run at all, on nothing
- *    yet, and the next pass tries again.
+ *  - The question hangs on the latest finished run; an item with none (its limit was used up by other work) on its latest refused start; with no run at all, on the item
+ *    alone. That is the first round of seats not fitting as a whole: nothing was started or refused, and waiting for a run would wait for ever.
  *
  * A new version of the envelope is a new question. Runs on the RECEIPT login's pool (the only login that may call the ask definer), inside one tenant transaction: the
  * "already asked" row and the ask commit or roll back together, and a lock on (item, envelope, version) makes two denials at once raise one ask.
@@ -41,7 +41,7 @@ import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
  */
 
 /** `fits`: the step fits the limit by the time the question would be written, so there is nothing to ask. `unpriced`: the launch check can no longer price the part, so no figure could be offered; nothing is asked and a later pass tries again. `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
-export type EnvelopeAskOutcome = "raised" | "already_asked" | "item_stopped" | "fits" | "unpriced" | "no_envelope" | "no_run" | "denied_by_rule";
+export type EnvelopeAskOutcome = "raised" | "already_asked" | "item_stopped" | "fits" | "unpriced" | "no_envelope" | "denied_by_rule";
 
 /** The runs a question may hang on: a finished one first, else a refused start. */
 const ANCHORS = ["succeeded", "failed", "timed_out", "killed_spend", "refused_spend"];
@@ -122,7 +122,6 @@ export function createEnvelopeAsk(receiptPool: Pool) {
           [accountId, workItemId, ANCHORS],
         )
       ).rows[0];
-      if (!run) return "no_run";
       const spent = await envelopeSpentUsd(client, accountId, envelopeId);
       let nextRun = Math.max(0, input.runUsd);
       let waitingUsd = 0;
@@ -179,7 +178,7 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         const dial = item?.repo_id ? await getCurrentDialSetting(client, item.repo_id, "spend_past_envelope") : null;
         const receipt = await writeReceipt(client, {
           class: "human_in_the_loop",
-          runId: run.id,
+          runId: run?.id ?? null,
           workItemId,
           decisionType: "spend_past_envelope",
           chosen: "deny",
@@ -203,7 +202,7 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         class: "human_in_the_loop",
         decisionType: "spend_past_envelope",
         workItemId,
-        runId: run.id,
+        runId: run?.id ?? null,
         options: [
           { id: "raise_limit", label: raiseLimitLabel(proposed) },
           { id: "stop_item", label: "Stop this item" },

@@ -101,15 +101,12 @@ describe("the spend_past_envelope ask [pg]", { timeout: 60_000 }, () => {
     expect(await asks(a, s.itemId)).toHaveLength(1);
   });
 
-  it("asks nothing for an item with no envelope, or no finished run to anchor on, and leaves no memory row", async () => {
+  it("asks nothing for an item with no envelope, and leaves no memory row", async () => {
     const a = await seedAccount(admin, randomUUID());
     const none = await setup(a, null);
-    const young = await setup(a, 0.5, { finishedRun: false });
     const raise = createEnvelopeAsk(receiptPool);
     expect(await raise({ accountId: a.accountId, workItemId: none.itemId, runUsd: 1 })).toBe("no_envelope");
-    expect(await raise({ accountId: a.accountId, workItemId: young.itemId, runUsd: 1 })).toBe("no_run");
     expect(await asks(a, none.itemId)).toHaveLength(0);
-    expect(await asks(a, young.itemId)).toHaveLength(0);
     expect((await admin.query(`SELECT count(*)::int AS n FROM envelope_pause_asks WHERE account_id = $1`, [a.accountId])).rows[0].n).toBe(0);
   });
 

@@ -142,7 +142,8 @@ export async function answerAsk(ctx: AskAnswerCtx, input: AskAnswerInput): Promi
           }
         }
       }
-      if (ask.run_id === null) {
+      // A spending question can hang on the item alone (its first round of seats did not fit, so nothing had run): it is answered like any other.
+      if (ask.run_id === null && ask.decision_type !== 'spend_past_envelope') {
         // A start ask (D#7 start gate) hangs on the work item, not a run. Any other ask without a run still has nothing to resume.
         const gate = await startGateForAsk(client, ask.id);
         if (gate === null) throw new AskAnswerError(409, 'ask_no_run');
