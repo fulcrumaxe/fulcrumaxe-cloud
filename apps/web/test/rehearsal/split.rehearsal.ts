@@ -9,6 +9,7 @@ import { runMigrations } from "@fx/db/src/migrate.js";
 import { provisionEphemeralPostgres, type EphemeralPostgres } from "@fx/db/test/support/ephemeral-pg.js";
 import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
+import { closeDown } from "./closeDown";
 import { runTicks, setUpWorld, world, type Database } from "./drive";
 import { createFakeHostedPort } from "./publicRepo";
 import { partPaths, HELD_STEPS, SPLIT_ITEM, splitHooks, type Part, type SplitCase } from "./splitHooks";
@@ -44,14 +45,15 @@ vi.mock("@fx/core/src/work-items/splitComplete.js", async (original) => {
   const real = await original<typeof import("@fx/core/src/work-items/splitComplete.js")>();
   return { ...real, readSplitState: (...[client, accountId, parentId, now, lock]: Parameters<typeof real.readSplitState>) => real.readSplitState(client, accountId, parentId, now + real.SPLIT_SETTLE_MS, lock) };
 });
-const appPools = vi.hoisted(() => [] as Array<{ end(): Promise<void> }>);
+const appPools = vi.hoisted(() => [] as import("./closeDown").Watched[]);
 vi.mock("@fx/db/src/pool", async (original) => {
   const real = await original<typeof import("@fx/db/src/pool")>();
+  const { watch } = await import("./closeDown");
   return {
     ...real,
     createPool: (url: string, overrides?: Parameters<typeof real.createPool>[1]) => {
       const pool = real.createPool(url, overrides);
-      appPools.push(pool);
+      appPools.push(watch(pool));
       return pool;
     },
   };
@@ -106,9 +108,7 @@ describe("rehearsal: a split item, from a typed approval to every part merged [p
     global.setTimeout = realTimeout;
     admin?.release();
     try {
-      await pools.stop(() => undefined);
-      const own = appPools.filter((p) => !(p as { ending?: boolean }).ending).map((p) => p.end().catch(() => undefined));
-      await Promise.race([Promise.all(own), new Promise((done) => realTimeout(done, 3_000))]);
+      if (pg) await closeDown({ superuserUrl: pg.url, app: appPools, endOwn: () => pools.stop(() => undefined), pools: guardedPools });
     } finally {
       pg?.cleanup();
     }
