@@ -103,8 +103,10 @@ export class RunLimitError extends Error {
 export interface RunGuard {
   /** Arms the wall clock and the silence timer (the command has started). */
   start(): void;
-  /** Feeds one delivered event: counts its message id, and a metered rise resets the silence timer. */
-  observe(event: Pick<NormalizedEvent, "type" | "messageId" | "usage">): void;
+  /** Feeds one delivered event: counts its message id, and a metered rise resets the silence timer. `helper` marks a message of an agent the run's agent started. */
+  observe(event: Pick<NormalizedEvent, "type" | "messageId" | "usage"> & { helper?: boolean }): void;
+  /** Distinct message ids of the run's own agent, helpers' left out: the CLI counts turns for each agent by itself. */
+  turns(): number;
   /** The `turns` limit when the last `result` carried the CLI's max-turns subtype AND the runner saw at least `maxTurns` distinct ids. */
   turnsLimit(resultSubtype: unknown): RunLimit | undefined;
   /** Read-only: distinct assistant message ids seen (the W-2 signal). */
@@ -133,6 +135,8 @@ export interface GuardSnapshot {
   lastRiseMs: number | null;
   idCount: number;
   ids: string[];
+  /** How many of `idCount` were helpers' messages; left out when none were. */
+  helpers?: number;
   meter: UsageMeterSnapshot;
   /** The limit the guard ended the run at, once it has: a restored guard never fires, and never kills, a second time. */
   fired: RunLimit | null;
@@ -168,6 +172,7 @@ function parseGuardSnapshot(raw: unknown): GuardSnapshot {
     lastRiseMs: r.lastRiseMs === null ? null : num(r.lastRiseMs, "lastRiseMs"),
     idCount,
     ids: r.ids as string[],
+    ...(r.helpers === undefined ? {} : { helpers: num(r.helpers, "helpers") }),
     meter: r.meter as UsageMeterSnapshot, // validated by createUsageMeter({ restore })
     fired,
   };
@@ -197,6 +202,7 @@ export function createRunGuard(initial: RunLimits, onLimit: (limit: RunLimit) =>
   /** Distinct ids counted that `ids` no longer holds (only a restore leaves any); the parse refused duplicates, so the set is the array. */
   const idsDropped = snap === undefined ? 0 : snap.idCount - ids.size;
   const idCount = (): number => idsDropped + ids.size;
+  let helpers = snap?.helpers ?? 0;
   const meter = createUsageMeter({ restore: snap?.meter });
   let wall: ReturnType<typeof setTimeout> | undefined;
   let silence: ReturnType<typeof setTimeout> | undefined;
@@ -286,7 +292,9 @@ export function createRunGuard(initial: RunLimits, onLimit: (limit: RunLimit) =>
     observe(event) {
       if (fired) return;
       if (event.type === "assistant" && typeof event.messageId === "string") {
-        ids.add(messageIdKey(event.messageId));
+        const key = messageIdKey(event.messageId);
+        if (event.helper && !ids.has(key)) helpers += 1;
+        ids.add(key);
         if (idCount() > limits.maxModelCalls) fire({ kind: "model_calls", limit: limits.maxModelCalls, observed: idCount() });
         if (fired) return;
       }
@@ -300,6 +308,7 @@ export function createRunGuard(initial: RunLimits, onLimit: (limit: RunLimit) =>
       return { kind: "turns", limit: limits.maxTurns, observed: idCount() };
     },
     modelCalls: idCount,
+    turns: () => idCount() - helpers,
     lastRiseAt: () => lastRise,
     current: () => ({ ...limits }),
     snapshot: () => ({
@@ -309,6 +318,7 @@ export function createRunGuard(initial: RunLimits, onLimit: (limit: RunLimit) =>
       lastRiseMs: lastRise ?? null,
       idCount: idCount(),
       ids: newestWithinWindow([...ids]),
+      ...(helpers === 0 ? {} : { helpers }),
       meter: meter.snapshot(),
       fired: firedLimit === null ? null : { ...firedLimit },
     }),

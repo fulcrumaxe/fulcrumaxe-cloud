@@ -2101,6 +2101,10 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         extension,
         attach?.restore?.guard,
       );
+      // The replies still left. Two limits end a run: the model calls, helpers' messages included, and the CLI's own turn limit, which is for each agent by
+      // itself and which nothing extends.
+      const repliesLeft = (): number => Math.max(Math.min(inForce().maxModelCalls - guard.modelCalls(), inForce().maxTurns - guard.turns()), 0);
+      const warningDue = (): boolean => guard.modelCalls() >= WARN_FRACTION * inForce().maxModelCalls || guard.turns() >= WARN_FRACTION * inForce().maxTurns;
       if (attach?.restore) {
         // A limit the guard had already reached ended the run in the slice before: it is the end here too, and the command is told again (a kill is idempotent).
         const reached = attach.restore.guard.fired;
@@ -2110,7 +2114,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         }
         // The warnings are said once; what they said is worked out again from the clock and the count, for the file a later change rewrites.
         if (fx.timeWarned) timeWarningMinutes = Math.max(Math.ceil((startedMs + inForce().maxRunMs - Date.now()) / 60_000), 0);
-        if (fx.callsWarned) modelCallsRemaining = Math.max(inForce().maxModelCalls - guard.modelCalls(), 0);
+        if (fx.callsWarned) modelCallsRemaining = repliesLeft();
       }
       // D#600 CX-1a: measures this command's context from the same lines the meter reads; integers only.
       const ledger = new ContextLedgerCapture(disabledToolsFor(opts.excludes));
@@ -2192,7 +2196,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           return;
         }
         await opts.onEvent(event, sourceLine === undefined ? undefined : { sourceLine });
-        guard.observe(event);
+        guard.observe(parsed.parent_tool_use_id == null ? event : { ...event, helper: true });
         // CX-6a: after a main-thread turn, say how full the window is. The file is rewritten only when the figure crosses in, changes or drops out.
         if (parsed.type === "assistant") {
           // CX-9b: the same figure goes to the cloud's row when a turn changed it, so the run page and the item card can show it while the run goes on.
@@ -2212,11 +2216,11 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             rewriteLimits();
           }
         }
-        // W-2: once, at 80% of the call limit, tell the agent how many remain.
-        // Advisory and best effort: the runner's own count is what enforces.
-        if (!fx.callsWarned && guard.modelCalls() >= WARN_FRACTION * inForce().maxModelCalls) {
+        // W-2: from 80% of the call or turn limit on, tell the agent how many remain; the number is rewritten as it falls, since the hook says it again
+        // after every tool call. Advisory and best effort: the runner's own count and the CLI's turn limit are what enforce.
+        if (fx.callsWarned ? repliesLeft() !== modelCallsRemaining : warningDue()) {
           fx.callsWarned = true;
-          modelCallsRemaining = Math.max(inForce().maxModelCalls - guard.modelCalls(), 0);
+          modelCallsRemaining = repliesLeft();
           rewriteLimits();
         }
       };

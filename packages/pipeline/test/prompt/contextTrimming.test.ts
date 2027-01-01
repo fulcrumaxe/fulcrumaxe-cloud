@@ -274,16 +274,16 @@ describe("ROLE_CONTEXT_DEFAULTS (acceptance 6; provisional until CX-10 measures 
     expect(ROLE_CONTEXT_DEFAULTS.executor).toBe(fixed(fixture.executor.prompt, specOf(fixture.executor)) + (SPEC_ALLOWANCE - 2 * KIB) + MEMORY + NOTES + 8 * KIB);
     // The fix round's lines about made-up amounts and about which tests to run are paid for out of the Spec's share (14 KiB, not 16), so the default is what it was.
     expect(ROLE_CONTEXT_DEFAULTS.fix).toBe(fixed(fixture.fix.prompt, specOf(fixture.fix)) + (SPEC_ALLOWANCE - 2 * KIB) + MEMORY + NOTES + 16 * KIB);
-    // The probing reviewers' longer text is paid for out of the Spec's share (11 KiB each, 10 for the tester with its list of behaviours, not 16), so their default is what it was.
-    const spec = { "code-reviewer": SPEC_ALLOWANCE - 5 * KIB, "acceptance-tester": SPEC_ALLOWANCE - 6 * KIB, "security-reviewer": SPEC_ALLOWANCE };
+    // The probing reviewers' longer text is paid for out of the Spec's share (10 KiB each, not 16; the code reviewer's was 11 before the line on where to run commands), so their default is what it was.
+    const spec = { "code-reviewer": SPEC_ALLOWANCE - 6 * KIB, "acceptance-tester": SPEC_ALLOWANCE - 6 * KIB, "security-reviewer": SPEC_ALLOWANCE };
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"] as const) {
       const f = fixture.reviewer(role);
       expect(ROLE_CONTEXT_DEFAULTS[role], role).toBe(fixed(f.prompt, specOf(f)) + spec[role] + MEMORY + NOTES);
     }
     // The code reviewer's fixed text has its own ceiling, inside its rounded KiB.
     const cr = fixture.reviewer("code-reviewer");
-    // 7.75 KiB since the lines about the sandbox's browser and screens (6.25 before).
-    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(7936);
+    // 8.25 KiB since the line on where to run commands (7.75 since the lines about the sandbox's browser and screens, 6.25 before).
+    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(8448);
     const d = fixture.reviewer("debater");
     expect(ROLE_CONTEXT_DEFAULTS.debater).toBe(fixed(d.prompt, specOf(d)) + SPEC_ALLOWANCE + MEMORY + NOTES + 8 * KIB);
   });

@@ -274,7 +274,9 @@ export const LIMIT_WARNING_CODES = { time: "time_warning", calls: "calls_warning
 export type LimitWarningCode = (typeof LIMIT_WARNING_CODES)[keyof typeof LIMIT_WARNING_CODES];
 export const LIMIT_WARNING_TEXT: Readonly<Record<LimitWarningCode, string>> = Object.freeze({
   time_warning: "About {N} minutes remain in this run. If the work will not finish, end with a checkpoint envelope: verdict checkpoint and a short summary of what is done and what is left.",
-  calls_warning: "Only {N} model calls remain in this run; if the work will not finish, end with the same checkpoint envelope.",
+  // "At most", since the file the hook reads may be a message behind.
+  calls_warning:
+    "At most {N} model calls remain in this run. Go on working if the work will be finished within them; only if it will not, end with a checkpoint envelope: verdict checkpoint and a short summary of what is done and what is left.",
   context_warning: CONTEXT_WARNING_TEXT,
 });
 /** The text a warning prints for `n`. */

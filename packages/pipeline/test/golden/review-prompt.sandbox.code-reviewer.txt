@@ -14,6 +14,7 @@ Answer each question that fits what changed; one that fails is a finding:
 Pull request #41 on acme/widgets implements issue #7. Its branch is fx/issue-7; review exactly commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and no other.
 The repository in your working directory is already checked out at commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. If `git rev-parse HEAD` prints another, your verdict is `fail`.
 Stay on it: an answer from another HEAD does not count. To compare, use `git show` or `git -c core.hooksPath=/dev/null worktree add --detach /tmp/base <commit>`.
+Stay in the repository's root folder: a command behind `cd`, or output sent to a file outside the repository, can be refused. To run one test file, give its path to the test runner with no `--` (`pnpm exec vitest run path/to/file.test.mjs`; `pnpm --dir apps/x exec vitest run test/y.test.mjs` for a package with its own test config), and do not pipe a test run through `tail` or `head`.
 See the change with:
   git diff --no-ext-diff --no-textconv origin/main...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Do not push, comment on GitHub or change the repository: you only report.
