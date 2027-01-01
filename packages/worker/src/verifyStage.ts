@@ -3,7 +3,8 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { expireOrder, placeDeployOrder, readOrderOfRow, type DeployOrder } from "@fx/core/src/verify/orders.js";
 import { genuineSyncCommit, qualifyDeployedCommit, type CommitFacts, type CommitRelation } from "@fx/core/src/verify/qualify.js";
-import { appWaitOver, clearAppWait, finishVerifyRow, noteDailyWait, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { VERIFY_INTAKE_LOOKBACK_HOURS } from "@fx/core/src/work-items/itemVerify.js";
+import { appWaitOver, clearAppWait,finishVerifyRow, noteDailyWait, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
 import { PRODUCT_MERGE_KINDS_SQL, siblingGateOpenSql } from "@fx/core/src/verify/siblings.js";
@@ -46,7 +47,7 @@ export const INTAKE_SCAN_MAX = 25;
 /** Times the host is asked for one merge's commit in a pass before the merge is passed over until the next tick. */
 export const INTAKE_HOST_TRIES = 2;
 /** A merge older than this when verification is on is not verified late. */
-export const INTAKE_LOOKBACK_HOURS = 24;
+export const INTAKE_LOOKBACK_HOURS = VERIFY_INTAKE_LOOKBACK_HOURS;
 const SWEEP_LOCK = "fx:verify_stage_sweep";
 
 export interface VerifyTarget {

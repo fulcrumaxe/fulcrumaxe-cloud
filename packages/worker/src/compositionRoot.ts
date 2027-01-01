@@ -77,7 +77,7 @@ import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runne
 import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
 import { gateRestackStart, restartHeldRestacks } from "./restackHeld.js";
 import { releaseHeldStarts } from "./heldStarts.js";
-import { createDuePartScan, createHeldArmScan, createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
+import { createDuePartScan, createHeldArmScan, createMissedGateScan, createRefusedPublishScan,createStalePublishScan, refusedPublishItems } from "./publishWake.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { SIBLING_ENTRY, requestSiblingAdvance } from "./siblingConflictWake.js";
 import { stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
@@ -98,7 +98,7 @@ import { orderCheck, type CheckOrder, type BeforeCheckStart } from "./checkOnly.
 import { createRunnerLeaseSweeper, type RunnerLeaseSweeper } from "./runnerLeaseSweep.js";
 import { createRunHandoffs, type RunHandoffs } from "./runHandoffs.js";
 import { createStageResume, STAGE_RESUME_PASS_SECONDS, type StageResume } from "./stageResume.js";
-import { createGateReask, findGateReaskCandidates, reaskMergeGate, type GateReask } from "./gateReask.js";
+import { createGateReask, findGateReaskCandidates, reaskMergeGate, sweepMissedGateAsks, type GateReask } from "./gateReask.js";
 import { sweepSetupRequestChecks as runSetupRequestCheckSweep, type CheckSweepCounts } from "@fx/core/src/setup-requests/checkSweep.js";
 import type { LiveSecretsSource } from "@fx/core/src/memory/index.js";
 import { sweepRepoInstructionFiles, type RepoFileRead, type RepoFileSweepCounts } from "@fx/core/src/memory/repoFileSweep.js";
@@ -656,7 +656,10 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     };
     const heldArmScan = createHeldArmScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
     const duePartScan = createDuePartScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
+    const missedGateScan = createMissedGateScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
     const sweepHeldArms = async (): Promise<void> => {
+      // Gate answers no event will ask about again.
+      await sweepMissedGateAsks(pools.runnerPool, { startAdvance }, await missedGateScan());
       // The same backstop slot: held parts whose look is due and that no delivery will start any more. One review per reviewed head (the claim).
       for (const { accountId, workItemId, prNumber, merged } of await duePartScan()) {
         await requestSiblingAdvance(pools.runnerPool, { startAdvance }, { accountId, workItemId, prNumber, merged, partLook: true }).catch(() =>
