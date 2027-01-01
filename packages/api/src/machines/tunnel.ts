@@ -17,11 +17,11 @@ export interface TunnelConfig {
 export interface TunnelNames {
   app: string;
   files: string;
-  editor: string;
+  preview: string;
 }
 
 /** The ports on the server the three names lead to. */
-const PORTS: Record<keyof TunnelNames, number> = { app: 4300, files: 4301, editor: 4302 };
+const PORTS: Record<keyof TunnelNames, number> = { app: 4300, files: 4301, preview: 4303 };
 
 /** Random per server and never used again: from the server row's own random id. */
 export function netName(serverId: string): string {
@@ -30,7 +30,7 @@ export function netName(serverId: string): string {
 
 /** Nested under the server's own name, so that no server's name is a neighbour of another's. Two levels under the domain, so each server needs a certificate of its own. */
 export function tunnelNames(name: string, domain: string): TunnelNames {
-  return { app: `${name}.${domain}`, files: `files.${name}.${domain}`, editor: `editor.${name}.${domain}` };
+  return { app: `${name}.${domain}`, files: `files.${name}.${domain}`, preview: `preview.${name}.${domain}` };
 }
 
 /** The names a server was made with, app first: the ones its row holds, and only for a row that holds none the ones a create would make now. */

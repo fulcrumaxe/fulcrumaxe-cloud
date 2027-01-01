@@ -7,7 +7,7 @@ const CONFIG = { domain: "ws.example.test", accountId: "acc1", apiToken: "invent
 const SERVER = "7b9c2f10-0000-4000-8000-000000000001";
 const HOME = { accountId: CONFIG.accountId, zoneId: "z1" };
 const N = netName(SERVER);
-const HOSTS = [`${N}.ws.example.test`, `files.${N}.ws.example.test`, `editor.${N}.ws.example.test`];
+const HOSTS = [`${N}.ws.example.test`, `files.${N}.ws.example.test`, `preview.${N}.ws.example.test`];
 const left = (cf: ReturnType<typeof fakeCloudflare>) => [cf.tunnels.size, cf.records.size, cf.packs.size];
 const NAMED = { ...HOME, hosts: HOSTS };
 /** A server as a create leaves it: names made, then the certificate ordered. */
@@ -23,7 +23,7 @@ describe("the public address of a server", () => {
     expect(cf.packs.size).toBe(0);
     await orderCertificate(CONFIG, SERVER, NAMED, cf.fetchImpl);
     expect(N).toMatch(/^w[0-9a-f]{20}$/);
-    expect(made.names).toEqual({ app: HOSTS[0], files: HOSTS[1], editor: HOSTS[2] });
+    expect(made.names).toEqual({ app: HOSTS[0], files: HOSTS[1], preview: HOSTS[2] });
     const [id, tunnel] = [...cf.tunnels][0]!;
     expect(made.runToken).toBe(cf.runToken(id));
     expect([...cf.records.values()].map((r) => [r.name, r.content, r.proxied])).toEqual(HOSTS.map((h) => [h, `${id}.cfargotunnel.com`, true]));
@@ -31,7 +31,7 @@ describe("the public address of a server", () => {
     expect(tunnel.ingress).toEqual([
       { hostname: made.names.app, service: "http://127.0.0.1:4300" },
       { hostname: made.names.files, service: "http://127.0.0.1:4301" },
-      { hostname: made.names.editor, service: "http://127.0.0.1:4302" },
+      { hostname: made.names.preview, service: "http://127.0.0.1:4303" },
       { service: "http_status:404" },
     ]);
   });
