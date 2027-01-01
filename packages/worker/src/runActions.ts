@@ -1,5 +1,10 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { betweenMergeCalls, MERGE_CALL_OUT, readMergedNow, readMergeOrderOut, readRunnerQueued } from "@fx/core/src/work-items/personObjection.js";
+
+/** What a Stop that came too late for a merge says in its answer (`outcome.notice`). */
+export const STOP_MERGED_NOTICE = "This change was already merged, so it stays merged. Anything still running for it, including the check after the merge, is stopped.";
+export const STOP_MAY_MERGE_NOTICE = "Stopped. This version was already being merged, so it may still be merged: check the pull request on GitHub.";
 import { cancelRun, recordStage, type CancelRunPrincipal, type CancelRunResult, type ExecutionTargetRegistry } from "@fx/runner";
 
 /**
@@ -397,7 +402,11 @@ export function createRunActionFacade(runnerPool: Pool, registry: ExecutionTarge
         // trigger on agent_runs, 0750), so this waits for it and the list below sees its run; a create that starts after this
         // commits is refused by the trigger. Neither depends on the stage. A replay or a later page of the same action
         // leaves the three marker columns as the first call set them.
-        const parked = await withTenant(runnerPool, who.accountId, who.userId, async (client) => {
+        // A merge call being made for the item is waited for: this stop is before it, or is told about it (core personObjection.ts). A stop is never refused
+        // for it: if the call is still out, the stop goes through and the answer says this version may still be merged.
+        const halt = async (client: PoolClient, callOut: boolean) => {
+          const merged = await readMergedNow(client, who.accountId, who.targetId);
+          const mayMerge = !merged && (callOut || (await readMergeOrderOut(client, who.accountId, who.targetId, ["authorized"])) || (await readRunnerQueued(client, who.accountId, who.targetId)));
           const item = await client.query<{ halt_action_id: string | null; stage: string }>(
             "SELECT halt_action_id, stage FROM work_items WHERE account_id = $1 AND id = $2 FOR UPDATE",
             [who.accountId, who.targetId],
@@ -420,9 +429,18 @@ export function createRunActionFacade(runnerPool: Pool, registry: ExecutionTarge
               if (!isNamed(err, "IllegalStageTransitionError")) throw err;
             }
           }
-          return stage;
-        });
+          return { stage, merged, mayMerge };
+        };
+        const inTx = <R>(work: (client: PoolClient) => Promise<R>) => withTenant(runnerPool, who.accountId, who.userId, work);
+        const waited = await betweenMergeCalls(who.accountId, who.targetId, inTx, (client) => halt(client, false));
+        const parked = waited === MERGE_CALL_OUT ? await inTx((client) => halt(client, true)) : waited;
         if (parked === null) return refused("target_not_found");
+        // What the person is told about a merge this stop did not get in front of.
+        const merge = parked.merged
+          ? { already_merged: true, notice: STOP_MERGED_NOTICE }
+          : parked.mayMerge
+            ? { may_still_merge: true, notice: STOP_MAY_MERGE_NOTICE }
+            : {};
         // A merge already handed to GitHub does not see the marker: take it back now. The hook reports its own failures; none may undo or block the stop.
         try {
           await afterHalt?.(who.accountId, who.targetId);
@@ -450,9 +468,9 @@ export function createRunActionFacade(runnerPool: Pool, registry: ExecutionTarge
           released += r.released_usd;
         }
         if (listed.length > RUNS_PER_CALL) {
-          return { result: "done", outcome: { runs_cancelled: cancelled, settled_usd: settled, released_usd: released, remaining: true, halted: true } };
+          return { result: "done", outcome: { runs_cancelled: cancelled, settled_usd: settled, released_usd: released, remaining: true, halted: true, ...merge } };
         }
-        return { result: "done", outcome: { runs_cancelled: cancelled, settled_usd: settled, released_usd: released, stage: parked, halted: true } };
+        return { result: "done", outcome: { runs_cancelled: cancelled, settled_usd: settled, released_usd: released, stage: parked.stage, halted: true, ...merge } };
       }),
   };
 }

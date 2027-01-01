@@ -140,7 +140,9 @@ const gate = (w: World) =>
     },
     { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.priv.prNumber },
   );
-const events = (w: World) => withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId));
+// The gate's own bookkeeping round its merge call (core personObjection.ts) is left out: worker/test/mergeGateObjection.pg.test.ts holds it.
+const CALL_FACTS = ["merge_call_started", "merge_made", "merge_call_ended"];
+const events = async (w: World) => (await withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId))).filter((e) => !CALL_FACTS.includes(e.code ?? ""));
 
 describe("a paired item: the gate merges the public pull request", () => {
   it("green public head: the status and the merge go to the code repository at its live head; the private copy is never merged", async () => {

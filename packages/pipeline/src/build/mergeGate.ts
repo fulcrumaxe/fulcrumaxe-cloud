@@ -345,6 +345,11 @@ export const PUBLIC_REPO_CLAMP_HOLD = "public_repo_clamp" as const;
 export interface MergeGateDeps {
   /** The hold on this item right now, as a gate reason, or null. Production always wires it (`runMergeGateForItem`); absent: no check (a test double). */
   mergeHold?: () => Promise<MergeBlockReason | null>;
+  /**
+   * Taken right before the merge or enqueue call: reads what a person has said under the item's lock and writes down that a call is out, or says why not to
+   * make it. `done` writes down how the call ended. Nothing is held while the call is made (core personObjection.ts). Absent: a test double.
+   */
+  claimMerge?: (headSha: string) => Promise<{ reason: MergeBlockReason } | { done: (merged: boolean) => Promise<void> }>;
   /** What the runners' checks hold on the head being merged (review/checkHold.ts). Read at the stop and again right before the merge or enqueue call. */
   checkHold?: () => Promise<"failed" | "failed_old_runner" | "not_run" | null>;
   pool: Pool;
@@ -497,6 +502,12 @@ export type MergeBlockReason =
   /** The base branch requires no check of the repository's own, or its rules could not be read: the automatic merge is held, a merge by hand is not. */
   | "no_required_checks"
   | "human_merge_only"
+  /** A person pressed Request changes and this version is the one they objected to, or no fix run has taken their note yet (core personObjection.ts). */
+  | "changes_requested_by_person" | "change_request_not_taken"
+  /** The item's merge lock was not got in time: nothing was merged, and the gate is asked again. */
+  | "item_busy"
+  /** The item was sent back, is not built again yet, or waits for a person who has not pressed for it (core personObjection.ts `readStageAgainstMerge`). */
+  | "item_sent_back"
   /** A runner's check on the work failed, or was not run or never reported, and nothing independent has passed on the head (review/checkHold.ts). */
   | "check_failed" | "check_failed_old_runner"
   | "check_not_run"
@@ -1216,9 +1227,9 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (lease?.confirm && !(await lease.confirm())) return { outcome: "ready_human_merges", headSha, reasons: ["merge_repo_busy"] };
   if (queue === "queue") return enqueueIntoQueue(deps, input.pr, headSha);
 
-  const held = await heldNow(deps, headSha);
-  if (held !== null) return held;
-  const outcome = await deps.github.mergePullRequest(input.pr, { sha: headSha });
+  const sent = await send(deps, headSha, () => deps.github.mergePullRequest(input.pr, { sha: headSha }), (out) => out.merged === true, input.pr);
+  if ("held" in sent) return sent.held;
+  const outcome = sent.out;
   if (outcome.merged === true) {
     return { outcome: "merged", headSha };
   }
@@ -1303,6 +1314,31 @@ async function heldNow(deps: MergeGateDeps, headSha: string): Promise<MergeGateR
   return reason === null ? null : { outcome: "ready_human_merges", headSha, reasons: [reason] };
 }
 
+/** The merge or enqueue call, after the last hold read and inside the item's claim (`claimMerge`). `merged`: GitHub answered with a merge. */
+async function send<T>(deps: MergeGateDeps, headSha: string, call: () => Promise<T>, merged: (out: T) => boolean, pr: PullRequestRef): Promise<{ held: MergeGateResult } | { out: T }> {
+  const held = await heldNow(deps, headSha);
+  if (held !== null) return { held };
+  const claim = await deps.claimMerge?.(headSha);
+  if (claim !== undefined && "reason" in claim) return { held: { outcome: "ready_human_merges", headSha, reasons: [claim.reason] } };
+  let answered = false;
+  let made = false;
+  try {
+    const out = await call();
+    made = merged(out);
+    // A 5xx does not say whether GitHub did what was asked.
+    answered = !((out as { httpStatus?: number }).httpStatus! >= 500);
+    return { out };
+  } finally {
+    // A lost answer (a 5xx, a broken connection): the call is written down as over only once GitHub has been read again, so a press that waits for it is not
+    // accepted over a merge that happened. When that read fails too, the call ends by itself (MERGE_CALL_LASTS).
+    if (claim !== undefined) {
+      // fx-swallow-ok: an unreadable pull request leaves the call open
+      const seen = answered ? null : await deps.github.getMergeability(pr, { gatedHeadSha: headSha }).catch(() => null);
+      if (answered || seen !== null) await claim.done(made || (seen?.merged === true && seen.headSha === headSha));
+    }
+  }
+}
+
 /** D#694 B5: the one enqueue call, bound to the gated head. A moved head is classified from a re-read, as for the direct merge. */
 async function enqueueIntoQueue(deps: MergeGateDeps, pr: PullRequestRef, headSha: string): Promise<MergeGateResult> {
   if (deps.github.enqueuePullRequest === undefined) return markHuman(deps, pr, headSha, ["merge_queue_unavailable"]);
@@ -1315,9 +1351,10 @@ async function enqueueIntoQueue(deps: MergeGateDeps, pr: PullRequestRef, headSha
       // fx-swallow-ok: a jump rule that cannot be read means no jump; the pull request is enqueued at the back, which is what every other enqueue does
     }
   }
-  const held = await heldNow(deps, headSha);
-  if (held !== null) return held;
-  const out = await deps.github.enqueuePullRequest(pr, want === "jump" ? { expectedHeadOid: headSha, jump: true } : { expectedHeadOid: headSha });
+  const enqueue = deps.github.enqueuePullRequest.bind(deps.github);
+  const sent = await send(deps, headSha, () => enqueue(pr, want === "jump" ? { expectedHeadOid: headSha, jump: true } : { expectedHeadOid: headSha }), () => false, pr);
+  if ("held" in sent) return sent.held;
+  const out = sent.out;
   if (out.enqueued) {
     const jump = out.via === "queue" && out.jump !== undefined ? out.jump : want === "throttled" ? "throttled" : undefined;
     const enqueued: Extract<MergeGateResult, { outcome: "merge_enqueued" }> = { outcome: "merge_enqueued", headSha, entryId: out.entryId, position: out.position, via: out.via, ...(jump !== undefined ? { jump } : {}) };

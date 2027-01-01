@@ -335,6 +335,21 @@ describe("advance_work_item [pg]", { timeout: 60_000 }, () => {
     expect((await build().module.performAdvanceWorkItem(await action(b, w2))).result).toBe("done");
   });
 
+  it("takes back what GitHub holds as soon as the press is authorised, also when the start itself is refused", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const w = await world(a);
+    await run(a, w, "running");
+    const taken: string[] = [];
+    const t = build({ takeBackArm: async (_account, item) => void taken.push(item) });
+    expect(await t.module.performAdvanceWorkItem(await action(a, w))).toEqual({ result: "refused", errorCode: "already_running" });
+    expect(taken).toEqual([w]);
+    const b = await seedAccount(admin, randomUUID());
+    const w2 = await world(b, { role: "member" });
+    const id = await action(b, w2).catch(() => null);
+    if (id !== null) await t.module.performAdvanceWorkItem(id);
+    expect(taken).toEqual([w]);
+  });
+
   it("without a startAdvance port it refuses advance_unavailable; an action that is not claimed throws; a wrong kind is refused", async () => {
     const a = await seedAccount(admin, randomUUID());
     const w = await world(a);

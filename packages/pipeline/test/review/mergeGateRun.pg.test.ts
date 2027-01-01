@@ -85,7 +85,9 @@ const passBoth = async (w: World) => {
   await run(w, "acceptance-tester", "pass");
 };
 const gate = (w: World) => runMergeGateForItem({ pool: h.runWriterPool, repoVisibility: async () => "private" as const, http: fakeGitHubRest(w.gh) }, { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.gh.prNumber });
-const events = (w: World) => withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId));
+// The gate's own bookkeeping round its merge call (core personObjection.ts) is left out: worker/test/mergeGateObjection.pg.test.ts holds it.
+const CALL_FACTS = ["merge_call_started", "merge_made", "merge_call_ended"];
+const events = async (w: World) => (await withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId))).filter((e) => !CALL_FACTS.includes(e.code ?? ""));
 const greenCheck = { name: "ci", status: "completed", conclusion: "success" };
 
 describe("the platform's status, and a repository with no CI of its own", () => {
