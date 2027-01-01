@@ -860,6 +860,9 @@ export interface Operations {
           key: string;
           sentence: string;
         };
+        not_opened?: {
+          sentence: string;
+        };
         bug_item_id: (string) | (null);
         pr_number: number;
         at: string;

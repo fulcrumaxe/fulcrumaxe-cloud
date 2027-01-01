@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { configureErrorReporter } from "@fx/telemetry";
 import { PLAN_READ_PERMISSIONS, PLAN_READ_USER_AGENT, type AccessTokenRequester, type PlanReadDeps } from "@fx/github";
+import { PULL_NOT_OURS } from "@fx/worker";
 import { createVerifyHost, MAX_BODY_BYTES, RATE_COOLDOWN_MS, type PlaneTarget } from "./verifyHost";
 
 /**
@@ -113,6 +114,31 @@ describe("mergeCommit", () => {
     expect(await t.host.mergeCommit(B, 5)).toBe(MERGE);
     expect(t.calls()[0]!.headers["authorization"]).toBe("Bearer ghs_222");
     expect(t.mints.map((m) => [m.installationId, m.repositories])).toEqual([[222, ["gadgets"]]]);
+  });
+
+  describe("a pair's published pull request", () => {
+    const paired = { ...A, codeRepo: { owner: "acme", name: "widgets" } };
+    const published = { branch: "new-topic", headShas: ["6dcb09b5b57875f334f61aebed695e2e4193db5e"] };
+
+    it("its merge commit is read when the branch, the head and the repository on both sides are the published ones (names without case)", async () => {
+      const pull = structuredClone(fixture("pull-merged")) as Record<string, Record<string, Record<string, unknown>>>;
+      pull["head"]!["repo"]!["full_name"] = "Acme/Widgets";
+      const t = setup((url) => (url.pathname === PULL(1347) ? { status: 200, body: pull } : undefined));
+      expect(await t.host.mergeCommit(paired, 1347, published)).toBe(MERGE);
+    });
+
+    it.each([
+      ["another branch", { head: { ref: "other-topic" } }],
+      ["a head the platform never sent", { head: { sha: "f".repeat(40) } }],
+      ["a fork's branch of the same name", { head: { repo: { full_name: "stranger/widgets" } } }],
+      ["a pull request into another repository", { base: { repo: { full_name: "acme/other" } } }],
+      ["a deleted fork", { head: { repo: null } }],
+    ])("%s is not it: its merge commit is never used", async (_name, change: Record<string, Record<string, unknown>>) => {
+      const pull = structuredClone(fixture("pull-merged")) as Record<string, Record<string, unknown>>;
+      for (const [side, fields] of Object.entries(change)) Object.assign(pull[side]!, fields);
+      const t = setup((url) => (url.pathname === PULL(1347) ? { status: 200, body: pull } : undefined));
+      expect(await t.host.mergeCommit(paired, 1347, published)).toBe(PULL_NOT_OURS);
+    });
   });
 
   it("an open pull request names a test-merge commit; it is not a merge commit", async () => {

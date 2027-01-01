@@ -399,7 +399,7 @@ export function verifySection(data) {
   const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? (v.hold.reason === "needs_sign_in" && v.method === "playwright_sandbox" ? VERIFY_SANDBOX_SIGN_IN_SENTENCE : ((v.hold.reason === "daily_count" ? verifyOwnSentence(v.hold) : null) ?? VERIFY_HOLD_SENTENCES[v.hold.reason])) : null;
   const holdWhen = holdWhy !== null && typeof v.hold.since === "string" ? formatWhen(v.hold.since) : "";
   // A waiting row says what it waits for in the server's sentence instead of the bare "Waiting to start."; a row folded into a sibling's check says so beside the shared verdict.
-  const waitsFor = held ? (verifyOwnSentence(v.waits_for) ?? verifyOwnSentence(v.waits_for_sibling)) : null;
+  const waitsFor = held ? (verifyOwnSentence(v.waits_for) ?? verifyOwnSentence(v.waits_for_sibling) ?? verifyOwnSentence(v.not_opened)) : null;
   return {
     heading: VERIFY_HEADING,
     status: held ? "waiting" : v.status,

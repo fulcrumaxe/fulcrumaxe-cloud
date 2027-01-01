@@ -10,11 +10,11 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { readUnfinishedRows, STAGE_TICK_MINUTES } from "@fx/core/src/verify/queue.js";
 import { finishVerifyRow, openVerifyAgainRow, saveVerifySettings, startRunning } from "@fx/core/src/verify/rows.js";
-import { readItemVerify } from "@fx/core/src/work-items/itemVerify.js";
+import { readItemVerify, VERIFY_NOT_MATCHED_SENTENCE, VERIFY_NOT_OPENED_SENTENCE } from "@fx/core/src/work-items/itemVerify.js";
 import { plannedFixture, row as planRow, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { configureErrorReporter } from "@fx/telemetry";
 import type { CommitFacts, CommitRelation } from "@fx/core/src/verify/qualify.js";
-import { createVerifyStageSweep, INTAKE_HOST_TRIES, INTAKE_PER_PASS, READINESS_CAP_MINUTES, type HealthRead, type VerifyHostPort, type VerifyStageCounts, type VerifyTarget } from "../src/verifyStage.js";
+import { createVerifyStageSweep, INTAKE_HOST_TRIES, INTAKE_PER_PASS, INTAKE_SCAN_MAX, PULL_NOT_OURS, READINESS_CAP_MINUTES, type PublishedPull,type HealthRead, type VerifyHostPort, type VerifyStageCounts, type VerifyTarget } from "../src/verifyStage.js";
 
 /**
  * [pg] D#749 V3a: the verify stage's sweep against a real Postgres, as the runner login, through the real lister and under each account's own tenant. The host (GitHub) and the
@@ -41,12 +41,20 @@ class FakeHost implements VerifyHostPort {
     if (t.codeRepo != null && (!t.codeRepo.owner || !t.codeRepo.name)) throw new Error("host: a code repository needs an owner and a name");
     this.targets.push(t);
   }
-  async mergeCommit(t: VerifyTarget, pr: number): Promise<string | null> {
+  /** The merged pull requests of code repositories, keyed `owner/name#n`: a pair's two repositories number theirs apart, so `merges` never answers for one. */
+  codePulls = new Map<string, { mergeSha: string; branch: string; head: string }>();
+  async mergeCommit(t: VerifyTarget, pr: number, published?: PublishedPull): Promise<string | null> {
     this.target(t);
     if (!Number.isInteger(pr) || pr < 1) throw new Error("host: pull request number must be a positive integer");
     this.calls.push(`merge:${pr}`);
     if (this.failMerge.has(t.repoId)) throw new Error("host: unavailable");
-    return this.merges.get(`${t.repoId}#${pr}`) ?? null;
+    if (t.codeRepo == null) {
+      if (published !== undefined) throw new Error("host: one repository has no published pull request");
+      return this.merges.get(`${t.repoId}#${pr}`) ?? null;
+    }
+    const pull = this.codePulls.get(`${t.codeRepo.owner}/${t.codeRepo.name}#${pr}`);
+    if (pull === undefined) return null;
+    return published !== undefined && pull.branch === published.branch && published.headShas.includes(pull.head) ? pull.mergeSha : PULL_NOT_OURS;
   }
   async commit(t: VerifyTarget, s: string): Promise<CommitFacts | null> {
     this.target(t);
@@ -143,6 +151,109 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
     return { repo, mergeSha, orderId: order.id as string, row: (await rowsOf(repo))[0]! };
   }
   const SYNC = (hex: string) => `Sync private main with code-plane/main (${hex})`;
+  /** The platform's record of the item's public pull request, as the publish step leaves it after the merge. Returns its branch and head. */
+  async function publishRecord(who: SeedRefs, repoId: string, itemId: string, number: number): Promise<{ branch: string; head: string }> {
+    const head = sha("7");
+    const { rows } = await admin.query<{ branch: string }>(
+      `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url)
+       VALUES ($1, $2, $3, 'acme/widgets-public', $4, 'pr_merged', $5, $6, $7, $8) RETURNING branch`,
+      [who.accountId, itemId, repoId, "a".repeat(64), head, sha("8"), number, `https://github.com/acme/widgets-public/pull/${number}`],
+    );
+    return { branch: rows[0]!.branch, head };
+  }
+  /** A merged item of a pair: the item's own pull request `own`, the public one `number` in the code repository, merged as `mergeSha`. */
+  async function mergedPairItem(who: SeedRefs, repoId: string, own: number, number: number, mergeSha: string): Promise<{ id: string; branch: string; head: string }> {
+    const id = await mergedItem(who, repoId, own);
+    const record = await publishRecord(who, repoId, id, number);
+    host.codePulls.set(`acme/widgets-public#${number}`, { mergeSha, ...record });
+    return { id, ...record };
+  }
+  const notMatched = async (itemId: string) => (await admin.query(`SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'verify_unverified' AND code = 'merge_not_matched'`, [itemId])).rows.length;
+  const card = (who: SeedRefs, itemId: string) => tenant(who, (c) => readItemVerify(c, itemId));
+
+  describe("a pair's pull requests carry different numbers", () => {
+    it("the check is opened from the public pull request's merge commit, never from the code repository's pull request of the item's own number", async () => {
+      const repo = await newRepo(a, { codeRepo: "acme/widgets-public" });
+      // Someone else's pull request in the public repository carries the item's own number.
+      host.codePulls.set("acme/widgets-public#101", { mergeSha: sha("f"), branch: "someone/else", head: sha("e") });
+      const item = await mergedPairItem(a, repo, 101, 102, sha("2"));
+      expect(await sweep()).toMatchObject({ opened: 1, no_merge_commit: 0 });
+      expect(host.calls.filter((c) => c.startsWith("merge:"))).toEqual(["merge:102"]);
+      expect(await rowsOf(repo)).toMatchObject([{ merge_sha: sha("2"), pr_number: 101 }]);
+      expect(await notMatched(item.id)).toBe(0);
+    });
+
+    it.each([
+      ["another branch", { branch: "someone/else" }],
+      ["a head the platform never sent", { head: sha("e") }],
+    ])("a pull request from %s is not the item's: no check, said once, and the card says so at once", async (_name, change) => {
+      const repo = await newRepo(a, { codeRepo: "acme/widgets-public" });
+      const item = await mergedPairItem(a, repo, 101, 102, sha("2"));
+      host.codePulls.set("acme/widgets-public#102", { mergeSha: sha("2"), branch: item.branch, head: item.head, ...change });
+      expect(await sweep()).toMatchObject({ opened: 0, no_merge_commit: 1 });
+      await sweep();
+      expect(await rowsOf(repo)).toEqual([]);
+      expect(await notMatched(item.id)).toBe(1);
+      expect(await card(a, item.id)).toMatchObject({ status: "pending", pr_number: 101, not_opened: { sentence: VERIFY_NOT_MATCHED_SENTENCE } });
+    });
+
+    // The gate's own fact: the private head in the column, the public head it sent in the key.
+    it.each(["merge_enqueued", "merged"])("a head the merge gate sent to GitHub (%s) is the item's", async (outcome) => {
+      const repo = await newRepo(a, { codeRepo: "acme/widgets-public" });
+      const item = await mergedPairItem(a, repo, 101, 102, sha("2"));
+      host.codePulls.set("acme/widgets-public#102", { mergeSha: sha("2"), branch: item.branch, head: sha("e") });
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_gate', $3, $4, 101, $5)`, [a.accountId, item.id, outcome, sha("1"), `${sha("1")}:${sha("e")}:${outcome}`]);
+      expect(await sweep()).toMatchObject({ opened: 1 });
+    });
+
+    it("a head a person queued on GitHub, with their own commit, is not the item's", async () => {
+      const repo = await newRepo(a, { codeRepo: "acme/widgets-public" });
+      const item = await mergedPairItem(a, repo, 101, 102, sha("2"));
+      host.codePulls.set("acme/widgets-public#102", { mergeSha: sha("2"), branch: item.branch, head: sha("e") });
+      // What the webhook writes for any entry of GitHub's queue.
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_enqueued', 'queue', $3, 102, $4)`, [a.accountId, item.id, sha("e"), `enqueued:${sha("e")}`]);
+      expect(await sweep()).toMatchObject({ opened: 0, no_merge_commit: 1 });
+      expect(await card(a, item.id)).toMatchObject({ not_opened: { sentence: VERIFY_NOT_MATCHED_SENTENCE } });
+    });
+
+    it("merges that could not be matched step back, so they never hold up newer ones", async () => {
+      const repo = await newRepo(a, { codeRepo: "acme/widgets-public" });
+      for (let n = 0; n < INTAKE_SCAN_MAX; n++) await mergedItem(a, repo, 200 + n);
+      const newer = await mergedPairItem(a, repo, 101, 102, sha("2"));
+      await sweep();
+      expect(await rowsOf(repo)).toEqual([]);
+      await sweep();
+      expect(await rowsOf(repo)).toMatchObject([{ merge_sha: sha("2"), pr_number: 101 }]);
+      expect(await notMatched(newer.id)).toBe(0);
+    });
+
+    it("with no publish record, or with the pairing gone, the host is not asked for any number and nothing is verified", async () => {
+      const paired = await newRepo(a, { codeRepo: "acme/widgets-public" });
+      const unrecorded = await mergedItem(a, paired, 101);
+      const unpairedSince = await newRepo(b);
+      const recorded = await mergedItem(b, unpairedSince, 101, { mergeSha: sha("1") });
+      await publishRecord(b, unpairedSince, recorded, 102);
+      await sweep();
+      expect(host.calls).toEqual([]);
+      expect([await notMatched(unrecorded), await notMatched(recorded)]).toEqual([1, 1]);
+      expect([...(await rowsOf(paired)), ...(await rowsOf(unpairedSince))]).toEqual([]);
+    });
+
+    it("a merge with no check half an hour on says so on the card; a younger one says nothing yet", async () => {
+      const repo = await newRepo(a);
+      await forceSince(repo, "now() - interval '2 hours'");
+      const item = await mergedItem(a, repo, 5);
+      await sweep();
+      expect(await card(a, item)).toBeNull();
+      await admin.query("ALTER TABLE work_item_transitions DISABLE TRIGGER USER");
+      try {
+        await admin.query("UPDATE work_item_transitions SET at = now() - interval '31 minutes', created_at = now() - interval '31 minutes' WHERE work_item_id = $1", [item]);
+      } finally {
+        await admin.query("ALTER TABLE work_item_transitions ENABLE TRIGGER USER");
+      }
+      expect(await card(a, item)).toMatchObject({ status: "pending", pr_number: 5, not_opened: { sentence: VERIFY_NOT_OPENED_SENTENCE } });
+    });
+  });
 
   beforeAll(async () => {
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);
@@ -765,7 +876,7 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
     it("a paired repository's target carries the code repository on every host read; a single-plane repository's carries none", async () => {
       const paired = await newRepo(a, { codeRepo: "acme/widgets-public" });
       const single = await newRepo(b);
-      await mergedItem(a, paired, 1, { mergeSha: sha("1") });
+      await mergedPairItem(a, paired, 1, 2, sha("1"));
       await mergedItem(b, single, 1, { mergeSha: sha("2") });
       await sweep();
       await succeed((await ordersOf(paired))[0]!.id);
@@ -784,11 +895,12 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
 
     it("the intake's merge-commit read carries the code repository too, and a repository paired later is read as paired (derived from the row, never stamped)", async () => {
       const repo = await newRepo(a);
-      await mergedItem(a, repo, 1);
+      const item = await mergedItem(a, repo, 1);
       await sweep();
       expect(host.targets.length).toBeGreaterThan(0);
       expect(host.targets.every((t) => t.codeRepo == null)).toBe(true);
       await admin.query(`INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', '{private/**}')`, [repo, a.accountId]);
+      await publishRecord(a, repo, item, 2);
       host.targets = [];
       await sweep();
       expect(host.targets.length).toBeGreaterThan(0);

@@ -6781,6 +6781,18 @@
                           ],
                           "additionalProperties": false
                         },
+                        "not_opened": {
+                          "type": "object",
+                          "properties": {
+                            "sentence": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "sentence"
+                          ],
+                          "additionalProperties": false
+                        },
                         "bug_item_id": {
                           "anyOf": [
                             {
