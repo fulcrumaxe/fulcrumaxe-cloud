@@ -1,0 +1,445 @@
+/**
+ * Items of a private + public pair, from a person's typed approval to the merge, with the real database, workflows, worker, publish script, sweeps and webhook
+ * route. After the approvals the driver only does what the platform's schedules and GitHub do: call every sweep in vercel.json, deliver GitHub's webhooks, let
+ * time pass. Every point where a person has to press something is listed in `did`.
+ *
+ * Where this is less than the real thing:
+ *  - the push record of a run is written by the harness, not by the git proxy;
+ *  - the account, its connections and the proposals are written by SQL, and the run-action workflow is started directly;
+ *  - the receipt login is the admin login, so its rights are never tried;
+ *  - the model-key decryption, the model connection and the DNS lookup are stand-ins;
+ *  - two sweeps' 30 s gaps are cut to nothing, and every cron runs at every tick, not on its own schedule;
+ *  - there is no merge queue, so a generated file that is stale only there is not seen.
+ * What it does not catch: with the fix of #2126 (one workflow per item after a Spec is published) switched off, the single-item cases stay green.
+ */
+import { createHmac, randomUUID } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
+import type { Pool, PoolClient } from "pg";
+import { expect } from "vitest";
+import { NextRequest } from "next/server";
+import { runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
+import type { EphemeralPostgres } from "@fx/db/test/support/ephemeral-pg.js";
+import { seedAccount } from "@fx/db/test/helpers/seed.js";
+import { envelopeSpentUsd } from "../../../../packages/spend/src/envelope.js";
+import { recordRunPush } from "../../../../packages/worker/test/helpers/recordedPush.js";
+import { createFakeModelConnectionPort, createTestConnectionStatusPort, loadBuildWorker, parsePlanePublishInput,phaseLine, runPlanePublish } from "../../../../packages/worker/test/support/rehearsalRunner.js";
+import { createFakeGithub } from "./github";
+import { serveRepos } from "./gitServer";
+import { createFakeHostedPort } from "./publicRepo";
+import { createSandboxSdk, PANEL_ROLES } from "./sandbox";
+import { createScheduler, type Scheduler } from "./scheduler";
+
+/** The limit the person types for each item. Nothing the pipeline does may change it or open another one. */
+const TYPED_USD = 200;
+/** Ticks in a row that change nothing before the run counts as stuck. A tick calls every sweep once and wakes every sleeping workflow. */
+const QUIET_TICKS = 25;
+const MAX_TICKS = 200;
+/** How long CI takes in a slow case. */
+const SLOW_CI_TICKS = 6;
+/** Sweeps that may answer "not configured" here, each with why. Any other such answer fails the run. */
+const NOT_CONFIGURED_HERE: Record<string, string> = {
+  "reconcile:results:engine_session_stops": "engine sessions, not the hosted path; needs the runner job signer",
+  "reconcile:results:github_installations": "needs the platform's GitHub App credentials",
+  "reconcile:results:stripe_subscriptions": "there is no Stripe here",
+  "reconcile:results:model_key_health": "checking a stored key calls the model provider",
+  "reconcile:results:model_credits_revalidate": "checking a stored key calls the model provider",
+  "proposal-verify-sweep": "verifies new proposals; the ones here are written ready to approve",
+  "proposal-verify-sweep:analysis": "reads a repository for new proposals",
+};
+
+/** Every part of a sweep's answer that says it is not configured, as `sweep` or `sweep:job`. */
+function switchedOff(at: string, value: unknown): string[] {
+  if (typeof value === "string") return /not[_ ]configured|unconfigured/.test(value) ? [at] : [];
+  if (typeof value !== "object" || value === null) return [];
+  const job = (value as { job?: unknown }).job;
+  const here = typeof job === "string" ? `${at}:${job}` : at;
+  if ((value as { configured?: unknown }).configured === false) return [here];
+  return [...new Set(Object.entries(value).flatMap(([key, v]) => switchedOff(typeof job === "string" || Array.isArray(value) || ["result", "jobs", "idle"].includes(key) ? here : `${here}:${key}`, v)))];
+}
+
+export interface Item {
+  /** One capital letter; the item is `ITEM-<key>` in every prompt. */
+  key: string;
+  category: "small" | "feature";
+  /** `own`: a file nobody else touches. `shared`: a line of `src/shared.ts`. `migration`: a new migration with the next free number. */
+  changes: "own" | "shared" | "migration";
+  /** The first review asks for one change. */
+  reviewerAsks?: boolean;
+}
+
+export interface Scenario {
+  items: Item[];
+  /** How many publishes the scan refuses before one goes through. */
+  refusedPublishes?: number;
+  /** How many public commits get a failing required check. */
+  redCi?: number;
+  /** Both default branches get a commit while the first review runs. */
+  mainsMove?: boolean;
+  /** Every webhook is delivered twice, and the first "opened" one only after everything else. */
+  badDelivery?: boolean;
+  /** A person raises "builds at once" for the account and the repository; without it a new account builds two per repository. */
+  buildsAtOnce?: number;
+  /** CI stays pending for some ticks and GitHub has not worked out mergeability at first; when CI ends, its check events are delivered. */
+  slowCi?: boolean;
+  /** CI stays running until every item's public pull request is open, as when five items are built faster than one CI run. */
+  ciWaitsForAll?: boolean;
+  /**
+   * After a public merge, somebody brings the private default branch up to it, as the team's sync does. The platform itself only reports the difference, so
+   * without this the private branch never receives a merged change.
+   */
+  privateSynced?: boolean;
+}
+
+export const world = { scheduler: undefined as Scheduler | undefined };
+
+const envelope = (value: unknown): string => `Done.\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
+
+const CRONS = Object.values((JSON.parse(readFileSync(new URL("../../vercel.json", import.meta.url), "utf8")) as { schedules: Record<string, { path: string }> }).schedules).map((s) => s.path.replace("/api/cron/", ""));
+
+export interface Database {
+  pg: EphemeralPostgres;
+  admin: PoolClient;
+  adminPool: Pool;
+  appPool: Pool;
+  createPool(url: string): Pool;
+}
+
+const pathsOf = (i: Item): string[] => (i.changes === "shared" ? ["src/shared.ts"] : i.changes === "migration" ? [`migrations/0002_${i.key.toLowerCase()}.sql`] : [`src/${i.key.toLowerCase()}.ts`]);
+/** `src/shared.ts` as it starts: one line per item, far enough apart that git merges two edits by itself. */
+const SHARED = ["A", "B", "C", "D", "E"].map((k) => `export const line${k} = 0;\n//\n//\n//\n`).join("");
+
+export async function rehearse(db: Database, n: number, scenario: Scenario) {
+  const { admin, adminPool } = db;
+  const scheduler = createScheduler();
+  world.scheduler = scheduler;
+  const did: string[] = [];
+  const unplayed: string[] = [];
+  let ticks = 0;
+  /** The tick the first public pull request was seen at. */
+  let publicSince: number | undefined;
+  let refusals = scenario.refusedPublishes ?? 0;
+  let mainsMoved = false;
+  const owner = `acme${n}`;
+  const privateName = `${owner}/widgets`;
+  const publicName = `${owner}/widgets-public`;
+  const [privateId, publicId] = [9001 + n * 10, 9002 + n * 10];
+  const seed = { "README.md": "widgets\n", "src/shared.ts": SHARED, "migrations/0001_init.sql": "SELECT 1;\n" };
+
+  const ciRunning = (): boolean =>
+    (scenario.ciWaitsForAll === true && (github.repos.get(publicName)?.pulls.length ?? 0) < scenario.items.length) || (scenario.slowCi === true && (publicSince === undefined || ticks - publicSince < SLOW_CI_TICKS));
+  const github = createFakeGithub({ redCi: scenario.redCi ?? 0, ciRunning, unknownReads: scenario.slowCi ? 2 : 0 });
+  github.addRepo(owner, "widgets", privateId, true, { ...seed, "docs/ops/notes.md": "private\n" });
+  github.addRepo(owner, "widgets-public", publicId, false, seed);
+  const own = github.repos.get(privateName)!;
+  const code = github.repos.get(publicName)!;
+  const server = await serveRepos(github.repos);
+
+  // The account: a private repository paired with a public one, the App installed on both, auto-merge on.
+  const a = await seedAccount(admin, randomUUID());
+  await admin.query("UPDATE repos SET gh_owner = $2, gh_name = 'widgets', gh_repo_id = $3, settings = settings || '{\"autoMerge\": true}'::jsonb WHERE id = $1", [a.repoId, owner, privateId]);
+  await admin.query("INSERT INTO repos (account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) SELECT account_id, installation_id, $2, 'team', $3, 'widgets-public' FROM repos WHERE id = $1", [a.repoId, publicId, owner]);
+  await admin.query("UPDATE model_connections SET status = 'ok' WHERE account_id = $1", [a.accountId]);
+  await admin.query("UPDATE accounts SET model_budget_usd_month = 5000, hosted_plan_paid = true WHERE id = $1", [a.accountId]);
+  await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, $3, $4)", [a.repoId, a.accountId, publicName, ["docs/ops/"]]);
+
+  const itemIn = (text: string): Item | undefined => scenario.items.find((i) => i.key === /\bITEM-([A-Z])\b/.exec(text)?.[1]);
+  const pushes = new Map<string, number>();
+  const asked = new Set<string>();
+
+  /** What the builder does: writes the item's change on its branch (which starts at the commit the prompt names, else at the default branch). */
+  const build = async (item: Item, branch: string, prompt: string) => {
+    const push = (pushes.get(item.key) ?? 0) + 1;
+    pushes.set(item.key, push);
+    const from = github.head(own, branch) ?? /builds on the commit ([0-9a-f]{40})/.exec(prompt)?.[1] ?? "main";
+    const files: Record<string, string> = {};
+    for (const file of pathsOf(item)) {
+      if (item.changes === "shared") files[file] = `${github.git(own.dir, "show", `${from}:${file}`)}\n`.replace(new RegExp(`line${item.key} = \\d+`), `line${item.key} = ${push}`);
+      else files[file] = item.changes === "migration" ? `SELECT ${push};\n` : `export const ${item.key.toLowerCase()} = ${push};\n`;
+    }
+    github.commit(own, branch, files, `ITEM-${item.key}: change ${push}`, from);
+    for (const pull of own.pulls) if (pull.head === branch && pull.state === "open") github.hooks.push({ action: "synchronize", repo: own, pull });
+    did.push(`push ${item.key}${push}`);
+    // What the git proxy records for the push a real run makes through it.
+    const run = (await admin.query("SELECT r.id, r.work_item_id FROM agent_runs r WHERE r.account_id = $1 AND r.role = 'executor' AND strpos($2, r.work_item_id::text) > 0 ORDER BY r.created_at DESC LIMIT 1", [a.accountId, branch])).rows[0];
+    await recordRunPush(admin, own.dir, { accountId: a.accountId, repoId: a.repoId, workItemId: run.work_item_id, runId: run.id, branch });
+    return envelope({ verdict: "done", summary: `ITEM-${item.key} done`, files_touched: pathsOf(item), tests: "pnpm test: 1 passed" });
+  };
+
+  const sdk = createSandboxSdk(
+    {
+      agent: async (call) => {
+        const prompt = [...call.files.values()].join("\n");
+        if (process.env.REHEARSAL_PROMPTS) appendFileSync(process.env.REHEARSAL_PROMPTS, `\n\n===== ${n} ${call.role} =====\n${prompt}`);
+        const item = itemIn(prompt);
+        const branch = /git push origin (\S+)/.exec(prompt)?.[1];
+        if (branch && item) return build(item, branch, prompt);
+        if (call.role === "project-manager" && item) {
+          const files = pathsOf(item);
+          return envelope({ category: item.category, feasible: true, reason: "", split_proposed: false, summary: `ITEM-${item.key}`, spec: `1. ITEM-${item.key} changes ${files.join(", ")}.\n2. A test pins it.`, acceptance_files: files });
+        }
+        if (call.role === "code-reviewer") {
+          if (scenario.mainsMove && !mainsMoved) {
+            mainsMoved = true;
+            for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
+            did.push("somebody moves both mains");
+          }
+          if (item?.reviewerAsks && !asked.has(item.key)) {
+            asked.add(item.key);
+            did.push(`review of ${item.key} asks for a change`);
+            return envelope({ verdict: "needs-fix", summary: `ITEM-${item.key} needs a change`, issues: [{ file: pathsOf(item)[0], line: 1, severity: "high", description: "say more", fix: "say more" }] });
+          }
+        }
+        // A feature item's Spec is read by a panel first.
+        if (!["code-reviewer", "security-reviewer", "acceptance-tester", ...PANEL_ROLES].includes(call.role)) {
+          unplayed.push(call.role);
+          throw new Error(`the scripted agent does not play the role ${call.role}`);
+        }
+        return envelope({ verdict: "pass", summary: "ok" });
+      },
+      // The publish script itself, as the sandbox runs it, with GitHub's two hosts pointed at the fake.
+      publish: async (call) => {
+        const input = parsePlanePublishInput([...call.files].find(([f]) => f.endsWith("input.json"))![1])!;
+        if (refusals > 0) {
+          refusals -= 1;
+          did.push("publish refused by the scan");
+          return `${phaseLine({ phase: "refused", code: "scan_refused", refusals: [{ kind: "identifier", place: "src/shared.ts", rule_key: "owner-name" }] })}\n`;
+        }
+        const said: string[] = [];
+        await runPlanePublish(input, {
+          gitOrigin: server.origin,
+          apiOrigin: "http://api.invalid",
+          say: (line) => said.push(line),
+          fetchFn: (async (url: URL, init: { method: string; body?: string }) => {
+            const res = await github.request({ method: init.method, path: url.pathname, ...(init.body !== undefined && { body: JSON.parse(init.body) as unknown }) });
+            return new Response(JSON.stringify(res.body ?? null), { status: res.status });
+          }) as never,
+        });
+        const last = said.at(-1) ?? "";
+        const phase = /"phase":"([a-z_]+)"/.exec(last)?.[1];
+        const why = /"code":"([a-z_]+)"/.exec(last)?.[1];
+        const item = itemIn(input.title) ?? itemIn(input.body);
+        did.push(`publish ${item?.key ?? "?"} ${phase}${why ? `:${why}` : ""}`);
+        if (phase === "updated") for (const pull of code.pulls) if (pull.head === input.branch && pull.state === "open") github.hooks.push({ action: "synchronize", repo: code, pull });
+        return `${said.join("\n")}\n`;
+      },
+      // A run's checkout sits on what its prompt names: its branch, else the reviewed commit, else the default branch.
+      checkoutHead: (call) => {
+        const prompt = [...call.files.values()].join("\n");
+        const branch = /git push origin (\S+)/.exec(prompt)?.[1];
+        const open = own.pulls.filter((p) => p.state === "open");
+        const named = open.find((p) => prompt.includes(github.head(own, p.head)!));
+        return (branch ? github.head(own, branch) : null) ?? (named ? github.head(own, named.head) : null) ?? github.head(own, "main")!;
+      },
+    },
+    [],
+  );
+
+  const { setInstallationHttpForTests } = await import("../../lib/github/installationHttp");
+  setInstallationHttpForTests(async () => ({ request: (req: Parameters<typeof github.request>[0]) => github.request(req) }) as never);
+  const workerLib = await import("../../lib/worker");
+  const buildWorker = await loadBuildWorker();
+  let built: Awaited<ReturnType<Awaited<ReturnType<typeof loadBuildWorker>>>> | undefined;
+  workerLib.setWorkerWiringForTests({
+    provider: undefined,
+    createWorker: async (options) => {
+      built ??= await buildWorker({
+        ...options,
+        vercel: { teamId: "team_rehearsal", projectId: "prj_rehearsal", getToken: async () => "tok" },
+        ports: { ...options.ports, planePublish: { ...options.ports.planePublish!, hosted: createFakeHostedPort(github, publicName) as never }, decryptTenantKey: async () => "fake-key", modelConnection: createFakeModelConnectionPort(), connectionStatus: createTestConnectionStatusPort() },
+        targetOverrides: {},
+        sdk,
+        lookup: async () => [{ address: "140.82.112.3", family: 4 }],
+        createPools: async () => ({ runnerPool: db.createPool(runWriterUrlFrom(db.pg.appUserUrl)), platformOpsPool: db.createPool(db.pg.platformOpsUrl), receiptPool: adminPool, close: async () => undefined }),
+      });
+      return built;
+    },
+  });
+
+  const { proposalRoutes } = await import("../../../../packages/api/src/routes/proposals.js");
+  // The app's kick after an approval is an HTTP call to itself; the run-action sweep does the same work.
+  const { runActionDeps, runActionRoutes } = await import("../../../../packages/api/src/routes/run-actions.js");
+  const { runActionWorkflow } = await import("../../workflows/runAction");
+  runActionDeps.getRunActionSignal = () => ({ signal: async (m) => void (await scheduler.start(runActionWorkflow as never, [(m as { actionId: string }).actionId])) });
+  const principal = { accountId: a.accountId, userId: a.userId, type: "session", role: "owner" };
+  const press = { pool: db.appPool, principal } as const;
+
+  if (scenario.buildsAtOnce !== undefined) {
+    for (const repo of [null, a.repoId]) await admin.query("INSERT INTO build_concurrency_settings (account_id, repo_id, max_builds, version, changed_by) VALUES ($1, $2, $3, 1, $4)", [a.accountId, repo, scenario.buildsAtOnce, a.userId]);
+    did.push(`person sets builds at once to ${scenario.buildsAtOnce}`);
+  }
+
+  // One proposal per item, all approved at once with a TYPED limit, through the real route.
+  for (const [index, item] of scenario.items.entries()) {
+    const proposalId = randomUUID();
+    await admin.query(
+      `INSERT INTO proposals (id, account_id, repo_id, dedupe_key, sources, discussion_number, title, summary, category_hint, provenance, owner_process, state)
+       VALUES ($1, $2, $3, $4, '{github_discussion}', $5, $6, $7, $8, 'internal', 'product', 'new')`,
+      [proposalId, a.accountId, a.repoId, `gh:discussion:${52 + index}`, 52 + index, `ITEM-${item.key}`, `ITEM-${item.key}: change ${pathsOf(item).join(", ")}.`, item.category],
+    );
+    await proposalRoutes.find((r) => r.operationId === "approveProposal")!.handler({ ...press, idempotencyKey: randomUUID() } as never, { params: { id: proposalId }, body: { amount_usd: TYPED_USD }, query: {} } as never);
+    did.push(`person approves proposal ${item.key}`);
+  }
+
+  const cron = async (name: string) => {
+    const { GET } = (await import(/* @vite-ignore */ `../../app/api/cron/${name}/route.ts`)) as { GET: (r: NextRequest) => Promise<Response> };
+    const res = await GET(new NextRequest(`https://rehearsal.test/api/cron/${name}`, { headers: { authorization: "Bearer rehearsal-cron" } }));
+    expect(res.status, `sweep ${name}`).toBe(200);
+    // A sweep that is switched off answers 200 too, and then its step never runs.
+    for (const part of switchedOff(name, await res.json())) if (!(part in NOT_CONFIGURED_HERE)) off.add(part);
+  };
+  const off = new Set<string>();
+
+  // GitHub's side of a delivery: signed with the App's webhook secret, through the real route.
+  const { githubWebhookHandler, defaultGithubWebhookDeps } = await import("../../app/api/github/webhook/handler");
+  const installation = (await admin.query("SELECT i.gh_installation_id FROM installations i JOIN repos r ON r.installation_id = i.id WHERE r.id = $1", [a.repoId])).rows[0].gh_installation_id;
+  const hookDeps = {
+    ...defaultGithubWebhookDeps(),
+    appCredentials: ((kind: string) => {
+      if (kind !== "team") throw new Error("not_configured");
+      return { appId: "111", privateKeyPem: "unused", webhookSecret: "rehearsal-hook" };
+    }) as never,
+  };
+  const deliver = async (payload: object, delivery: string, event = "pull_request") => {
+    const raw = JSON.stringify({ ...payload, installation: { id: Number(installation) } });
+    const headers = new Headers({ "x-github-hook-installation-target-id": "111", "x-hub-signature-256": `sha256=${createHmac("sha256", "rehearsal-hook").update(raw).digest("hex")}`, "x-github-event": event, "x-github-delivery": delivery });
+    const res = await githubWebhookHandler(new NextRequest("https://rehearsal.test/api/github/webhook", { method: "POST", headers, body: raw }), hookDeps);
+    expect(res.status, `webhook ${event}`).toBe(200);
+  };
+  let late: { payload: object; delivery: string } | undefined;
+
+  // GitHub also says when a default branch moves.
+  const mains = new Map([own, code].map((r) => [r, github.head(r, "main")!]));
+  const pushed = async () => {
+    for (const [repo, before] of mains) {
+      const after = github.head(repo, "main")!;
+      if (after === before) continue;
+      mains.set(repo, after);
+      const [login, name] = repo === own ? [owner, "widgets"] : [owner, "widgets-public"];
+      const id = repo === own ? privateId : publicId;
+      await deliver({ ref: "refs/heads/main", before, after, repository: { id, name, full_name: `${login}/${name}`, default_branch: "main", private: repo === own, owner: { login } }, sender: { login: "fulcrumaxe[bot]", type: "Bot" }, commits: [] }, randomUUID(), "push");
+    }
+  };
+  /** The team's sync: the private default branch takes the public one's files; private-only paths stay. */
+  let synced = github.head(code, "main")!;
+  const sync = () => {
+    const tip = github.head(code, "main")!;
+    if (tip === synced) return;
+    const files: Record<string, string> = {};
+    for (const file of github.git(code.dir, "diff", "--name-only", synced, tip).split("\n").filter(Boolean)) files[file] = `${github.git(code.dir, "show", `${tip}:${file}`)}\n`;
+    github.commit(own, "main", files, "sync from the public repository");
+    synced = tip;
+    did.push("somebody syncs private main");
+  };
+
+  // The items the approvals made (the seeded rows of the account are not part of the run).
+  const read = async () => {
+    const rows = (await admin.query("SELECT * FROM work_items WHERE account_id = $1 AND id <> $2 AND stage <> 'closed' ORDER BY title", [a.accountId, a.workItemId])).rows as Array<Record<string, unknown> & { id: string; stage: string; title: string }>;
+    const runs = (await admin.query("SELECT work_item_id, role, status, envelope->>'verdict' AS verdict FROM agent_runs WHERE account_id = $1 AND id <> $2 ORDER BY created_at, role", [a.accountId, a.runId])).rows as Array<{ work_item_id: string; role: string; status: string; verdict: string | null }>;
+    const asks = (await admin.query("SELECT work_item_id, decision_type FROM decision_asks WHERE account_id = $1 AND state IN ('open', 'overdue')", [a.accountId])).rows as Array<{ work_item_id: string; decision_type: string }>;
+    const events = (await admin.query("SELECT work_item_id, code, reasons FROM work_item_driver_events WHERE account_id = $1 AND code IS NOT NULL ORDER BY created_at, seq", [a.accountId])).rows as Array<{ work_item_id: string; code: string; reasons: string[] }>;
+    const refused = (await admin.query("SELECT r.work_item_id, t.outcome FROM plane_push_attempts t JOIN agent_runs r ON r.account_id = t.account_id AND r.id = t.run_id WHERE t.account_id = $1 ORDER BY t.attempt_no", [a.accountId])).rows as Array<{ work_item_id: string; outcome: string | null }>;
+    const items = rows.map((w) => ({
+      id: w.id,
+      key: /ITEM-([A-Z])/.exec(w.title)?.[1] ?? "?",
+      // The last thing the product wrote down about why it stopped, and the last publish that did not go through.
+      code: events.filter((e) => e.work_item_id === w.id).map((e) => (e.reasons.length ? `${e.code} (${e.reasons.join(", ")})` : e.code)).at(-1),
+      publish: refused.filter((e) => e.work_item_id === w.id).at(-1)?.outcome,
+      stage: w.stage,
+      marks: Object.entries(w).filter(([k, v]) => v !== null && /needs_human|halt(ed)?_|blocked|hold/.test(k) && v !== 0 && v !== false).map(([k, v]) => `${k}=${String(v)}`),
+      runs: runs.filter((r) => r.work_item_id === w.id).map((r) => `${r.role}:${r.status}${r.verdict ? `:${r.verdict}` : ""}`),
+      asks: asks.filter((q) => q.work_item_id === w.id).map((q) => q.decision_type),
+    }));
+    const limits = (await admin.query("SELECT DISTINCT ON (id) id, scope, amount_usd::float8 AS amount, version FROM approval_envelopes WHERE account_id = $1 ORDER BY id, version DESC", [a.accountId])).rows;
+    // The product's own reading of what each limit has been drawn on.
+    const spent: number[] = [];
+    for (const l of limits) spent.push(await envelopeSpentUsd(admin, a.accountId, l.id as string));
+    const pauses = (await admin.query("SELECT count(*)::int AS n FROM envelope_pause_asks WHERE account_id = $1", [a.accountId])).rows[0].n as number;
+    const pulls = [own, code].flatMap((r) => r.pulls.map((p) => `${r.name}#${p.number}:${p.merged ? "merged" : p.state}`));
+    // What the sweep that closes the private pull request and the branch recorded.
+    const cleanups = (await admin.query("SELECT outcomes FROM branch_cleanups WHERE account_id = $1 ORDER BY created_at", [a.accountId])).rows.map((r) => (r.outcomes as Array<{ outcome: string }>).map((o) => o.outcome).join(","));
+    return { items, limits: limits.map((l) => [l.scope, l.amount, l.version]), spent, pauses, pulls, cleanups };
+  };
+  /** One line per item: its stage and what the product itself recorded as the reason. */
+  const lines = (state: Awaited<ReturnType<typeof read>>) =>
+    state.items.map((i) => `ITEM-${i.key}: ${i.stage}${i.code ? ` | recorded: ${i.code}` : ""}${i.publish && i.publish !== "pr_opened" && i.publish !== "updated" ? ` | publish: ${i.publish}` : ""}${i.asks.length ? ` | asks a person: ${i.asks.join(",")}` : ""}${i.marks.length ? ` | ${i.marks.join(" ")}` : ""}`);
+  const describe = (state: Awaited<ReturnType<typeof read>>) =>
+    [...lines(state), ...state.items.map((i) => `runs ${i.key}: ${i.runs.join(" ")}`), `pulls: ${state.pulls.join(" ")}`, `cleanup: ${state.cleanups.join(" ; ")}`,`happened: ${did.join(" / ")}`, `waiting: ${scheduler.live().map((r) => r.name).join(" ")}`, `not faked: ${[...new Set(github.unknown)].join(" ; ")}`].join("\n");
+
+  const specApproved = new Set<string>();
+  let last = "";
+  let quiet = 0;
+  try {
+    for (let tick = 0; ; tick++) {
+      const wasRunning = ciRunning();
+      ticks = tick;
+      if (publicSince === undefined && code.pulls.length > 0) publicSince = tick;
+      for (const name of CRONS) await cron(name);
+      expect([...off], "no sweep is switched off").toEqual([]);
+      // As GitHub reports a finished CI run: one check_run and one check_suite per open pull request.
+      if (scenario.slowCi && wasRunning && !ciRunning()) {
+        for (const pull of code.pulls.filter((p) => p.state === "open")) {
+          const sha = github.head(code, pull.head)!;
+          const pull_requests = [{ number: pull.number, head: { ref: pull.head, sha }, base: { ref: "main", sha: github.head(code, "main")! } }];
+          const check = { id: pull.number, name: "test", head_sha: sha, status: "completed", conclusion: "success", app: { id: 15368, slug: "github-actions" }, pull_requests };
+          const repository = { id: publicId, name: "widgets-public", full_name: publicName, default_branch: "main", private: false, owner: { login: owner } };
+          for (const event of ["check_run", "check_suite"]) await deliver({ action: "completed", [event]: check, repository, sender: { login: "github-actions[bot]", type: "Bot" } }, randomUUID(), event);
+          did.push("CI finishes");
+        }
+      }
+      for (const hook of github.hooks.splice(0)) {
+        const delivery = { payload: github.payloadOf(hook), delivery: randomUUID() };
+        if (scenario.badDelivery && hook.action === "opened" && hook.repo === code && late === undefined) {
+          late = delivery;
+          continue;
+        }
+        await deliver(delivery.payload, delivery.delivery);
+        // A redelivery carries the same delivery id.
+        if (scenario.badDelivery) await deliver(delivery.payload, delivery.delivery);
+      }
+      if (scenario.privateSynced) sync();
+      await pushed();
+      await scheduler.settle();
+      // The one more press, on an item whose category has a Spec to approve: through the real route.
+      for (const item of (await read()).items.filter((i) => i.stage === "spec_ready" && !specApproved.has(i.id))) {
+        // Only an item whose category has a Spec to approve; one that stops here without one is reported as stuck.
+        if (scenario.items.find((s) => s.key === item.key)?.category !== "feature") continue;
+        if (scheduler.live().some((r) => JSON.stringify(r.args).includes(item.id))) continue;
+        specApproved.add(item.id);
+        did.push(`person approves the Spec of ${item.key}`);
+        await runActionRoutes.find((r) => r.operationId === "approveWorkItem")!.handler({ ...press, idempotencyKey: randomUUID() } as never, { params: { id: item.id }, body: {}, query: {} } as never);
+      }
+      scheduler.wake();
+      await scheduler.settle();
+
+      const state = await read();
+      const at = `tick ${tick}:\n${describe(state)}`;
+      // Held after every step, not only at the end.
+      expect(state.limits, `one limit per item, the typed one, ${at}`).toEqual(scenario.items.map(() => ["item", TYPED_USD, 1]));
+      expect(Math.max(...state.spent), `spend stays inside each limit, ${at}`).toBeLessThanOrEqual(TYPED_USD);
+      expect(state.pauses, `nobody is asked for more, ${at}`).toBe(0);
+      // The sweeps also look at earlier cases' accounts, whose repositories this fake does not hold.
+      expect([...new Set(github.unknown)].filter((u) => !/ \/repos\/acme\d+\//.test(u) && !/ \/repos\/acme\d+\/widgets(-public)?( |$)/.test(u) || u.includes(`/repos/${owner}/`)), `GitHub was asked something the fake cannot answer, ${at}`).toEqual([]);
+
+      expect(unplayed, `every run has a scripted role, ${at}`).toEqual([]);
+      // Done is the public pull requests merged and the sweep having closed the private ones.
+      const done = state.items.length === scenario.items.length && state.items.every((i) => i.stage === "merged") && scheduler.live().length === 0 && own.pulls.every((p) => p.state !== "open");
+      // The late delivery arrives after everything: it must not move a merged item back.
+      if (done && late) {
+        await deliver(late.payload, late.delivery);
+        late = undefined;
+        continue;
+      }
+      const now = JSON.stringify([state, did.length]);
+      quiet = now === last ? quiet + 1 : 0;
+      last = now;
+      if (done || quiet >= QUIET_TICKS || tick >= MAX_TICKS) {
+        const show = (file: string) => github.git(code.dir, "show", `main:${file}`);
+        const files = Object.fromEntries(github.git(code.dir, "ls-tree", "-r", "--name-only", "main").split("\n").map((f) => [f, show(f)]));
+        return { done, state, did, lines: lines(state), at, files };
+      }
+    }
+  } finally {
+    await server.close();
+    github.cleanup();
+  }
+}

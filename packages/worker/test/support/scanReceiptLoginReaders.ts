@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   NAMES_ONLY,
   PROVISIONERS,
+  importsWorkerTestCode,
   SCANNED_TOPS,
   fold,
   listFiles,
@@ -102,7 +103,7 @@ export function scanReceiptLoginReaders(root: string): string[] {
         if (bad) found.push(`${rel}: ${bad}`);
         continue;
       }
-      const why = receiptViolationIn(source, rel.startsWith(WORKER_DIR), top === "apps");
+      const why = importsWorkerTestCode(rel, source) ? "imports the worker's test code" : receiptViolationIn(source, rel.startsWith(WORKER_DIR), top === "apps");
       if (why) found.push(`${rel}: ${why}`);
     }
   }

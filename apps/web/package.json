@@ -10,6 +10,7 @@
     "build:prepare": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs && node --experimental-strip-types scripts/check-env-manifest.mjs && node --experimental-strip-types scripts/migrate-on-build.mjs",
     "build": "pnpm run build:prepare && next build",
     "start": "next start",
+    "test:rehearsal": "vitest run -c vitest.rehearsal.config.ts",
     "typecheck": "node scripts/copy-workspace.mjs && node scripts/build-plane-publish.mjs && tsc --noEmit"
   },
   "dependencies": {
