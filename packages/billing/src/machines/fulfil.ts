@@ -5,6 +5,7 @@
  * One lock per payment intent serialises it with the refund and dispute events, so a payment and its refund told at the same moment, in either order, never leave a licence that is held.
  */
 import type { PoolClient } from 'pg';
+import { closeCase, readAfterAll } from './cases.js';
 
 export interface MachineCheckoutRow {
   session_id: string;
@@ -34,12 +35,26 @@ export async function noteOnce(client: PoolClient, accountId: string, key: strin
 /** Money that made no licence: the session has ended, and the case is kept (also past the account) until a person has dealt with it. */
 async function problem(client: PoolClient, row: MachineCheckoutRow, paymentIntentId: string, reason: 'reversed' | 'account_closed'): Promise<void> {
   await client.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1', [row.session_id, reason]);
-  // A real payment takes the place of an `unreadable` case, also a resolved one, and is told again. Told a second time itself, it changes nothing.
-  await client.query(
-    `INSERT INTO machine_payment_problems AS p (session_id, account_id, payment_intent_id, reason) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (session_id) DO UPDATE SET reason = EXCLUDED.reason, payment_intent_id = EXCLUDED.payment_intent_id, created_at = now(), told_at = NULL, resolved_at = NULL
-     WHERE p.reason = 'unreadable'`,
-    [row.session_id, row.account_id, paymentIntentId, reason],
+  await recordPayment(client, { sessionId: row.session_id, accountId: row.account_id, paymentIntentId, reason });
+}
+
+export interface PaymentProblem {
+  sessionId: string;
+  /** Null only where neither the account nor the session is known; then the amount says what was taken. */
+  accountId: string | null;
+  paymentIntentId: string | null;
+  reason: 'reversed' | 'account_closed' | 'unknown_session';
+  amount?: number | null;
+  currency?: string | null;
+}
+
+/** A real payment takes the place of an `unreadable` case, also a resolved one, and is told again. Told a second time itself, it changes nothing. */
+export async function recordPayment(db: Pick<PoolClient, 'query'>, p: PaymentProblem): Promise<void> {
+  await db.query(
+    `INSERT INTO machine_payment_problems AS p (session_id, account_id, payment_intent_id, reason, amount, currency) VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (session_id) DO UPDATE SET reason = EXCLUDED.reason, payment_intent_id = EXCLUDED.payment_intent_id, created_at = now(), told_at = NULL, resolved_at = NULL, reminded_at = NULL
+     WHERE p.reason IN ('unreadable', 'closed', 'read_after_all', 'given_up') OR (EXCLUDED.payment_intent_id IS NOT NULL AND p.payment_intent_id IS DISTINCT FROM EXCLUDED.payment_intent_id)`,
+    [p.sessionId, p.accountId, p.paymentIntentId, p.reason, p.amount ?? null, p.currency ?? null],
   );
 }
 
@@ -68,6 +83,7 @@ export async function fulfilMachineCheckout(client: PoolClient, sessionId: strin
     [row.account_id, row.kind, row.people_included, sessionId],
   );
   await client.query('UPDATE machine_checkouts SET payment_intent_id = $2, licence_id = $3, ended_as = NULL WHERE session_id = $1', [sessionId, paymentIntentId, granted.rows[0]!.id]);
-  await client.query("DELETE FROM machine_payment_problems WHERE session_id = $1 AND reason = 'unreadable'", [sessionId]);
+  await readAfterAll(client, sessionId);
+  await closeCase(client, sessionId);
   return 'made';
 }
