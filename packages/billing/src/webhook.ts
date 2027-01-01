@@ -4,6 +4,7 @@ import type Stripe from 'stripe';
 import type { StripeLike } from './stripeClient.js';
 import type { PriceMap } from './priceMap.js';
 import { syncSubscriptionEvent } from './subscriptionSync.js';
+import { handleMachineLicenceEvent } from './machines/webhook.js';
 import { handleSitekitEvent } from './sitekit/webhook.js';
 import type { SitekitPriceMap } from './sitekit/priceMap.js';
 
@@ -73,6 +74,9 @@ export async function handleStripeWebhookRequest(
     return { status: 400, body: { error: 'invalid_signature' } };
   }
 
+  // D#6: a machine licence purchase, and a refund or dispute of one, by its own handler (never writes `accounts`).
+  const machine = await handleMachineLicenceEvent(event, deps);
+  if (machine) return machine;
   // D#3 K09a: a site-kit event is recorded by its own handler, which never writes `accounts`.
   const sitekit = await handleSitekitEvent(event, deps);
   if (sitekit) return sitekit;
