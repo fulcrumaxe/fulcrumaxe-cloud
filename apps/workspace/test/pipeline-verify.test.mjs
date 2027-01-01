@@ -199,6 +199,11 @@ describe("D#749 V4b: verify section states", () => {
     }
   });
 
+  it("a merged item with no check although one is due shows the server's sentence in place of the bare waiting", () => {
+    const sentence = "Not checked: the merged pull request could not be matched to this request.";
+    expect(verifySection(row({ status: "pending", reason: null, not_opened: { sentence } }))).toMatchObject({ status: "waiting", text: sentence });
+  });
+
   it("bug 176: a child checked with its sibling shows the shared verdict and the together sentence; absent, nothing is added", () => {
     const f = fx("200-verify-with-sibling.json");
     const s = verifySection(f);

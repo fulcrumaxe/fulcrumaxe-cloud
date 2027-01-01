@@ -253,6 +253,9 @@ export const activityResponseSchema = z.object({
       // its last sibling and has no check of its own; every value above is the shared row's (that child's pull request and plan key are named, `sentence` is the fixed line).
       waits_for_sibling: z.object({ pr_number: z.number().int().nullable(), key: z.string(), sentence: z.string() }).optional(),
       with_sibling: z.object({ pr_number: z.number().int().nullable(), key: z.string(), sentence: z.string() }).optional(),
+      // A merged item with no check although one is due (no row, status `pending`): the merge could not be tied to its own pull request, or no check has opened for half
+      // an hour. `sentence` is the fixed line to show in place of the status.
+      not_opened: z.object({ sentence: z.string() }).optional(),
       bug_item_id: z.string().uuid().nullable(),
       pr_number: z.number().int(),
       at: z.string(),

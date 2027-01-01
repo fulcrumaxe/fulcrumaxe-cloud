@@ -1,7 +1,7 @@
 import { createPlanReadClient, PlanReadError, type PlanReadDeps, type PlanReadErrorCode } from "@fx/github";
 import { reportError } from "@fx/telemetry";
 import type { CommitFacts, CommitRelation } from "@fx/core/src/verify/qualify.js";
-import type { VerifyHostPort, VerifyTarget } from "@fx/worker";
+import { PULL_NOT_OURS, type PublishedPull, type VerifyHostPort, type VerifyTarget } from "@fx/worker";
 
 /**
  * D#749 V3a-2: the production host adapter of the post-merge verify stage: what GitHub says about a merged pull request's commit, a commit's parents and how two
@@ -43,6 +43,23 @@ const WHY: Record<PlanReadErrorCode, string> = {
 const noAnswer = (op: HostRead, why: string, err: unknown = null): void => reportError(err, { stage: `verify_host.${op}.${why}` });
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Is this the pull request the platform published for the item: from its branch, at a head it sent, and in the code repository on both sides (so not a fork's
+ * branch of the same name)? Repository names are compared without case, as GitHub reads them.
+ */
+function isPublishedPull(pull: Record<string, unknown>, target: VerifyTarget, published: PublishedPull): boolean {
+  const code = target.codeRepo;
+  if (code == null) return false;
+  const want = `${code.owner}/${code.name}`.toLowerCase();
+  const side = (v: unknown): { ref: unknown; sha: unknown; repo: string | null } => {
+    const s = isRecord(v) ? v : {};
+    const repo = isRecord(s["repo"]) ? s["repo"]["full_name"] : null;
+    return { ref: s["ref"], sha: s["sha"], repo: typeof repo === "string" ? repo.toLowerCase() : null };
+  };
+  const head = side(pull["head"]);
+  return head.repo === want && side(pull["base"]).repo === want && head.ref === published.branch && typeof head.sha === "string" && published.headShas.includes(head.sha);
+}
 
 /**
  * Which repository answers what. A paired repository has two planes: the pull request, its merge commit and the comparison of code-plane commits live in the PUBLIC code
@@ -115,10 +132,11 @@ export function createVerifyHost(deps: PlanReadDeps | (() => PlanReadDeps), opts
   }
 
   return {
-    async mergeCommit(target, prNumber) {
+    async mergeCommit(target, prNumber, published) {
       if (!Number.isSafeInteger(prNumber) || prNumber < 1) return null;
       const res = await read("merge_commit", target, "code", `pulls/${prNumber}`, {}, [200]);
       if (res === null || !isRecord(res.body) || res.body["merged"] !== true) return null;
+      if (published !== undefined && !isPublishedPull(res.body, target, published)) return PULL_NOT_OURS;
       const sha = res.body["merge_commit_sha"];
       return typeof sha === "string" && COMMIT_ID.test(sha) ? sha : null;
     },

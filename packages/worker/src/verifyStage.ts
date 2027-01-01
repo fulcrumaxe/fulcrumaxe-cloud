@@ -7,6 +7,7 @@ import { appWaitOver, clearAppWait, finishVerifyRow, noteDailyWait, openVerifyRo
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
 import { PRODUCT_MERGE_KINDS_SQL, siblingGateOpenSql } from "@fx/core/src/verify/siblings.js";
+import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { reportError } from "@fx/telemetry";
 import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
@@ -58,10 +59,23 @@ export interface VerifyTarget {
    */
   codeRepo?: { owner: string; name: string } | null;
 }
+/** What the platform itself published for a paired item's public pull request: the branch and the head commits it may have been merged at. */
+export interface PublishedPull {
+  branch: string;
+  headShas: readonly string[];
+}
+/** The host's answer for a merged pull request that is not the one published: another branch or head, or another repository. */
+export const PULL_NOT_OURS = "pull_not_ours";
+/** The `verify_unverified` code of a paired item's merge that could not be tied to its own public pull request: no check is made, and the card says so. */
+export const MERGE_NOT_MATCHED = "merge_not_matched";
+
 /** What the host (GitHub) says. Each call is one read; none writes. */
 export interface VerifyHostPort {
-  /** The merge commit of a merged pull request, or null when the host does not name one yet. */
-  mergeCommit(target: VerifyTarget, prNumber: number): Promise<string | null>;
+  /**
+   * The merge commit of a merged pull request, or null when the host does not name one yet. With `published` (a paired item) the pull request must also be the
+   * published one, in the code repository on both sides: otherwise `PULL_NOT_OURS`, and its merge commit is never used.
+   */
+  mergeCommit(target: VerifyTarget, prNumber: number, published?: PublishedPull): Promise<string | null>;
   /** A commit's parents and message, or null when the host has no such commit. */
   commit(target: VerifyTarget, sha: string): Promise<CommitFacts | null>;
   /** How `head` relates to `base`, read from the host (`ahead`: head descends from base). */
@@ -161,28 +175,55 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     return r.moved;
   }
 
-  /** The merged, product-merged items of the repository that have no row yet, oldest first, merged since verification was switched on (and within the lookback). */
+  /**
+   * The merged, product-merged items of the repository that have no row yet, oldest first, merged since verification was switched on (and within the lookback).
+   *
+   * A repository's two pull requests do not share a number, and the merge facts name the item's own one. For a paired item the code repository is therefore asked
+   * under the number in the platform's publish record (`plane_pushes`), read on every pass, never derived from the item's number; and what it answers must be the
+   * published pull request. The row keeps the item's own number, as the card and the other readers of a row do.
+   */
   async function intake(accountId: string, repoId: string, target: VerifyTarget, counts: VerifyStageCounts): Promise<void> {
     const due = await tenant(accountId, async (client) =>
-      (await client.query<{ work_item_id: string; pr_number: number }>(
-        `SELECT w.id AS work_item_id, e.pr_number
+      (await client.query<{ work_item_id: string; pr_number: number; code_repo: string | null; branch: string | null; public_number: number | null; heads: string[] | null }>(
+        `SELECT w.id AS work_item_id, e.pr_number, pub.code_repo, pub.branch, pub.pr_number AS public_number,
+                -- The head the platform last pushed, and the heads its own merge gate or merge order sent to GitHub. The gate's fact carries the public head in its key; a
+                -- merge_enqueued fact is no evidence, as the webhook writes one for a person's own queue entry too.
+                array_remove(ARRAY[pub.head_sha]
+                  || ARRAY(SELECT split_part(g.dedupe_key, ':', 2) FROM work_item_driver_events g
+                            WHERE g.account_id = w.account_id AND g.work_item_id = w.id AND g.kind = 'merge_gate' AND g.code IN ('merge_enqueued', 'merged'))
+                  || ARRAY(SELECT o.expected_public_head FROM plane_merge_orders o
+                            WHERE o.account_id = w.account_id AND o.work_item_id = w.id AND o.state IN ('enqueued', 'merged')), NULL) AS heads
            FROM verify_settings s
            JOIN work_items w ON w.account_id = s.account_id AND w.repo_id = s.repo_id AND w.stage = 'merged'
            JOIN LATERAL (SELECT t.created_at FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'merged' ORDER BY t.created_at DESC LIMIT 1) m ON true
            JOIN LATERAL (SELECT d.pr_number FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.kind IN (${PRODUCT_MERGE_KINDS_SQL}) AND d.pr_number IS NOT NULL ORDER BY d.created_at DESC, d.seq DESC LIMIT 1) e ON true
+           LEFT JOIN LATERAL (SELECT p.code_repo, p.branch, p.pr_number, p.head_sha FROM plane_pushes p
+              WHERE p.account_id = w.account_id AND p.work_item_id = w.id AND p.repo_id = w.repo_id AND p.pr_number IS NOT NULL AND p.state NOT IN ('pr_closed', 'scope_refused')
+              ORDER BY p.created_at DESC, p.id DESC LIMIT 1) pub ON true
           WHERE s.account_id = $1 AND s.repo_id = $2 AND s.enabled AND m.created_at >= GREATEST(s.enabled_since, now() - make_interval(hours => $3::int))
             AND NOT EXISTS (SELECT 1 FROM verify_rows r WHERE r.account_id = w.account_id AND r.work_item_id = w.id)
             AND ${siblingGateOpenSql("w")}
-          ORDER BY m.created_at, w.id LIMIT $4::int`,
-        [accountId, repoId, INTAKE_LOOKBACK_HOURS, INTAKE_SCAN_MAX],
+          -- A merge already found not to match goes to the back: it must not fill the scan for as long as it is looked back at.
+          ORDER BY EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = w.account_id AND n.work_item_id = w.id AND n.kind = 'verify_unverified' AND n.code = $5), m.created_at, w.id LIMIT $4::int`,
+        [accountId, repoId, INTAKE_LOOKBACK_HOURS, INTAKE_SCAN_MAX, MERGE_NOT_MATCHED],
       )).rows,
     );
     let taken = 0;
     for (const item of due) {
       if (taken >= INTAKE_PER_PASS) break;
       let sha: string | null = null;
-      for (let tries = 0; tries < INTAKE_HOST_TRIES && sha === null; tries++) sha = await deps.host.mergeCommit(target, item.pr_number);
-      if (sha === null || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
+      const codeRepo = target.codeRepo == null ? null : `${target.codeRepo.owner}/${target.codeRepo.name}`.toLowerCase();
+      const record = item.code_repo === null || item.branch === null || item.public_number === null ? null : { codeRepo: item.code_repo.toLowerCase(), branch: item.branch, number: item.public_number };
+      // Either side alone says the item had two repositories: both must say so, and about the same code repository.
+      const paired = codeRepo !== null || record !== null;
+      if (paired && (record === null || record.codeRepo !== codeRepo)) sha = PULL_NOT_OURS;
+      for (let tries = 0; tries < INTAKE_HOST_TRIES && sha === null; tries++) {
+        sha = record === null ? await deps.host.mergeCommit(target, item.pr_number) : await deps.host.mergeCommit(target, record.number, { branch: record.branch, headShas: item.heads ?? [] });
+      }
+      if (sha === PULL_NOT_OURS) {
+        await tenant(accountId, (client) => recordDriverEvent(client, accountId, { workItemId: item.work_item_id, kind: "verify_unverified", code: MERGE_NOT_MATCHED, dedupeKey: `${MERGE_NOT_MATCHED}:${item.pr_number}` }));
+      }
+      if (sha === null ||!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
         counts.no_merge_commit += 1;
         continue;
       }

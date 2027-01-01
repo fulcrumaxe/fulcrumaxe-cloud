@@ -4,7 +4,7 @@ import { cleanVerifyText, type PersonPoint } from '../verify/journeys.js';
 import { CODE_POINTS_SENTENCE } from '../verify/why.js';
 import { PERSON_NOTE_MAX, readPersonCheck, requiredPoints, type PersonCheck } from '../verify/personAnswers.js';
 import { readWaitsFor } from '../verify/queue.js';
-import { readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
+import { PRODUCT_MERGE_KINDS_SQL, readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
 import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isSandboxStartFailure, isVerifyDetailCode,runFailureReasonSql, verifyWaitOf, type VerifyRunWait, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
@@ -75,6 +75,11 @@ export interface ItemVerify {
    * above is then `pending` without a row. Names the sibling the child waits for: its pull request number (null while it has none) and its plan key.
    */
   waits_for_sibling?: { pr_number: number | null; key: string };
+  /**
+   * Present only on a merged item that has no check although one is due: the merge could not be tied to its own pull request (`merge_not_matched`), or none has opened
+   * after VERIFY_NOT_OPENED_MINUTES. The status is `pending` without a row; `sentence` says what a person reads. Derived on each read.
+   */
+  not_opened?: { sentence: string };
   /**
    * D#6: present on a row the browser passed that left points to a person: each point with a person's last answer. When an answer is "doesn't work" the section's
    * `status` reads `failed` (the stored row stays `verified`). Absent on every other row.
@@ -184,13 +189,48 @@ export async function readItemVerify(client: Pick<PoolClient, 'query'>, workItem
   const home = await resolveVerifyHome(client, workItemId);
   if (!home.mirrored) {
     const own = await readRowVerify(client, workItemId);
-    return own ?? (await readSiblingWait(client, workItemId));
+    return own ?? (await readSiblingWait(client, workItemId)) ?? (await readNotOpened(client, workItemId));
   }
   const shared = await readRowVerify(client, home.homeId);
-  if (shared === null) return null;
+  if (shared === null) return readNotOpened(client, workItemId);
   const family = await readFamily(client, workItemId);
   const holder = family?.find((m) => m.id === home.homeId);
   return { ...shared, with_sibling: { pr_number: shared.pr_number, key: holder?.key ?? '' } };
+}
+
+/** How long a merge may go without its check before the card says so: two of the stage's 15-minute passes. */
+export const VERIFY_NOT_OPENED_MINUTES = 30;
+export const VERIFY_NOT_MATCHED_SENTENCE = 'Not checked: the merged pull request could not be matched to this request, so nothing was verified. Check the app yourself.';
+export const VERIFY_NOT_OPENED_SENTENCE = 'Not checked yet: the check on the deployed app has not opened for this merge. If this stays, check the app yourself.';
+
+/** A merge the product made, with verification on since before it, that has no check. Null while it is still within its fair time. */
+async function readNotOpened(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
+  const { rows } = await client.query<{ merged_at: Date; pr_number: number; unmatched: boolean; late: boolean }>(
+    `SELECT m.created_at AS merged_at, e.pr_number,
+            EXISTS (SELECT 1 FROM work_item_driver_events u WHERE u.account_id = w.account_id AND u.work_item_id = w.id AND u.kind = 'verify_unverified' AND u.code = 'merge_not_matched') AS unmatched,
+            m.created_at < now() - make_interval(mins => $2::int) AS late
+       FROM work_items w
+       JOIN verify_settings s ON s.account_id = w.account_id AND s.repo_id = w.repo_id AND s.enabled
+       JOIN LATERAL (SELECT t.created_at FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'merged' ORDER BY t.created_at DESC LIMIT 1) m ON m.created_at >= s.enabled_since
+       JOIN LATERAL (SELECT d.pr_number FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.kind IN (${PRODUCT_MERGE_KINDS_SQL}) AND d.pr_number IS NOT NULL ORDER BY d.created_at DESC, d.seq DESC LIMIT 1) e ON true
+      WHERE w.id = $1::uuid AND w.stage = 'merged'`,
+    [workItemId, VERIFY_NOT_OPENED_MINUTES],
+  );
+  const me = rows[0];
+  if (me === undefined || !(me.unmatched || me.late)) return null;
+  return {
+    status: 'pending',
+    reason: null,
+    detail: null,
+    method: null,
+    journeys: null,
+    account: null,
+    criteria: { browser: [], checks: [] },
+    not_opened: { sentence: me.unmatched ? VERIFY_NOT_MATCHED_SENTENCE : VERIFY_NOT_OPENED_SENTENCE },
+    bug_item_id: null,
+    pr_number: me.pr_number,
+    at: me.merged_at.toISOString(),
+  };
 }
 
 /** A merged child whose sibling has not finished: no row yet, and none until it does. Needs verification ON for the repository, like every section; null otherwise. */
