@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
+import { withTenant } from '@fx/db/src/withTenant.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { connectHetznerCredential, machineKekSource } from '@fx/model-connection';
 import { NODE_PIN } from '@fx/runner-cloud';
@@ -17,6 +18,9 @@ import { PUBLIC_ADDRESS_KITS, publicAddressRefusal, sharesOurSite, workspacesSou
 import { ACCOUNT_CONFIRM_NAME_SQL, requestAccountDeletion } from '@fx/billing';
 import { netName } from '../src/machines/tunnel.js';
 import { writeOffAddresses } from '../src/machines/writeOffAddresses.js';
+import { grantLicence, revokeLicence } from '../src/machines/licenceAdmin.js';
+import { LICENCE_FREE_OPERATIONS, LICENCE_GATED_OPERATIONS } from '../src/machines/licence.js';
+import { MACHINES_OPERATIONS } from '@fx/features/src/machinesProfile.js';
 import { fakeCloudflare } from './helpers/fakeCloudflare.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 
@@ -80,8 +84,11 @@ describe('machine servers that get Workspaces', () => {
   });
 
   type Who = { accountId: string; userId: string };
-  async function owner(status?: 'unsubscribed' | 'paused' | 'past_due' | 'cancelled'): Promise<Who> {
+  /** A licence with room for the tests' servers; `licensed: false` leaves the account without one. */
+  const give = (who: Who) => grantLicence(platformOpsPool, { accountId: who.accountId, kind: 'business', people: 100, servers: 20, until: new Date(Date.now() + 30 * 86_400_000), by: 'test', reason: 'test' });
+  async function owner(status?: 'unsubscribed' | 'paused' | 'past_due' | 'cancelled', licensed = true): Promise<Who> {
     const who = await seedAccountWithMember(admin, { role: 'owner', ...(status ? { status } : {}) });
+    if (licensed) await give(who);
     await connectHetznerCredential({ pool: appUserPool, principal: who, kek: machineServerDeps.getKek(), probe: createHetznerCredentialProbe({ maxRetries: 0, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } }) }, { token });
     return who;
   }
@@ -210,6 +217,127 @@ describe('machine servers that get Workspaces', () => {
     await age(a.id, 61);
     expect(await advanceServer(ctx(a.who), a.id)).toMatchObject({ final: true, status: 'failed' });
     expect((await row(a.id)).failure_code).toBe('workspaces_silent');
+  });
+
+  describe('the licence for a new server', () => {
+    const unlicensed = () => owner(undefined, false);
+    const until = () => new Date(Date.now() + 86_400_000);
+    const licence = (who: Who, over: Partial<{ kind: string; people: number; servers: number }> = {}) =>
+      grantLicence(platformOpsPool, { accountId: who.accountId, kind: 'personal', people: 2, servers: 1, until: until(), by: 'jo', reason: 'a test run', ...over });
+    const refused = async (res: ReturnType<typeof create>) => { const r = await res; return [r.status, r.body.error?.code]; };
+
+    it('refuses a create without a licence, with one that was taken back and with one that has ended, before anything is made', async () => {
+      const who = await unlicensed();
+      expect(await refused(create(who))).toEqual([402, 'licence_needed']);
+      const id = await licence(who);
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'jo', reason: 'refunded' });
+      expect(await refused(create(who))).toEqual([402, 'licence_needed']);
+      await licence(who);
+      await admin.query("UPDATE machine_licences SET expires_at = now() - interval '1 minute' WHERE account_id = $1", [who.accountId]);
+      expect(await refused(create(who))).toEqual([402, 'licence_needed']);
+      nothingAtHetzner();
+      expect((await admin.query('SELECT count(*)::int AS n FROM managed_servers WHERE account_id = $1', [who.accountId])).rows[0].n).toBe(0);
+    });
+
+    it('gives no more people and no more servers than it includes, and a deleted server gives its place back', async () => {
+      const who = await unlicensed();
+      await licence(who);
+      expect(await refused(create(who, { workspaces: { ...workspaces, people: 3 } }))).toEqual([409, 'licence_people']);
+      const first = await create(who);
+      expect(first.status, first.text).toBe(201);
+      expect(await refused(create(who))).toEqual([409, 'licence_servers']);
+      expect((await call(who, 'DELETE', `/${first.body.id}`)).status).toBe(200);
+      expect((await create(who)).status).toBe(201);
+    });
+
+    it('takes no place for a create that failed and left nothing at Hetzner, and one for a create nobody can say that of', async () => {
+      const who = await unlicensed();
+      await licence(who);
+      world.failNext.push({ status: 403, code: 'resource_limit_exceeded', method: 'POST', path: '/servers' });
+      expect((await create(who)).status).toBeGreaterThanOrEqual(400);
+      const made = await create(who);
+      expect(made.status, made.text).toBe(201);
+      await admin.query("UPDATE managed_servers SET status = 'failed', failure_code = 'cleanup_failed', provider_server_id = NULL WHERE id = $1", [made.body.id]);
+      expect(await refused(create(who))).toEqual([409, 'licence_servers']);
+    });
+
+    it('counts each licence’s places by themselves, so a small one never carries a large server', async () => {
+      const who = await unlicensed();
+      await licence(who, { people: 1 });
+      await licence(who, { kind: 'business', people: 50 });
+      const one = await create(who, { workspaces: { ...workspaces, people: 20 } });
+      expect(one.status, one.text).toBe(201);
+      expect(await refused(create(who, { workspaces: { ...workspaces, people: 20 } }))).toEqual([409, 'licence_servers']);
+      expect((await create(who, { workspaces: { ...workspaces, people: 1 } })).status).toBe(201);
+    });
+
+    it('asks for the licence while it holds the account’s create lock, so two creates can’t take one place', async () => {
+      const who = await unlicensed();
+      const holder = await adminPool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`machine-server-create-account:${who.accountId}`]);
+        expect(await refused(create(who))).toEqual([409, 'server_creating']);
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+    });
+
+    it('stops only new servers when it is taken back: the one that runs can still be read, restarted and deleted', async () => {
+      const who = await unlicensed();
+      const id = await licence(who);
+      const made = await create(who);
+      expect(made.status, made.text).toBe(201);
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'jo', reason: 'refunded' });
+      expect((await call(who, 'GET', `/${made.body.id}`)).status).toBe(200);
+      expect((await call(who, 'DELETE', `/${made.body.id}`)).status).toBe(200);
+      nothingAtHetzner();
+      const audit = (await admin.query("SELECT actor, action, payload, created_at FROM audit_log WHERE account_id = $1 AND action LIKE 'licence.%' ORDER BY created_at", [who.accountId])).rows;
+      expect(audit.map((a) => [a.actor, a.action, a.payload.licence_id, a.payload.by, a.payload.reason])).toEqual([
+        ['system:operator', 'licence.granted', id, 'jo', 'a test run'], ['system:operator', 'licence.revoked', id, 'jo', 'refunded']]);
+      expect(Date.parse(audit[0]!.payload.until)).toBeGreaterThan(Date.now());
+    });
+
+    it('is given and taken back only with a name, a reason and, for a grant, a day still to come', async () => {
+      const who = await unlicensed();
+      const ok = { accountId: who.accountId, kind: 'personal', people: 2, servers: 1, until: until(), by: 'jo', reason: 'why' };
+      for (const bad of [{ by: ' ' }, { reason: '' }, { until: new Date(Date.now() - 1000) }, { until: new Date('x') }, { people: 0 }, { people: 101 }, { servers: 0 }, { kind: 'team' }, { accountId: 'nobody' }]) {
+        await expect(grantLicence(platformOpsPool, { ...ok, ...bad }), JSON.stringify(bad)).rejects.toThrow();
+      }
+      const id = await grantLicence(platformOpsPool, ok);
+      await revokeLicence(platformOpsPool, { licenceId: id, by: 'jo', reason: 'why' });
+      await expect(revokeLicence(platformOpsPool, { licenceId: id, by: 'jo', reason: 'why' })).rejects.toThrow('still held');
+    });
+
+    it('is read by its own account only, and written by no account', async () => {
+      const who = await unlicensed(), other = await unlicensed();
+      const mine = await licence(who), theirs = await licence(other);
+      await withTenant(appUserPool, who.accountId, who.userId, async (c) => {
+        expect((await c.query('SELECT id FROM machine_licences')).rows).toEqual([{ id: mine }]);
+      });
+      const asTenant = (sql: string, args: unknown[]) => withTenant(appUserPool, who.accountId, who.userId, (c) => c.query(sql, args));
+      await expect(asTenant("INSERT INTO machine_licences (account_id, kind, people_included, source, source_ref) VALUES ($1, 'business', 100, 'checkout', 'x')", [who.accountId])).rejects.toThrow(/permission denied/);
+      await expect(asTenant('UPDATE machine_licences SET people_included = 100', [])).rejects.toThrow(/permission denied/);
+      await expect(asTenant('UPDATE machine_licences SET revoked_at = NULL', [])).rejects.toThrow(/permission denied/);
+      await expect(asTenant('DELETE FROM machine_licences', [])).rejects.toThrow(/permission denied/);
+      // The operator's login changes nothing on a licence but whether it is held.
+      await expect(platformOpsPool.query('UPDATE machine_licences SET people_included = 100 WHERE id = $1', [mine])).rejects.toThrow(/permission denied/);
+      await expect(platformOpsPool.query('DELETE FROM machine_licences WHERE id = $1', [mine])).rejects.toThrow(/permission denied/);
+      // A server can't be put under another account's licence, and its licence can't be changed afterwards.
+      const made = await create(who);
+      await expect(admin.query('UPDATE managed_servers SET licence_id = $2 WHERE id = $1', [made.body.id, theirs])).rejects.toThrow(/managed_servers_licence_fk/);
+      await expect(asTenant('UPDATE managed_servers SET licence_id = NULL', [])).rejects.toThrow(/permission denied/);
+    });
+
+    it('puts every operation of the machines profile into gated or free, and each gated one refuses an account without a licence', async () => {
+      const all = MACHINES_OPERATIONS.map((o) => o.operationId).sort();
+      // A new operation fails here until someone says which it is.
+      expect([...LICENCE_GATED_OPERATIONS, ...LICENCE_FREE_OPERATIONS].sort()).toEqual(all);
+      const ask: Record<string, (who: Who) => Promise<unknown[]>> = { createHetznerServer: (who) => refused(create(who)) };
+      expect(Object.keys(ask).sort(), 'every gated operation is tried here').toEqual([...LICENCE_GATED_OPERATIONS].sort());
+      for (const name of LICENCE_GATED_OPERATIONS) expect(await ask[name]!(await unlicensed()), name).toEqual([402, 'licence_needed']);
+    });
   });
 
   describe('with a public address', () => {

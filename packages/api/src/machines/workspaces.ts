@@ -126,14 +126,6 @@ export interface WorkspacesInput {
   people: number;
 }
 
-/**
- * The one place a create asks whether this account may have a server. There is no payment yet (D#6 M4 adds it here), so everyone signed in may. Nothing else refuses an unpaid,
- * paused or cancelled account in the machines profile.
- */
-export async function requireEntitledToServer(_principal: { accountId: string; userId: string }): Promise<void> {
-  return undefined;
-}
-
 /** The source to build from, or the refusal. A wrong value is named by what it is, never echoed. */
 export function requireWorkspacesCreate(input: WorkspacesInput | undefined): { input: WorkspacesInput; source: WorkspacesSource } {
   const source = workspacesSource();
