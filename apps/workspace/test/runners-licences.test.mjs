@@ -1,6 +1,6 @@
 // D#6: the licences a machines-only deployment shows in Machines. The read against a fake call(), and the words. The DOM in the built shell is in e2e/machines-only.spec.ts.
 import { describe, expect, it } from "vitest";
-import { BUY_FAILED, BUY_REFUSED, BUY_WORDS, LICENCES_URL, NO_LICENCE_YET, PAID_ONCE, createLicences, licenceLine, licenceSection, readLicences, readReturn } from "../apps/runners/runners-workspaces.js";
+import { BUY_FAILED, BUY_REFUSED, BUY_WORDS, LICENCES_URL, NO_LICENCE_YET, PAID_ONCE, RETURNED, WAIT_PAUSES, createLicences, licenceLine, licenceSection, readLicences, readReturn } from "../apps/runners/runners-workspaces.js";
 
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(Infinity).filter(Boolean) });
 const text = (node) => (typeof node === "string" ? node : node.kids.map(text).join(" "));
@@ -102,5 +102,93 @@ describe("buying a licence", () => {
 
   it("reads which way the person came back, and nothing else from the address", () => {
     expect([readReturn("?licence=done"), readReturn("?a=1&licence=cancelled"), readReturn("?licence=paid"), readReturn("?licence=done<script>"), readReturn("")]).toEqual(["done", "cancelled", "", "", ""]);
+  });
+});
+
+describe("waiting for a payment to be confirmed", () => {
+  // A page whose clock the test winds: one timer at a time, and a tab it can hide.
+  function tab({ hidden = false, before } = {}) {
+    const page = { pauses: [], timers: [], shown: null, isHidden: hidden };
+    page.later = (fn, ms) => { page.pauses.push(ms); page.timers.push(fn); return fn; };
+    page.cancel = (t) => { page.timers = page.timers.filter((x) => x !== t); };
+    page.hidden = () => page.isHidden;
+    page.whenShown = (fn) => { page.shown = fn; return () => (page.shown = null); };
+    const kept = new Map(before ? [["fx.licences.before", JSON.stringify(before)]] : []);
+    const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+    const tick = async () => { page.timers.shift()(); await new Promise((r) => setTimeout(r)); };
+    return { page, store, kept, tick };
+  }
+  function waiting(options, rows = () => []) {
+    const t = tab(options);
+    const seen = { reads: 0 };
+    const ac = new AbortController();
+    const licences = createLicences({ call: async () => { seen.reads += 1; return answer(rows(seen.reads)); }, returned: "done", page: t.page, store: t.store, now: () => NOW, signal: ac.signal });
+    return { ...t, seen, ac, licences };
+  }
+  const shows = (licences) => text(licenceSection(h, licences.state, NOW, () => {}));
+
+  it("reads again with growing pauses, for two minutes at most, then stops and says what to do", async () => {
+    const w = waiting();
+    await w.licences.load();
+    expect(shows(w.licences)).toContain(RETURNED.done);
+    while (w.page.timers.length) await w.tick();
+    expect(w.page.pauses).toEqual(WAIT_PAUSES);
+    expect(WAIT_PAUSES.every((p, i) => i === 0 || p >= WAIT_PAUSES[i - 1])).toBe(true);
+    expect(WAIT_PAUSES.reduce((a, b) => a + b)).toBeLessThanOrEqual(120000);
+    expect(w.seen.reads).toBe(WAIT_PAUSES.length + 1);
+    expect(shows(w.licences)).toContain(RETURNED.unconfirmed);
+    await w.licences.load(); // Refresh after that reads once and starts no new waiting
+    expect(w.page.timers).toEqual([]);
+  });
+
+  it("stops as soon as a licence that was not there before appears, and not for an old one", async () => {
+    const old = licence({ id: "old", granted_at: "2027-01-15T11:59:00Z" });
+    const w = waiting({ before: ["old"] }, (n) => (n < 3 ? [old] : [licence({ id: "new" }), old]));
+    await w.licences.load();
+    await w.tick();
+    expect(w.licences.state.returned).toBe("done");
+    await w.tick();
+    expect([w.licences.state.returned, w.page.timers.length, w.kept.size]).toEqual(["arrived", 0, 0]);
+  });
+
+  it("without the kept list, takes only a licence made within the hour, and never a taken back one", async () => {
+    const w = waiting({}, (n) => (n === 1 ? [licence({}), licence({ id: "b", granted_at: "2027-01-15T11:59:00Z", taken_back: true })] : [licence({ id: "c", granted_at: "2027-01-15T11:59:00Z" })]));
+    await w.licences.load();
+    expect(w.licences.state.returned).toBe("done");
+    await w.tick();
+    expect(w.licences.state.returned).toBe("arrived");
+  });
+
+  it("reads nothing while the tab is hidden, and once when it is shown again", async () => {
+    const w = waiting({ hidden: true });
+    await w.licences.load();
+    await w.tick();
+    expect([w.seen.reads, w.page.timers.length]).toEqual([1, 0]);
+    w.page.isHidden = false;
+    w.page.shown();
+    await new Promise((r) => setTimeout(r));
+    expect([w.seen.reads, w.page.timers.length]).toEqual([2, 1]);
+  });
+
+  it("leaves no timer behind when the window closes, and waits only after a paid checkout", async () => {
+    const w = waiting();
+    await w.licences.load();
+    await w.licences.load(); // a second read adds no second timer
+    expect(w.page.timers.length).toBe(1);
+    w.ac.abort();
+    expect(w.page.timers).toEqual([]);
+    for (const returned of ["", "cancelled"]) {
+      const t = tab();
+      await createLicences({ call: async () => answer([]), returned, page: t.page, store: t.store }).load();
+      expect(t.page.timers, returned).toEqual([]);
+    }
+  });
+
+  it("keeps which licences there were when the browser leaves for Stripe", async () => {
+    const t = tab();
+    const licences = createLicences({ call: async (method) => (method === "GET" ? answer([licence({})], true) : { url: "https://checkout.stripe.com/c/pay/x" }), page: t.page, store: t.store, go: () => {} });
+    await licences.load();
+    await licences.buy("personal");
+    expect(t.kept.get("fx.licences.before")).toBe('["l1"]');
   });
 });

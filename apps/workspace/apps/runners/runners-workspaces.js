@@ -13,7 +13,7 @@ export function readLicences(body) {
   if (!body || !Array.isArray(body.data) || !body.for_sale) return null;
   const items = body.data
     .filter((l) => l && typeof l.id === "string" && (l.kind === "personal" || l.kind === "business") && count(l.people) !== null && count(l.servers) !== null && count(l.servers_used) !== null)
-    .map((l) => ({ id: l.id, kind: l.kind, people: l.people, servers: l.servers, used: l.servers_used, takenBack: l.taken_back === true, endsAt: typeof l.expires_at === "string" ? Date.parse(l.expires_at) : NaN }));
+    .map((l) => ({ id: l.id, kind: l.kind, people: l.people, servers: l.servers, used: l.servers_used, takenBack: l.taken_back === true, grantedAt: typeof l.granted_at === "string" ? Date.parse(l.granted_at) : NaN, endsAt: typeof l.expires_at === "string" ? Date.parse(l.expires_at) : NaN }));
   return { forSale: { personal: body.for_sale.personal === true, business: body.for_sale.business === true }, items };
 }
 
@@ -32,8 +32,27 @@ export const PAID_ONCE = "A licence is paid once, on Stripe's checkout page.";
 const BACK_PAID = "/?licence=done";
 const BACK_NOT = "/?licence=cancelled";
 export const RETURNED = {
-  done: "Back from checkout. Your licence shows here once the payment is confirmed; a bank payment can take a few days. Refresh looks again.",
+  done: "We're waiting for the payment to be confirmed. Your licence shows here when it is.",
+  arrived: "Your payment is confirmed and the licence is listed below.",
+  unconfirmed: "The payment isn't confirmed yet. A bank payment can take a few days. If you have paid, don't pay again: press Refresh later, and ask support if the licence still isn't here after a few days.",
   cancelled: "Back from checkout without finishing. If you did not pay, nothing changes.",
+};
+/** After a return from a paid checkout the list is read again by itself, each pause longer, two minutes in all. Then the page stops asking. */
+export const WAIT_PAUSES = [2000, 4000, 8000, 16000, 30000, 30000, 30000];
+const BEFORE_KEY = "fx.licences.before"; // the licences there were when the browser left for Stripe
+const RECENT_MS = 65 * 60000; // a checkout stays payable for an hour
+const tabStore = () => { try { return window.sessionStorage; } catch { return null; } };
+/** The tab's own clock and visibility. */
+const thisPage = {
+  later: (fn, ms) => setTimeout(fn, ms),
+  cancel: (t) => clearTimeout(t),
+  hidden: () => document.hidden === true,
+  whenShown(fn) {
+    const on = () => { if (document.hidden) return; off(); fn(); };
+    const off = () => document.removeEventListener("visibilitychange", on);
+    document.addEventListener("visibilitychange", on);
+    return off;
+  },
 };
 /** "done", "cancelled" or "" from the address the person came back to. */
 export const readReturn = (search) => (/[?&]licence=(done|cancelled)(&|$)/.exec(String(search)) || [])[1] || "";
@@ -53,12 +72,46 @@ export const BUY_REFUSED = {
 export const refusalWords = (e) => (e && Object.hasOwn(BUY_REFUSED, e.code) ? BUY_REFUSED[e.code] : BUY_FAILED);
 
 /** The licences: the read, and the way to Stripe. A later failed read keeps the last good answer; the newest read wins. One press at a time. */
-export function createLicences({ call = api, signal, onChange = () => {}, returned = "", origin = "", go = (url) => window.location.assign(url) } = {}) {
+export function createLicences({ call = api, signal, onChange = () => {}, returned = "", origin = "", go = (url) => window.location.assign(url), page = thisPage, store = tabStore(), now = () => Date.now() } = {}) {
   let state = { status: "loading", forSale: { personal: false, business: false }, items: [], busy: false, said: "", returned };
   let gen = 0;
   let sent = false; // the browser was sent to Stripe; a person who comes back to this same page may press again
+  // Waiting for a paid licence: one pause at a time, and none while the tab is hidden.
+  let before = null;
+  if (returned === "done") {
+    try {
+      const ids = JSON.parse(store.getItem(BEFORE_KEY));
+      if (Array.isArray(ids)) before = new Set(ids);
+      store.removeItem(BEFORE_KEY);
+    } catch { /* not kept: a licence made within the hour counts as the new one */ }
+  }
+  const isNew = (l) => !l.takenBack && (before ? !before.has(l.id) : now() - l.grantedAt < RECENT_MS);
+  let step = 0;
+  let stopWaiting = null;
+  let waiting = returned === "done";
+  const endWaiting = () => {
+    waiting = false;
+    if (stopWaiting) stopWaiting();
+    stopWaiting = null;
+  };
+  signal?.addEventListener("abort", endWaiting, { once: true });
+  function lookLater() {
+    if (!waiting || stopWaiting) return;
+    if (step >= WAIT_PAUSES.length) {
+      waiting = false;
+      state = { ...state, returned: "unconfirmed" };
+      return onChange();
+    }
+    const timer = page.later(() => {
+      const read = () => { stopWaiting = null; step += 1; load(); };
+      if (!page.hidden()) return read();
+      stopWaiting = page.whenShown(read);
+    }, WAIT_PAUSES[step]);
+    stopWaiting = () => page.cancel(timer);
+  }
   async function buy(kind) {
     if (state.busy) return;
+    endWaiting();
     state = { ...state, busy: true, said: "", returned: "" };
     onChange();
     let said = BUY_FAILED;
@@ -66,6 +119,7 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
       const answer = await call("POST", LICENCES_URL + "/checkout", { kind, success_path: BACK_PAID, cancel_path: BACK_NOT }, signal);
       if (answer && isBillingRedirect(answer.url, origin)) {
         sent = true;
+        try { store.setItem(BEFORE_KEY, JSON.stringify(state.items.map((l) => l.id))); } catch { /* see above */ }
         return go(new URL(answer.url).href);
       }
     } catch (e) {
@@ -91,7 +145,13 @@ export function createLicences({ call = api, signal, onChange = () => {}, return
     if (mine !== gen) return;
     if (read) state = { ...state, status: "ready", ...read };
     else if (state.status !== "ready") state = { ...state, status: "error" };
+    // Also when Refresh reads after the page has stopped asking.
+    if (read && (state.returned === "done" || state.returned === "unconfirmed") && read.items.some(isNew)) {
+      endWaiting();
+      state = { ...state, returned: "arrived" };
+    }
     onChange();
+    lookLater();
   }
   return { load, buy, get state() { return state; } };
 }
