@@ -131,7 +131,7 @@ const orderPack = (api: ReturnType<typeof client>, config: TunnelConfig, zone: s
 export interface TunnelHome {
   accountId: string;
   zoneId: string;
-  /** App, files, editor, as stored. */
+  /** App, files, preview, as stored. */
   hosts?: string[] | null;
 }
 

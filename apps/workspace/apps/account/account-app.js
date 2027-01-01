@@ -13,6 +13,7 @@
 //     never touched, so the installations come back as links to GitHub's own page, named by owner and App kind.
 import { h } from "../_lib/dom.js";
 import { api, ApiFailure, retryWords, waitSeconds } from "../_lib/api.js";
+import { licenceWarning } from "./licences-go.js";
 
 const GENERIC = "That didn't work. Try again.";
 const SENTENCES = {
@@ -92,7 +93,8 @@ export function mountAccount(host) {
   const results = h("div", { class: "ac-results", "data-testid": "ac-results" });
   const banner = h("div", { class: "ac-banner", role: "status", hidden: true, "data-testid": "ac-banner" });
   const deleteSection = h("div", { class: "ac-delete", "data-testid": "ac-delete" });
-  const deleteInput = h("input", { class: "ac-input", type: "text", id: "ac-delete-confirm", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "ac-delete-confirm", onInput: syncDelete });
+  const deleteInput = h("input", { class: "ac-input", type: "text", id: "ac-delete-confirm", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "ac-delete-confirm", onInput: () => { askLicences(); syncDelete(); }, onFocus: () => askLicences() });
+  const licenceBox = h("div", {});
   const deleteLabel = h("label", { class: "ac-label", for: "ac-delete-confirm", "data-testid": "ac-delete-label" });
   const deleteButton = h("button", { class: "ac-button", type: "button", disabled: true, "data-testid": "ac-delete-button", onClick: requestDelete }, "Delete this account");
   const deleteNotice = h("p", { class: "ac-notice", role: "status", "aria-live": "polite", "data-testid": "ac-delete-notice" });
@@ -104,6 +106,8 @@ export function mountAccount(host) {
   let role = "member";
   let dueAt = null;
   let deleting = false;
+  let licencesAsked = false;
+  let licencesKnown = false;
   const root = h("div", { class: "ac-app", "data-testid": "ac-app", "data-no-preview": "" },
     banner,
     h("h2", { class: "ac-heading" }, "Your data"),
@@ -148,7 +152,18 @@ export function mountAccount(host) {
   }
 
   function syncDelete() {
-    deleteButton.disabled = deleting || confirmText === "" || deleteInput.value.trim().toLowerCase() !== confirmText.toLowerCase();
+    deleteButton.disabled = deleting || !licencesKnown || confirmText === "" ||deleteInput.value.trim().toLowerCase() !== confirmText.toLowerCase();
+  }
+
+  /** Asked when an owner reaches the confirmation, not when the window opens: the list can answer "no such feature". The button waits for the answer, so nobody can confirm without having been told. */
+  async function askLicences() {
+    if (licencesAsked || role !== "owner") return;
+    licencesAsked = true;
+    const note = await licenceWarning((url) => api("GET", url, undefined, abort.signal));
+    if (destroyed) return;
+    licencesKnown = true;
+    licenceBox.replaceChildren(...(note ? [h("p", { class: "ac-warning", role: "note", "data-testid": "ac-delete-licences" }, note)] : []));
+    syncDelete();
   }
 
   /** The banner (every member sees it) and the section under it, from the account's own answer. */
@@ -170,6 +185,7 @@ export function mountAccount(host) {
         : h("div", {},
             h("p", { class: "ac-text" }, "Asks to delete the account. For 14 days nothing is deleted: the account is paused, the stored model key, Vercel token and Hetzner token are removed, and your subscription ends with the period you have paid for. Cancel any time in those 14 days to carry on (the removed keys must be connected again). Only an owner can ask. You must have signed in within the last 15 minutes."),
             h("p", { class: "ac-warning", role: "note", "data-testid": "ac-delete-warning" }, DISCONNECT_WARNING),
+            role === "owner" ? licenceBox : null,
             role !== "owner" ? h("p", { class: "ac-muted" }, "Only an owner can ask to delete the account.") : confirmText === "" ? null : h("div", {}, deleteLabel, deleteInput, deleteButton),
             deleteNotice, deleteSignIn),
       deleteResults,

@@ -27,6 +27,8 @@ export function within<T>(ms: number, call: () => Promise<T>): Promise<T> {
 export async function endSession(pool: Pool, sessionId: string, as: 'expired' | 'payment_failed'): Promise<void> {
   await pool.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1 AND licence_id IS NULL AND ended_as IS NULL', [sessionId, as]);
   await nowKnown(pool, 'machine_checkouts', sessionId);
+  // A session that has ended can't be paid any more.
+  await closeCase(pool, sessionId, 'left_open');
 }
 
 /** The sessions that have not ended. The regular check asks about all of them. */

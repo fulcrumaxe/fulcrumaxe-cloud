@@ -66,6 +66,33 @@ test.describe("PH-3.13 H6c-2: account deletion", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Machines licences are asked about when the delete confirmation is reached, not when the window opens, and said before it can be confirmed", async ({ page }) => {
+    let asked = 0;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const errors = await boot(page);
+    await page.route("**/api/v1/machine-licences", async (route) => {
+      asked++;
+      await held;
+      await json(route, 200, { for_sale: { personal: false, business: false }, own_server: false, own_server_ask: false, data: [{ taken_back: false, expires_at: null }] });
+    });
+    await openAccount(page);
+    await expect(win(page, "ac-delete-label")).toBeVisible();
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    expect(asked).toBe(0);
+    await win(page, "ac-delete-confirm").fill("delete my account");
+    await expect.poll(() => asked).toBe(1);
+    await expect(win(page, "ac-delete-button")).toBeDisabled();
+    release();
+    await expect(win(page, "ac-delete-licences")).toHaveText("This account has 1 Machines licence. It goes with the account and can't be got back.");
+    await expect(win(page, "ac-delete-button")).toBeEnabled();
+    await expect(win(page, "ac-delete-confirm")).toBeFocused();
+    await win(page, "ac-delete-confirm").blur();
+    await win(page, "ac-delete-confirm").focus();
+    expect(asked).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
   test("pending: the request shows the shell banner with a formatted date; it survives a reload; Cancel in the banner undoes it, also after a reload", async ({ page }) => {
     const errors = await boot(page);
     await openAccount(page);

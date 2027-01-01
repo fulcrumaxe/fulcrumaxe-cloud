@@ -2,6 +2,7 @@
 // States: not pending, pending (owner, admin, member), cancelled, API error, re-auth needed.
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import { LICENCES_UNKNOWN, licenceWarning } from "../apps/account/licences-go.js";
 import { CHANGED_EVENT, createDeletionBanner, dueWords } from "../shell/core/deletion-banner.js";
 
 function fakeEl(tag) {
@@ -201,6 +202,21 @@ describe("Account window deletion section", () => {
   });
   it("tells the shell banner after a request and after a cancel", () => {
     expect(src.match(/fulc:account-deletion-changed/g)).toHaveLength(2);
+  });
+  it("says before the confirmation how many Machines licences go with the account, and nothing when there are none", async () => {
+    const held = { taken_back: false, expires_at: null };
+    const answer = (data) => async () => ({ data });
+    expect(await licenceWarning(answer([]))).toBe("");
+    expect(await licenceWarning(answer([{ ...held, taken_back: true }, { ...held, expires_at: "2020-01-01T00:00:00.000Z" }]))).toBe("");
+    expect(await licenceWarning(answer([held]))).toBe("This account has 1 Machines licence. It goes with the account and can't be got back.");
+    expect(await licenceWarning(answer([held, held, { ...held, taken_back: true }]))).toBe("This account has 2 Machines licences. They go with the account and can't be got back.");
+    expect(await licenceWarning(async () => Promise.reject(Object.assign(new Error("x"), { status: 404 })))).toBe("");
+    expect(await licenceWarning(async () => Promise.reject(new Error("offline")))).toBe(LICENCES_UNKNOWN);
+    expect(src).toContain("ac-delete-licences");
+    // The warning sits above the confirmation, and the button waits for the answer.
+    expect(src.indexOf("role === \"owner\" ? licenceBox")).toBeGreaterThan(0);
+    expect(src.indexOf("role === \"owner\" ? licenceBox")).toBeLessThan(src.indexOf("deleteLabel, deleteInput, deleteButton"));
+    expect(src).toContain("deleting || !licencesKnown ||");
   });
   it("types the server's confirm text (GitHub login, else name, else the phrase), not a local guess", () => {
     expect(src).toContain("deletion_confirm_text");
