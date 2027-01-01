@@ -1107,7 +1107,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "", ...(/^https:\/\/w[0-9a-f]{20}\.[a-z0-9.-]+$/.test(t(s.address)) ? { address: s.address } : {}), ...(/^[0-9]{1,20}$/.test(t(s.hetzner_number)) ? { number: s.hetzner_number } : {}), ...(s.remove_offered === true ? { removeOffered: true } : {}) };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "", ...(/^https:\/\/w[0-9a-f]{20}\.[a-z0-9.-]+$/.test(t(s.address)) ? { address: s.address } : {}), ...(s.address_wait && ["refused", "no_answer", "limit", "over"].includes(s.address_wait.why) && Date.parse(s.address_wait.next_at) >= 0 && Date.parse(s.address_wait.ends_at) >= 0 ? { addressWait: { why: s.address_wait.why, nextAt: Date.parse(s.address_wait.next_at), endsAt: Date.parse(s.address_wait.ends_at) } } : {}),...(/^[0-9]{1,20}$/.test(t(s.hetzner_number)) ? { number: s.hetzner_number } : {}), ...(s.remove_offered === true ? { removeOffered: true } : {}) };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1271,6 +1271,12 @@ const ACTION_BY_CODE = {
   server_gone: "Hetzner no longer has this server. Refresh the list",
   address_not_waiting: "This server isn't waiting for its public address. Refresh the list",
   address_retry_soon: "A new certificate was just asked for. Give it half an hour",
+  address_busy: "This server's public address is being changed right now. Try again in a moment",
+  address_refused_wait: "The last request for a certificate failed. Wait before asking again: the wait grows each time",
+  address_refused_limit: "This account has sent as many certificate orders as it may in a day. The server goes on waiting; ask again later",
+  address_no_more: "This server stops waiting before another certificate may be asked for. Delete it and make another later",
+  address_no_certificate: "The earlier certificate was removed and no new one could be ordered, so this server has none right now",
+  address_old_certificates: "Cloudflare hasn't let the earlier certificates be removed, so no new one was asked for",
   public_address_failed: "Cloudflare didn't do what was asked. Try again later",
   public_address_unnamed: "This server's public address was stored without its names. Whoever runs this site has to remove its records in Cloudflare and write the names off, then press Delete",
   not_an_orphan: "This server isn't an orphan any more. Refresh the list",

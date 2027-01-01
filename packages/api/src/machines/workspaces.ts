@@ -53,19 +53,25 @@ export const PUBLIC_ADDRESS_FULL_MESSAGE = "No more public addresses are availab
 /** How many servers with a public address one account may hold, and how many it may ask for in a day: each takes a certificate from the one zone everybody shares. */
 export const TUNNEL_PER_ACCOUNT_ENV = "FX_TUNNEL_SERVERS_PER_ACCOUNT";
 export const TUNNEL_PER_DAY_ENV = "FX_TUNNEL_CREATES_PER_DAY";
-export function publicAddressLimits(env: Record<string, string | undefined> = process.env): { live: number; perDay: number } {
+/** How many certificate orders one account's servers may send in a day, taken or refused. A new server's first order is one of them. */
+export const TUNNEL_ORDERS_PER_DAY_ENV = "FX_TUNNEL_ORDERS_PER_DAY";
+export function publicAddressLimits(env: Record<string, string | undefined> = process.env): { live: number; perDay: number; orders: number } {
   const read = (name: string, fallback: number): number => {
     const n = Number(env[name]?.trim() || fallback);
     return Number.isInteger(n) && n >= 0 ? n : fallback;
   };
-  return { live: read(TUNNEL_PER_ACCOUNT_ENV, 3), perDay: read(TUNNEL_PER_DAY_ENV, 5) };
+  return { live: read(TUNNEL_PER_ACCOUNT_ENV, 3), perDay: read(TUNNEL_PER_DAY_ENV, 5), orders: read(TUNNEL_ORDERS_PER_DAY_ENV, 10) };
 }
 export const publicAddressAccountFull = (limit: number): string => `This account already has ${limit} or more servers with a public address. Delete one first, or choose Private only.`;
 export const publicAddressDailyLimit = (limit: number): string => `This account has asked for ${limit} or more public addresses in the last day. Try again tomorrow, or choose Private only.`;
 /** How long a server with a public address waits for its certificate before it is given up. */
-export const ADDRESS_WAIT_SECONDS = 24 * 60 * 60;
+export const ADDRESS_WAIT_SECONDS = 72 * 60 * 60;
 /** "Try again" asks for a new certificate at most this often. */
 export const ADDRESS_RETRY_MINUTES = 30;
+/** After a refused certificate order the next ask waits this long, twice as long after each further refusal, up to the most. */
+export const ADDRESS_REFUSED_WAIT_MINUTES = 5;
+export const ADDRESS_REFUSED_WAIT_MAX_MINUTES = 240;
+export const addressRefusedWaitMinutes = (refusals: number): number => Math.min(ADDRESS_REFUSED_WAIT_MINUTES * 2 ** Math.max(0, refusals - 1), ADDRESS_REFUSED_WAIT_MAX_MINUTES);
 
 export const TUNNEL_NOT_SET_MESSAGE ="A public address isn't set up here yet. Choose Private only.";
 

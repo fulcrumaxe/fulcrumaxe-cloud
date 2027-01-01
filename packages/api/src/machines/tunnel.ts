@@ -52,11 +52,12 @@ export async function answersFromOutside(hosts: readonly string[], fetchImpl: ty
 
 /**
  * `taken`: a record for one of the names exists and is not ours. `failed`: Cloudflare did not do what was asked. `elsewhere`: the settings no longer lead to where the names were made. `unnamed`: the
- * row holds no names, so what to remove is not known. None carries what Cloudflare said; `status` is its HTTP status, absent when it did not answer.
+ * row holds no names, so what to remove is not known. `bare`: the earlier certificate was removed and the new one was not taken, so there is none. `stuck`: earlier certificates stay although their
+ * delete was asked for. None carries what Cloudflare said; `status` is its HTTP status, absent when it did not answer.
  */
 export class TunnelError extends Error {
   constructor(
-    readonly code: "taken" | "failed" | "elsewhere" | "unnamed",
+    readonly code: "taken" | "failed" | "elsewhere" | "unnamed" | "bare" | "stuck",
     readonly status?: number,
     /** Cloudflare's own error numbers. */
     readonly numbers: readonly number[] = [],
@@ -175,22 +176,71 @@ export async function orderCertificate(config: TunnelConfig, serverId: string, h
   await orderPack(client(config, fetchImpl), config, home.zoneId, hostsOf(serverId, config.domain, home.hosts)[0]!);
 }
 
+/** An answer that says no to this order, as opposed to a token without the right, a rate limit or no answer at all. */
+export const refusesOrder = (e: unknown): boolean => e instanceof TunnelError && e.code === "failed" && e.status !== undefined && e.status < 500 && ![401, 403, 429].includes(e.status);
+
 /**
  * For a server that still waits: `there` when an active certificate already covers its name, else a new one is ordered and the old ones are deleted after it (`ordered`). The order comes first, so
- * one that is refused leaves what was there. The same refusals as removal when the settings no longer lead to where the names are.
+ * one that is refused leaves what was there. An order refused while an earlier certificate is in place may be refused because of it: that one is then deleted, seen to be gone, and the order made
+ * once more (`bare` when that fails too), unless `again` says the day has no room for it. No more than one earlier certificate is ever left beside a new order: while Cloudflare does not let go of the
+ * others, nothing is ordered (`stuck`). The list is read again before anything is deleted, and a certificate that has become active is never deleted here. `sent` is told of each order Cloudflare
+ * answered, taken or refused. The same refusals as removal when the settings no longer lead to where the names are.
  */
-export async function renewCertificate(config: TunnelConfig, home:TunnelHome | null, fetchImpl: typeof fetch = fetch): Promise<"there" | "ordered"> {
+export async function renewCertificate(config: TunnelConfig, home:TunnelHome | null, fetchImpl: typeof fetch = fetch, orders: { again?: boolean; sent?: (refused: boolean) => void } = {}): Promise<"there" | "ordered"> {
   const api = client(config, fetchImpl);
   const { zone, hosts } = await whereMade(api, config, home);
-  const packs = await api.packsFor(zone, hosts[0]!);
-  if (packs.some((p) => p.status === "active")) return "there";
-  await orderPack(api, config, zone, hosts[0]!);
-  for (const p of packs) {
-    try {
-      await api.call("DELETE", `/zones/${zone}/ssl/certificate_packs/${p.id}`);
-    } catch {
-      // fx-swallow-ok: the new one is ordered; an old one that stays is deleted with the server's names, where one that stays is a failure
+  const app = hosts[0]!;
+  const list = () => api.packsFor(zone, app);
+  const isActive = (p: CertificatePack) => p.status === "active";
+  /** Deletes those of `old` that a fresh list still holds and does not call active. True when that list holds an active one. */
+  const drop = async (old: CertificatePack[]): Promise<boolean> => {
+    const now = await list();
+    for (const p of now.filter((q) => !isActive(q) && old.some((o) => o.id === q.id))) {
+      try {
+        await api.call("DELETE", `/zones/${zone}/ssl/certificate_packs/${p.id}`);
+      } catch {
+        // fx-swallow-ok: where it matters the list is read again; one that stays is deleted with the server's names, where one that stays is a failure
+      }
     }
+    return now.some(isActive);
+  };
+  const order = async (): Promise<void> => {
+    try {
+      await orderPack(api, config, zone, app);
+    } catch (e) {
+      if (refusesOrder(e)) orders.sent?.(true);
+      throw e;
+    }
+    orders.sent?.(false);
+  };
+  let packs = await list();
+  if (packs.some(isActive)) return "there";
+  if (packs.length > 1) {
+    if (await drop(packs.slice(1))) return "there";
+    packs = await list();
+    if (packs.some(isActive)) return "there";
+    if (packs.length > 1) throw new TunnelError("stuck");
+  }
+  try {
+    await order();
+  } catch (e) {
+    if (!refusesOrder(e) || packs.length === 0 || orders.again === false) throw e;
+    if (await drop(packs)) return "there";
+    const left = await list();
+    if (left.some(isActive)) return "there";
+    if (left.length > 0) throw e;
+    try {
+      await order();
+    } catch (second) {
+      const { status, numbers } = second instanceof TunnelError ? second : new TunnelError("failed");
+      throw new TunnelError("bare", status, numbers);
+    }
+    return "ordered";
+  }
+  try {
+    await drop(packs);
+  } catch {
+    // fx-swallow-ok: the new one is ordered; what could not be read or deleted now is dealt with at the next ask or with the server's names
   }
   return "ordered";
 }

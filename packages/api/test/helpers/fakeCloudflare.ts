@@ -9,7 +9,8 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
   let next = 0;
   const packs = new Map<string, { id: string; status: string; hosts: string[] }>();
   /** `allocated`: what the zone's certificate add-on allows. `stuck`: a delete is accepted and the pack stays. */
-  const state = { failOn: "", forbidOn: "", allocated: 100, stuck: false };
+  /** `refuseOrders`: this many orders are answered no. `oneEachName`: an order for names that a pack already holds is answered no. Whether the real service does either is not documented. */
+  const state = { failOn: "", forbidOn: "", allocated: 100, stuck: false, refuseOrders: 0, oneEachName: false };
   const reply = (status: number, result: unknown) => new Response(JSON.stringify({ success: status < 300, result, errors: [] }), { status });
   const runToken = (id: string) => `invented-run-token-of-${id}`;
   const fetchImpl = (async (input: string, init: RequestInit) => {
@@ -44,6 +45,11 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
       const ok = body?.type === "advanced" && Array.isArray(body.hosts) && body.hosts.length <= 50 && body.hosts.includes(want.domain) && ["google", "lets_encrypt", "ssl_com"].includes(body.certificate_authority)
         && ["txt", "http", "email"].includes(body.validation_method) && [14, 30, 90, 365].includes(body.validity_days);
       if (!ok || packs.size >= state.allocated) return reply(400, null);
+      if (state.refuseOrders > 0) {
+        state.refuseOrders--;
+        return reply(400, null);
+      }
+      if (state.oneEachName && [...packs.values()].some((p) => p.hosts.join() === body.hosts.join())) return reply(400, null);
       const id = `c${++next}`;
       packs.set(id, { id, status: "initializing", hosts: body.hosts });
       return reply(200, { id, status: "initializing", hosts: body.hosts });

@@ -54,7 +54,7 @@ describe("machine server delete workflow", () => {
     const { deleteServerStep } = await import("./machineServers");
     deletion.mockRejectedValue(new ApiError(409, "credential_changed", "x"));
     await expect(deleteServerStep(ARGS)).rejects.toBeInstanceOf(FatalError);
-    for (const retryable of [new ApiError(503, "hetzner_unavailable", "x"), new ApiError(429, "hetzner_rate_limit_exceeded", "x"), new Error("connection reset")]) {
+    for (const retryable of [new ApiError(409, "address_busy", "x"), new ApiError(503, "hetzner_unavailable", "x"),new ApiError(429, "hetzner_rate_limit_exceeded", "x"), new Error("connection reset")]) {
       deletion.mockRejectedValue(retryable);
       const err = await deleteServerStep(ARGS).catch((e: unknown) => e);
       expect(err).toBe(retryable);

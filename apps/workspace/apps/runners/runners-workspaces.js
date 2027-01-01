@@ -41,11 +41,23 @@ export const removedWords = (s) => "Removed here. " + called(s) + " may still be
 const REFUSED_DELETE = ["hetzner_forbidden", "hetzner_refused", "hetzner_protected", "hetzner_locked", "hetzner_invalid_input", "hetzner_rate_limit_exceeded"];
 export const WS_WHEN_REMOVABLE = "“" + REMOVE_ANYWAY + "” comes after a day only for a locked or protected server, or at once when Hetzner can't be reached. If your token may only read, enter one that may write, or remove the token.";
 export const WS_CERTIFICATE_WAIT ="Its public address gets its own certificate. That can take a few minutes.";
-export const WS_NO_CERTIFICATE = "The public address didn't get a certificate within a day. Delete the server and try again.";
+export const WS_NO_CERTIFICATE = "The public address didn't get a certificate within three days. Delete the server and try again.";
 /** Past this a server still looking for its certificate is said to be waiting for it, and can ask again. */
 export const WS_ADDRESS_LATE_MINUTES = 20;
-export const WS_ADDRESS_WAITING = "Waiting for its public address: the certificate isn't there yet. The server goes on waiting for up to a day. “Try again” asks for a new certificate and makes no new server.";
-export const addressWaiting = (s, nowMs) => UNFINISHED.includes(s.state) && !!s.boot && s.boot.group === "address" && !s.boot.failed && nowMs - Date.parse(s.boot.at) >= WS_ADDRESS_LATE_MINUTES * 60000;
+export const WS_ADDRESS_WAITING = "Waiting for its public address: the certificate isn't there yet. The server goes on waiting for up to three days. “Try again” asks for a new certificate and makes no new server.";
+// After a certificate ask that failed: said at once, in place of the line above, with the times the cloud works out.
+const dayTime = (ms) => new Date(ms).toLocaleString("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const WAIT_WHY = {
+  refused: "Cloudflare refused the last request for a certificate",
+  no_answer: "Cloudflare didn't answer the last request for a certificate as it should",
+  limit: "this account has sent all the certificate orders it may in a day",
+};
+export function addressWaitLine(w, nowMs) {
+  if (w.why === "over") return "Waiting for its public address: no other certificate can be asked for before this server stops waiting (" + dayTime(w.endsAt) + "). Delete it and make another later.";
+  const when = w.nextAt > nowMs ? "at " + dayTime(w.nextAt) : "in a few minutes";
+  return "Waiting for its public address: " + WAIT_WHY[w.why] + ". We ask again by ourselves " + when + ". The server waits until " + dayTime(w.endsAt) + ".";
+}
+export const addressWaiting =(s, nowMs) => UNFINISHED.includes(s.state) && !!s.boot && s.boot.group === "address" && !s.boot.failed && nowMs - Date.parse(s.boot.at) >= WS_ADDRESS_LATE_MINUTES * 60000;
 export const WS_WHAT_TO_DO = {
   kit: "Delete the server and try again. If it fails again, tell us.",
   tools: "Delete the server and try again. If it fails again, tell us.",
@@ -154,7 +166,8 @@ export function cardLines(s, nowMs) {
     const late = !(s.boot && s.boot.group === "address") && Number.isFinite(since) && nowMs - since > WS_SILENT_MINUTES * 60000 ? [line("We haven't heard from this server for too long. " + (s.number ? WS_BILLED : WS_MAY_RUN), true)] : [];
     // Setup starts once the three names answer, so from then on the certificate is there.
     const certificate = s.address && !(s.boot && ["setup", "check", "done"].includes(s.boot.group));
-    return [...(waits ? [line(WS_ADDRESS_WAITING)] : certificate ? [line(WS_CERTIFICATE_WAIT)] : []), ...late];
+    const refused = s.addressWait && s.boot && s.boot.group === "address" ? [line(addressWaitLine(s.addressWait, nowMs), true)] : null;
+    return [...(refused || (waits ? [line(WS_ADDRESS_WAITING)] : certificate ? [line(WS_CERTIFICATE_WAIT)] : [])), ...late];
   }
   if (s.state !== "ready") return [];
   const at = s.boot && s.boot.group === "done" ? Date.parse(s.boot.at) : NaN;

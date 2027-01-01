@@ -41,7 +41,8 @@ const ctxOf = (a: MachineDeleteArgs) => ({ pool: appUserPool(), principal: { acc
  * server is being deleted. Called only from a step, which is where the attempt number is known.
  */
 const stopOnRefusal = async (a: MachineDeleteArgs, e: unknown): Promise<never> => {
-  if (e instanceof ApiError && e.status < 500 && e.status !== 429) {
+  // `address_busy` is someone else finishing with the server's public address: the run tries again like any other passing trouble.
+  if (e instanceof ApiError && e.status < 500 && e.status !== 429 && e.code !== "address_busy") {
     await markDeleteFailed(ctxOf(a), a.serverId, e.code);
     throw new FatalError(e.code);
   }

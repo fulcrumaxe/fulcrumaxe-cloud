@@ -632,6 +632,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1275_server_public_hosts.sql',
         // 1277 (D#6) restates 1270's boot report and adds a column on the same table.
         '1277_server_address_wait.sql',
+        // 1278 (D#6) adds columns on the same table.
+        '1278_server_address_refusals.sql',
         // 1233 (D#7) restates 1217's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
         '1233_receipt_reviews.sql',
         // 1240 restates role_settings' and agent_runs' model checks, and 0645 (held back) adds the first of them, so it goes after them.
