@@ -99,6 +99,8 @@ const MERGE_QUEUE_WAIT_MAX_MS = 24 * 60 * 60_000;
 /** D#483 S5-j2a1: how often, and for how long, the direct merge gate is asked again while another merge holds the repository. */
 const MERGE_REPO_BUSY_POLL_MS = 30_000;
 const MERGE_REPO_BUSY_WAIT_MS = 60 * 60_000;
+/** The pauses before GitHub is asked again whether a held part's head holds the other parts' work, after it could not be asked. */
+const CLOSING_ASK_PAUSES_MS = [60_000, 5 * 60_000];
 /** D#519 MQ4-e1-a: how often a conflict round that cannot be followed is looked for again before the item goes to a person. */
 const CONFLICT_REENTRIES_MAX = 5;
 /** How many times the plane-order path has asked again after a block that time clears (a busy repository, an unreadable resource). */
@@ -541,7 +543,7 @@ export async function advanceMergeGateStep(accountId: string, userId: string, wo
   return mergeGateBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, prNumber);
 }
 
-export async function advanceClosingCheckStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held"> {
+export async function advanceClosingCheckStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "look" | "held" | "unsynced" | "unanswered"> {
   "use step";
   return closingCheckBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, input);
 }
@@ -2363,8 +2365,20 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
   // The last planned part of a split change, where something was left to a part, gets a full review of a head that holds them all before the gate is asked
   // (advanceClosingCheck): once per head. `fullReview` is the head that must not be passed by the merge-only re-check.
   let fullReview: string | null = null;
-  const closingCheck = (pr: { number: number; headSha: string; branch: string }) =>
-    ctx.child ? advanceClosingCheckStep(accountId, userId, workItemId, args.haltEpoch, { headSha: pr.headSha, prNumber: pr.number, branch: pr.branch }) : Promise.resolve("none" as const);
+  // A held part started again by the merge of what it waited for: that head gets one acceptance review, the other passes standing through the merge of the base.
+  let lookOnly: string | null = null;
+  let lookPending = loaded.partLookPending === true;
+  const closingCheck = async (pr: { number: number; headSha: string; branch: string }) => {
+    if (!ctx.child) return "none" as const;
+    const ask = () => advanceClosingCheckStep(accountId, userId, workItemId, args.haltEpoch, { headSha: pr.headSha, prNumber: pr.number, branch: pr.branch });
+    let owed = await ask();
+    // GitHub could not be asked: a passing fault is not a reason to call a person, so it is asked again after a pause first.
+    for (let again = 0; owed === "unanswered" && again < CLOSING_ASK_PAUSES_MS.length; again++) {
+      await sleep(CLOSING_ASK_PAUSES_MS[again]!);
+      owed = await ask();
+    }
+    return owed === "unanswered" ? ("unsynced" as const) : owed;
+  };
   // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
   let askDue = true;
   // The failed tests the last fix round was told about, as hashes: a test red again after it is named as such to the next one. Held by this run of the
@@ -2384,6 +2398,19 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       found = quiet.found;
     }
     const pr = { number: found.number, headSha: found.headSha, baseRef: found.baseRef, branch: found.branch, ...(found.outsideSpec ? { outsideSpec: found.outsideSpec } : {}) };
+    // Started for that look: the base is merged in before anything is reviewed, so nothing is reviewed on the head that is about to go.
+    if (lookPending) {
+      lookPending = false;
+      const owed = await closingCheck(pr);
+      if (owed === "updated") continue;
+      // The base could not be taken in (a conflict, or no answer), or a person is to merge: nothing is reviewed on the old head. The gate answers, and owes the
+      // conflict round where that is it.
+      if (owed === "unsynced" || owed === "held") {
+        const done = await mergeAfterPass(args, pr);
+        if (done !== null) return done;
+        continue;
+      }
+    }
     // A push since the "no change" fix makes it a new head: it gets the full review, not the narrow one.
     if (again !== null && again.head !== pr.headSha) again = null;
     const carried: Array<{ role: string; runId: string }> = again?.passes ?? [];
@@ -2405,8 +2432,9 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       if (delta.decision === "all_passed") {
         await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: "merge_only", recorded: "" });
         const owed = await closingCheck(pr);
-        if (owed === "review") fullReview = pr.headSha;
-        if (owed === "review" || owed === "updated") continue;
+        if (owed === "review" || owed === "look") fullReview = pr.headSha;
+        if (owed === "look") lookOnly = pr.headSha;
+        if (owed === "review" || owed === "look" || owed === "updated") continue;
         const done = await mergeAfterPass(args, pr);
         if (done !== null) return done;
         continue;
@@ -2417,7 +2445,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
         return { status: "needs_human", detail: delta.decision };
       }
     }
-    const roundOne = again !== null ? again.roles.filter((r) => r !== "debater") : plan.roles.filter((r) => r !== "debater");
+    const look = lookOnly === pr.headSha;
+    const roundOne = look ? ["acceptance-tester"] : again !== null ? again.roles.filter((r) => r !== "debater") : plan.roles.filter((r) => r !== "debater");
     const first = await runReviewers(args, ctx, pr, roundOne, [], attempt, rereview, askDue);
     if (first.end) return first.end;
     if (first.scanDue) {
@@ -2460,6 +2489,15 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       refusedWhy = { ...refusedWhy, ...debate.refusedWhy };
     }
 
+    // The one look passed. No round is recorded for it: the newest recorded one stays the carry from the reviewed head, so a later merge of the base still
+    // finds every role's pass there. The gate reads this run on this head like any other.
+    if (look && refused.length === 0 && verdicts.every((v) => v.verdict === "pass" && !v.environmentFailure && !v.unverifiable && !v.noVerdict)) {
+      await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: "look_passed", recorded: "" });
+      const done = await mergeAfterPass(args, pr);
+      if (done !== null) return done;
+      continue;
+    }
+
     // Every verdict is in: record them, passes first and non-passes last, in ONE step.
     const round = await recordWhenCiSettled(args, {
       headSha: pr.headSha,
@@ -2467,7 +2505,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       // The debater is required only once it has been started: it runs after everyone else passed, so a needs-fix from
       // another reviewer must start a fix round, not stop as "incomplete" for want of a debater verdict. (The merge gate
       // still demands its pass: it reads the full plan.)
-      requiredRoles: plan.roles.filter((r) => (r !== "debater" || debaterRan) && !carried.some((c) => c.role === r)),
+      requiredRoles: look ? ["acceptance-tester"] : plan.roles.filter((r) => (r !== "debater" || debaterRan) && !carried.some((c) => c.role === r)),
       verdicts: verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, ...(v.environmentFailure ? { environmentFailure: true } : {}), ...(v.unverifiable ? { unverifiable: true } : {}), ...(v.noVerdict ? { noVerdict: true, endCode: v.endCode ?? "no_verdict" } : {}) })),
     });
     again = null;

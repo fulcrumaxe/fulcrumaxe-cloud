@@ -1020,8 +1020,9 @@ describe("H14b merge gate: table [pg]", () => {
       ["as it is", {}, true, ["left_out_unproven"]],
       ["of a paired item, whose public head is not the reviewed one, after a look at the whole change", { paired: true, looked: true }, true, []],
       ["of a paired item with no look", { paired: true }, true, ["left_out_unproven"]],
+      ["after a review of a head not known to hold what merged", { looked: true, contained: false }, true, ["left_out_unproven"]],
       ["where a person merges anyway", {}, false, ["auto_merge_not_allowed", "left_out_unproven"]],
-    ] as const)("a last planned part whose sibling merged after its review, with something left to a part: %s", async (_name, how: { paired?: boolean; looked?: boolean }, auto, reasons) => {
+    ] as const)("a last planned part whose sibling merged after its review, with something left to a part: %s", async (_name, how: { paired?: boolean; looked?: boolean; contained?: boolean }, auto, reasons) => {
       // A paired item: the reviews ran on the private head (HEAD), and the pull request that merges has another.
       const merging = how.paired === true ? "9".repeat(40) : HEAD;
       const { world, github } = await ready({ queueMode: "queue", pr: { ...openPr(), headSha: merging }, ciBySha: { [merging]: greenCi(merging) } });
@@ -1042,7 +1043,9 @@ describe("H14b merge gate: table [pg]", () => {
         `INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref, merged_into_default) VALUES ($1, $2, 'pr_opened', 'merged', now(), 'webhook', 'x', true)`, [world.accountId, sibling]);
       await db.admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [sibling]);
       if (how.looked === true) {
-        // Started after the sibling's merge: a full look at the whole change.
+        // Started after the sibling's merge, on a head the platform has found to hold it: a full look at the whole change.
+        if (how.contained !== false) await db.admin.query(
+          `INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'platform_check', 'parts_contained', $3, 'contained')`, [world.accountId, world.workItemId, HEAD]);
         await insertRun(world, pass("acceptance-tester", { createdAtLiteral: new Date(Date.now() + 60_000).toISOString() }));
       }
       const deps = makeDeps(github, undefined, []);
