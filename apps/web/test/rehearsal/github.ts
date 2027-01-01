@@ -291,6 +291,8 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
     }],
     ["POST", /^\/pulls$/, (r, _m, req) => {
       const b = req.body as { title: string; body?: string; head: string; base: string; draft?: boolean };
+      // As GitHub does for a branch that was never pushed.
+      if (!head(r, b.head.includes(":") ? b.head.split(":")[1]! : b.head)) return ok({ message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }, 422);
       return ok(pullJson(r, open(r, b)), 201);
     }],
     ["GET", /^\/pulls\/(\d+)$/, (r, m) => {
@@ -376,6 +378,12 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       // No merge queue on the host: the repository merges directly.
       if (target && body.query.includes("mergeQueue(")) return ok({ data: { repository: { mergeQueue: null } } });
       if (target && graphql[name]) return ok({ data: graphql[name]!(target, v) });
+      // One pull request read by number for its state and its place in a merge queue (it has none).
+      if (target && body.query.includes("pullRequest(number: $number)") && body.query.includes("mergeQueueEntry")) {
+        const pull = target.pulls.find((p) => p.number === Number(v.number));
+        const read = pull && { id: `PR_${target.name}_${pull.number}`, state: pull.merged ? "MERGED" : pull.state.toUpperCase(), merged: pull.merged, headRefOid: head(target, pull.head) ?? pull.headSha, autoMergeRequest: null, mergeQueueEntry: null };
+        return ok({ data: { repository: { pullRequest: read ?? null } } });
+      }
       if (name === "MarkReady") {
         const [, repoName, number] = /^PR_(.+)_(\d+)$/.exec(String(v.id)) ?? [];
         const pull = [...repos.values()].find((r) => r.name === repoName)?.pulls.find((p) => p.number === Number(number));

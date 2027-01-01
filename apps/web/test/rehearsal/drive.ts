@@ -184,6 +184,8 @@ export interface Rig {
 export interface Hooks {
   /** Answers for one agent run before the script does; `undefined` leaves the run to the script. A build writes with `rig.build`. */
   agent?: (run: { call: AgentCall; prompt: string; item: Item | undefined; branch: string | undefined }, rig: Rig) => Promise<string | undefined> | string | undefined;
+  /** A build's branch is the one this run's own prompt names: a sandbox kept for a Build again still holds the stopped run's prompt. */
+  ownPrompt?: boolean;
   /** Holds CI running, on top of the scenario's own hold: a person's hand edit has to come before the public PR can merge. */
   ciRunning?: (rig: Rig) => boolean;
   /** The person's presses after each step, in place of `approveSpecs` (call it to keep those). */
@@ -301,7 +303,7 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
     for (const pull of own.pulls) if (pull.head === branch && pull.state === "open") github.hooks.push({ action: "synchronize", repo: own, pull });
     did.push(`push ${item.key}${push}`);
     // What the git proxy records for the push a real run makes through it.
-    const run = (await admin.query("SELECT r.id, r.work_item_id FROM agent_runs r WHERE r.account_id = $1 AND r.role = 'executor' AND strpos($2, r.work_item_id::text) > 0 ORDER BY r.created_at DESC LIMIT 1", [a.accountId, branch])).rows[0];
+    const run = (await admin.query("SELECT r.id, r.work_item_id FROM agent_runs r WHERE r.account_id = $1 AND r.role = 'executor' AND (strpos($2, r.work_item_id::text) > 0 OR strpos($2, r.id::text) > 0) ORDER BY r.created_at DESC LIMIT 1", [a.accountId, branch])).rows[0];
     await recordRunPush(admin, own.dir, { accountId: a.accountId, repoId: a.repoId, workItemId: run.work_item_id, runId: run.id, branch, old: before });
     return done();
   };
@@ -329,7 +331,8 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
         const prompt = [...call.files.values()].join("\n");
         if (process.env.REHEARSAL_PROMPTS) appendFileSync(process.env.REHEARSAL_PROMPTS, `\n\n===== ${n} ${call.role} =====\n${prompt}`);
         const item = itemIn(prompt);
-        const branch = /git push origin (\S+)/.exec(prompt)?.[1];
+        // A kept sandbox still holds the earlier run's prompt: the branch is the one this run's own prompt names.
+        const branch = ((hooks.ownPrompt ? /git push origin (\S+)/.exec(call.promptFile ?? "") : null) ?? /git push origin (\S+)/.exec(prompt))?.[1];
         const hooked = await hooks.agent?.({ call, prompt, item, branch }, made.rig!);
         if (hooked !== undefined) return hooked;
         if (scenario.agentSteps) {
