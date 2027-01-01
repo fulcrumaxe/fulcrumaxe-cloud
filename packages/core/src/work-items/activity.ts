@@ -12,6 +12,9 @@ import { NotFoundError } from '../tenancy/errors.js';
 import { DEPS_CAUSE_WORDS, DEPS_SERVER_DOWN_WORDS, afterModelCause, depsCauseHelp, depsCauseOf, depsCauseWords, depsHostSql, depsServerDownSql, type InstallNote } from '../runActions/depsCause.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { holdsSlotSql } from './slotRelease.js';
+import { TERMINAL_WORK_ITEM_STAGES } from './stages.js';
+import { ENVELOPE_ASK_RAISE, raiseLimitFromLabel } from '../decisions/envelopeRaise.js';
+import { estimateOnlyAskSql, raisedPastAskSql } from '../decisions/spendAskState.js';
 import { HANDOFF_KIND, PROGRESS_EVENT_KINDS, RUNNER_EVENT_KIND, RUNNER_STATE_TYPES, RUNNER_WAITING_KIND, buildFeed } from '../onboarding/previewProgress.js';
 import { RUNNER_USAGE_COLUMN, runnerUsageStateOf, toRunnerUsage, type RunnerUsage, type RunnerUsageState } from '../runs/runnerUsage.js';
 import { commandIsClean } from '@fx/runtime/src/toolActivity.js';
@@ -165,7 +168,7 @@ export interface ActivityNotice {
   outOfScopeFiles?: { files: OutOfScopeFiles['files']; more: number };
   /** `needs_human` only, and only for an executor run the runner ended `resource_limit`: how it ended. The API route puts the memory-limit sentence in `reason` and drops this; it never leaves the API. */
   ended?: RunEndedWhy;
-  kind: 'not_feasible' | 'needs_human' | 'check_failed' | 'no_file_list' | 'respec_failed' | 'build_slot_wait' | 'resume_refused' | 'spec_refused' | 'superseded' | 'review_limit_wait' | 'public_update_stopped' | 'no_change';
+  kind: 'not_feasible' | 'needs_human' | 'check_failed' | 'no_file_list' | 'respec_failed' | 'build_slot_wait' | 'resume_refused' | 'spec_refused' | 'superseded' | 'review_limit_wait' | 'public_update_stopped' | 'spend_wait' | 'no_change';
   /** `review_limit_wait` only: when the runner's daily run limit starts again, an ISO instant (the next UTC midnight after the wait fact). The API route puts the sentence in `reason`; the card shows this instant in the viewer's zone. */
   resetsAt?: string;
   /** `superseded` only: the id of the tracked item this request moved to, or '' when that item is not one of this account's (the card then shows the sentence with no link). */
@@ -845,6 +848,36 @@ async function readReviewLimitWait(client: PoolClient, workItemId: string, stage
 }
 
 /**
+ * The item stands on an open spending question: its own, or the one asked on its parent for the limit they share. Derived from that question, so it goes with it.
+ * The figure is the one on the question's own button, and the newest question wins. A limit only this item draws on: that figure is enough. A limit others draw
+ * on can be used up further before anyone answers, so there it is not promised. Fixed words and a figure; everyone who may open the card may see the item's spend.
+ */
+async function readSpendWaitNotice(client: PoolClient, workItemId: string, stage: string, halted: boolean): Promise<ActivityNotice | null> {
+  if (halted || (TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(stage)) return null;
+  const { rows } = await client.query<{ label: string | null; shared: boolean; weekly: boolean }>(
+    `SELECT (SELECT o->>'label' FROM jsonb_array_elements(a.options) o WHERE o->>'id' = $2) AS label,
+            EXISTS (SELECT 1 FROM work_items x WHERE x.envelope_id = q.envelope_id AND x.id <> q.id) AS shared,
+            EXISTS (SELECT 1 FROM approval_envelopes v WHERE v.id = q.envelope_id AND v.scope = 'weekly_autostart') AS weekly
+       FROM work_items w
+       JOIN decision_asks a ON a.account_id = w.account_id AND (a.work_item_id = w.id OR (w.planned_pr_key IS NOT NULL AND a.work_item_id = w.parent_id))
+       JOIN work_items q ON q.account_id = a.account_id AND q.id = a.work_item_id
+      WHERE w.id = $1::uuid AND (q.id = w.id OR q.envelope_id = w.envelope_id) AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue')
+        AND NOT ${estimateOnlyAskSql('a')} AND NOT ${raisedPastAskSql('a')}
+      ORDER BY a.raised_at DESC, a.id DESC LIMIT 1`,
+    [workItemId, ENVELOPE_ASK_RAISE],
+  );
+  const usd = rows[0]?.label ? raiseLimitFromLabel(rows[0].label) : null;
+  if (usd === null) return null;
+  const figure = `$${usd.toFixed(2)}`;
+  const reason = rows[0]!.weekly
+    ? `This item is waiting: its next step does not fit the weekly auto-start limit, which an answer cannot raise. Raise it to at least ${figure} in Autonomy, then answer the question in Needs you. Other items draw on that limit too.`
+    : rows[0]!.shared
+      ? `This item is waiting: its next step does not fit its spend limit. The question in Needs you asks to raise it to ${figure}. Other items draw on this limit too, so more may be needed by the time it is answered.`
+      : `This item is waiting: its next step does not fit its spend limit. A limit of ${figure} is enough. Answer the question in Needs you.`;
+  return { kind: 'spend_wait', reason };
+}
+
+/**
  * D#483: an item at Spec ready or Needs a person whose build is waiting for a slot. The worker leaves one waiting fact (`stage_waiting`, stage `build`; `build_waiting`
  * before D#483 S5-k1b) on every ask of the wait, so the item is waiting while its LATEST such fact names a slot reason and is younger than three polls. A halted item
  * is not waiting. For a repository wait the holder is the oldest other item that holds a slot on the repository. Fixed codes and numbers only.
@@ -1144,10 +1177,13 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
     const reviewWait = pm || fileListNotice || waitNotice || splitBudgetWait ? null : await readReviewLimitWait(client, workItemId, item.stage, item.halted);
     const supersededRoot = item.stage === 'closed' ? await readSupersededRoot(client, workItemId) : null;
     const noChange = supersededRoot === null ? await readNoChangeStop(client, workItemId, item.stage) : null;
+    const spendWait = await readSpendWaitNotice(client, workItemId, item.stage, item.halted);
     if (supersededRoot !== null) {
       notice = { kind: 'superseded', reason: supersededRoot };
     } else if (noChange !== null) {
       notice = { kind: 'no_change', reason: noChange };
+    } else if (spendWait !== null) {
+      notice = spendWait;
     } else if (pm) {
       // A follow-up child has no issue to edit, and its card shows a fixed sentence in place of the model's reason (D#483 S5-b2d-2b).
       notice = item.follow_up ? { kind: 'spec_refused', reason: 'follow_up_not_feasible' } : { kind: 'not_feasible', reason: safeModelText(pm.reason, ACTIVITY_LIMITS.maxNoticeChars) };

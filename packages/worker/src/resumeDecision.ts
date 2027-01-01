@@ -332,8 +332,11 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
     if (!f.ask || !f.item) return refused("target_not_found");
     const ctx = resumeContextFromAsk(f.ask);
     if (ctx === null) return refused("ask_not_resumable");
-    if (f.ask.run_id === null || f.parked === undefined) return note("ask_no_run");
     const workItemId = f.ask.work_item_id;
+    // A spending question with no run hangs on the item alone: nothing is parked, so there is nothing to start from here. The step that did not fit is asked again
+    // by its workflow or by the parked-stage sweep.
+    if (f.ask.run_id === null && f.ask.decision_type === "spend_past_envelope") return { result: "done", outcome: { work_item_id: workItemId, cause: ctx.cause } };
+    if (f.ask.run_id === null || f.parked === undefined) return note("ask_no_run");
     // "Stop this item" (or a deny) starts nothing, at any stage.
     if (f.ask.decision_type === "spend_past_envelope" && f.ask.answered_option !== "raise_limit") return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
 

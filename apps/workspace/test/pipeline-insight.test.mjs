@@ -1874,6 +1874,10 @@ describe("D#598 P1g-1: a public pull request update that stopped is drawn as wha
       expect(noticeBanner({ notice: { kind: "public_update_stopped", reason } })).toEqual({ kind: "public_update_stopped", title: "", lead: "", tail: "", reason });
     }
   });
+  it("a spending wait shows the server's sentence with its figure, and no words of the card's own", () => {
+    const reason = "This item is waiting: its next step does not fit its spend limit. A limit of $0.80 is enough. Answer the question in Needs you.";
+    expect(noticeBanner({ notice: { kind: "spend_wait", reason } })).toEqual({ kind: "spend_wait", title: "", lead: "", tail: "", reason });
+  });
   it("a failed job of the app's shows the server's sentence alone", () => {
     const reason = "The app's job for this item failed, so nothing is running. Press Approve and start to try again.";
     expect(noticeBanner({ notice: { kind: "job_failed", reason } })).toEqual({ kind: "job_failed", title: "", lead: "", tail: "", reason });

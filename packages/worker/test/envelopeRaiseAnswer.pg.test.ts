@@ -3,11 +3,14 @@ import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AskAnswerError, answerAsk } from "@fx/core/src/decisions/index.js";
 import { createPool } from "@fx/db/src/pool.js";
+import { isItemWaitingOnAnswer, raiseAsk, withdrawStaleAsks } from "@fx/db/src/decisionAsks.js";
+import { writeReceipt } from "@fx/db/src/receiptWriter.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { changeEnvelope, currentEnvelope, envelopeAdmits } from "@fx/spend";
 import { listPendingAsks } from "@fx/core/src/decisions/pending.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
+import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
 import { createEnvelopeAsk } from "../src/envelopeAsk.js";
 import { createItemEnvelopeRaiser, raiseItemEnvelope } from "../src/envelopeRaise.js";
 
@@ -269,6 +272,143 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
     const s = await askedItem(a, 900);
     await answerAsk({ ...ctx(a), envelopeRaise: createItemEnvelopeRaiser(() => true) }, { askId: s.askId, choice: "raise_limit" });
     expect((await versions(a, s.envelopeId)).map((v) => v.version)).toEqual([1, 2]);
+  });
+
+  describe("a question for an item nothing has run for yet", () => {
+    /** An item under a $0.50 limit with no run at all: its first round of seats is what does not fit. */
+    async function fresh(a: SeedRefs) {
+      const itemId = randomUUID();
+      const envelopeId = randomUUID();
+      await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, 'item', $4, 0.5, 1, $3)`, [envelopeId, a.accountId, a.userId, a.repoId]);
+      await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, envelope_id) VALUES ($1, $2, $3, 'issue', 'internal', 'discussing', $4)`, [itemId, a.accountId, a.repoId, envelopeId]);
+      return { itemId, envelopeId };
+    }
+    const pass = (a: SeedRefs, itemId: string, runUsd = 0.8) => createEnvelopeAsk(receiptPool)({ accountId: a.accountId, workItemId: itemId, runUsd });
+    const asks = async (itemId: string) => (await admin.query(`SELECT id, state, run_id, options->0->>'label' AS label FROM decision_asks WHERE work_item_id = $1 ORDER BY raised_at, id`, [itemId])).rows as Array<{ id: string; state: string; run_id: string | null; label: string }>;
+    const waits = (a: SeedRefs, itemId: string) => withTenant(receiptPool, a.accountId, (c) => isItemWaitingOnAnswer(c, itemId));
+
+    it("passes at once and one after another make one open question, which names what the round needs, is listed, and marks the item as waiting", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      expect((await Promise.all([1, 2, 3, 4, 5].map(() => pass(a, s.itemId)))).sort()).toEqual(["already_asked", "already_asked", "already_asked", "already_asked", "raised"]);
+      for (let i = 0; i < 3; i += 1) expect(await pass(a, s.itemId)).toBe("already_asked");
+      const [only, ...more] = await asks(s.itemId);
+      expect(more).toEqual([]);
+      expect(only).toMatchObject({ state: "open", run_id: null, label: "Raise the limit to $0.80" });
+      expect((await shown(a, only!.id)).rationale).toContain("needed about $0.80 more");
+      expect(await waits(a, s.itemId)).toBe(true);
+    });
+
+    it("raising it writes the limit shown and the answer is recorded", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await pass(a, s.itemId);
+      const [ask] = await asks(s.itemId);
+      const out = await answerAsk(ctx(a), { askId: ask!.id, choice: "raise_limit" });
+      expect((await versions(a, s.envelopeId)).map((v) => v.amount)).toEqual([0.5, 0.8]);
+      expect((await admin.query(`SELECT run_id, work_item_id, chosen FROM decision_receipts WHERE id = $1`, [out.receiptId])).rows[0]).toEqual({ run_id: null, work_item_id: s.itemId, chosen: "raise_limit" });
+      expect(await state(ask!.id)).toBe("answered");
+      expect(await waits(a, s.itemId)).toBe(false);
+    });
+
+    it("raised by too little elsewhere: asked again with the right figure, in place of the old question", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await pass(a, s.itemId);
+      await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, 'item', $3, 0.6, 2, $4)`, [s.envelopeId, a.accountId, a.repoId, a.userId]);
+      expect(await pass(a, s.itemId, 0.9)).toBe("raised");
+      expect((await asks(s.itemId)).map((q) => [q.state, q.label])).toEqual([["withdrawn", "Raise the limit to $0.80"], ["open", "Raise the limit to $0.90"]]);
+    });
+
+    it("declining leaves the item paused with nothing raised, and it is not asked again", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await pass(a, s.itemId);
+      await answerAsk(ctx(a), { askId: (await asks(s.itemId))[0]!.id, choice: "deny" });
+      expect((await versions(a, s.envelopeId)).map((v) => v.version)).toEqual([1]);
+      expect(await pass(a, s.itemId)).toBe("item_stopped");
+      expect((await asks(s.itemId)).map((q) => q.state)).toEqual(["answered"]);
+    });
+
+    it("stopping the item closes the question", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await pass(a, s.itemId);
+      await admin.query(`UPDATE work_items SET halted_at = now(), halt_action_id = $2 WHERE id = $1`, [s.itemId, randomUUID()]);
+      await withdrawStaleAsks(adminPool, 500);
+      expect((await asks(s.itemId)).map((q) => q.state)).toEqual(["withdrawn"]);
+    });
+
+    it("another account cannot see or answer it, and a plain member cannot either", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const other = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await pass(a, s.itemId);
+      const id = (await asks(s.itemId))[0]!.id;
+      await expect(answerAsk(ctx(other), { askId: id, choice: "raise_limit" })).rejects.toMatchObject({ status: 404, code: "not_found" });
+      expect((await listPendingAsks(ctx(other))).asks.map((x) => x.id)).not.toContain(id);
+      await admin.query(`UPDATE account_members SET role = 'member' WHERE account_id = $1 AND user_id = $2`, [a.accountId, a.userId]);
+      await expect(answerAsk(ctx(a), { askId: id, choice: "raise_limit" })).rejects.toMatchObject({ status: 403, code: "forbidden" });
+      expect(await state(id)).toBe("open");
+    });
+
+    const card = async (a: SeedRefs, itemId: string) => (await getWorkItemActivity({ pool: receiptPool, principal: { accountId: a.accountId, userId: a.userId, role: "owner" } }, itemId)).notice;
+
+    it("the card says that it stands still, why, and the figure on the question's button, and stops saying it once the question is answered", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      expect(await card(a, s.itemId)).toBeNull();
+      await pass(a, s.itemId);
+      expect(await card(a, s.itemId)).toEqual({ kind: "spend_wait", reason: "This item is waiting: its next step does not fit its spend limit. A limit of $0.80 is enough. Answer the question in Needs you." });
+      await answerAsk(ctx(a), { askId: (await asks(s.itemId))[0]!.id, choice: "raise_limit" });
+      expect(await card(a, s.itemId)).toBeNull();
+    });
+
+    it("the card shows the newest question's figure, and none once a raise made elsewhere covers it", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await pass(a, s.itemId);
+      const limit = (amount: number, version: number) => admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, 'item', $3, $5, $6, $4)`, [s.envelopeId, a.accountId, a.repoId, a.userId, amount, version]);
+      await limit(0.6, 2);
+      await pass(a, s.itemId, 0.9);
+      expect((await card(a, s.itemId))?.reason).toContain("A limit of $0.90 is enough.");
+      await limit(1, 3);
+      expect(await card(a, s.itemId)).toBeNull();
+    });
+
+    it("on a limit other items draw on, the card does not promise that the figure is still enough", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, envelope_id) VALUES ($1, $2, $3, 'issue', 'internal', 'discussing', $4)`, [randomUUID(), a.accountId, a.repoId, s.envelopeId]);
+      await pass(a, s.itemId);
+      expect((await card(a, s.itemId))?.reason).toBe("This item is waiting: its next step does not fit its spend limit. The question in Needs you asks to raise it to $0.80. Other items draw on this limit too, so more may be needed by the time it is answered.");
+    });
+
+    // The database's own rule, asked directly: the code above it never sends these.
+    const asPerson = (a: SeedRefs, sql: string, params: unknown[]) => withTenant(receiptPool, a.accountId, a.userId, (c) => c.query(sql, params));
+
+    it("every other kind of question without a run is still refused by the database", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const s = await fresh(a);
+      const id = await withTenant(receiptPool, a.accountId, (c) => raiseAsk(c, { class: "human_in_the_loop", decisionType: "reversal_over_cap", workItemId: s.itemId, runId: null,
+        options: [{ id: "allow_reversal", label: "Allow another reversal" }, { id: "keep_as_is", label: "Keep it as it is" }], proposed: "keep_as_is", rationale: "x", quotedInputs: [] }));
+      await expect(asPerson(a, "SELECT decision_ask_answer($1::uuid, 'deny', $2::uuid)", [id, randomUUID()])).rejects.toThrow(/ask_no_run/);
+      expect(await state(id)).toBe("open");
+    });
+
+    it("a run-less answer takes only a receipt written for the same item", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const one = await fresh(a);
+      const two = await fresh(a);
+      await pass(a, one.itemId);
+      const id = (await asks(one.itemId))[0]!.id;
+      await expect(withTenant(receiptPool, a.accountId, a.userId, async (c) => {
+        const receipt = await writeReceipt(c, { class: "human_in_the_loop", runId: null, workItemId: two.itemId, decisionType: "spend_past_envelope", chosen: "deny", rejectedAlternative: "raise_limit", dialVersion: 0, quotedInputs: [] });
+        if (receipt.store !== "decision_receipts") throw new Error("no receipt");
+        await c.query("SELECT decision_ask_answer($1::uuid, 'deny', $2::uuid)", [id, receipt.id]);
+      })).rejects.toThrow(/ask_receipt_mismatch/);
+      expect(await state(id)).toBe("open");
+    });
   });
 
   it("a settings edit of a runner repository's limit above the model budget, and then below it, is accepted", async () => {

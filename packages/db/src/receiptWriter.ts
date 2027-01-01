@@ -29,7 +29,8 @@ export interface ReceiptQuotedInput {
 
 export interface WriteReceiptInput {
   class: DecisionClass;
-  runId: string;
+  /** Null only for the spending-limit question, which can be due before the item has had any run (its first round of seats does not fit). */
+  runId: string | null;
   workItemId?: string | null;
   decisionType: string;
   chosen: string;
@@ -110,7 +111,7 @@ function isFenced(body: unknown): boolean {
 
 function validate(input: WriteReceiptInput): ReceiptTrustClass[] {
   if (!CLASSES.includes(input.class)) throw new ReceiptWriteError('receipt_invalid_class');
-  if (!isText(input.runId)) throw new ReceiptWriteError('receipt_missing_run_id');
+  if (!isText(input.runId) && !(input.runId === null && input.decisionType === 'spend_past_envelope' && input.class === 'human_in_the_loop')) throw new ReceiptWriteError('receipt_missing_run_id');
   if (!isText(input.decisionType)) throw new ReceiptWriteError('receipt_missing_decision_type');
   if (!isText(input.chosen)) throw new ReceiptWriteError('receipt_missing_chosen');
   if (!isText(input.rejectedAlternative)) throw new ReceiptWriteError('receipt_missing_rejected_alternative');
