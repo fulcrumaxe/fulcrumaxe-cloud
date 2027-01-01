@@ -2,6 +2,7 @@ import { reportError } from '@fx/telemetry';
 import type { PoolClient } from 'pg';
 import { withPlatformOps } from './pg.js';
 import { recordAccountAction } from './audit.js';
+import { accountStays, closeCheckoutsOfLeaving } from './machines/leaving.js';
 import { STRIPE_UNAVAILABLE_RESULT, type StripeLike } from './stripeClient.js';
 import type { BillingCtx } from './types.js';
 
@@ -131,6 +132,9 @@ export async function requestAccountDeletion(
   });
   if (stamped.ok !== 'stamped') return stamped;
 
+  // D#6 (M4): a licence checkout left open would stay payable, and the purge takes the licence with it. Never fails the request: the regular check tries again.
+  const closeCheckouts = () => closeCheckoutsOfLeaving(ctx.pool, input.stripe, accountId).catch((e: unknown) => reportError(e, { stage: 'billing.account_delete_checkouts' }));
+
   if (setHere) {
     try {
       await input.stripe().subscriptions.update!(subId!, { cancel_at_period_end: true }, { idempotencyKey: `account-delete-request:${accountId}:${stamped.requested.getTime()}` });
@@ -138,7 +142,10 @@ export async function requestAccountDeletion(
       reportError(err, { stage: 'billing.account_delete_request' });
       // Only a definite refusal (a 4xx answer: nothing was applied) is rolled back. A lost answer, a timeout or a 5xx may have been applied, so the
       // request stays OPEN with the flag as decided: the window and the cancel work as usual, and the cancel's "do not end" undoes whatever Stripe applied.
-      if (!refusedByStripe(err)) return { ok: false, reason: 'stripe_unconfirmed' };
+      if (!refusedByStripe(err)) {
+        await closeCheckouts();
+        return { ok: false, reason: 'stripe_unconfirmed' };
+      }
       await withPlatformOps(ctx.pool, async (client) => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`account-delete:${accountId}`]);
         const row = await read(client, accountId, userId, true);
@@ -150,6 +157,7 @@ export async function requestAccountDeletion(
       return STRIPE_UNAVAILABLE_RESULT;
     }
   }
+  await closeCheckouts();
   return { ok: true, dueAt: stamped.due, subscription };
 }
 
@@ -168,6 +176,8 @@ async function clearStamps(client: PoolClient, accountId: string): Promise<void>
       WHERE id = $1`,
     [accountId],
   );
+  // The account stays, and with it what was paid for: the operator's cases about leaving have nothing left to do.
+  await accountStays(client, accountId);
 }
 
 /**

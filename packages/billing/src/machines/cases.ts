@@ -35,7 +35,7 @@ export async function giveUpOnPurged(db: Db, sessionId: string): Promise<void> {
   const old = `FROM machine_purged_sessions WHERE session_id = $1 AND purged_at <= now() - make_interval(days => ${GIVE_UP_AFTER_DAYS})`;
   await db.query(
     `INSERT INTO machine_payment_problems AS p (session_id, account_id, reason) SELECT session_id, account_id, 'given_up' ${old}
-     ON CONFLICT (session_id) DO UPDATE SET reason = EXCLUDED.reason, told_at = NULL, resolved_at = NULL, reminded_at = NULL WHERE p.reason IN ('unreadable', 'closed', 'read_after_all')`,
+     ON CONFLICT (session_id) DO UPDATE SET reason = EXCLUDED.reason, told_at = NULL, resolved_at = NULL, reminded_at = NULL WHERE p.reason IN ('unreadable', 'closed', 'read_after_all', 'left_open')`,
     [sessionId],
   );
   await db.query(`DELETE ${old}`, [sessionId]);
@@ -58,7 +58,7 @@ export async function stillUnknown(db: Db, table: SessionTable, sessionId: strin
 }
 
 /** A case of that kind has nothing left to do: one the operator was told of is kept until they have been told that too, any other goes. */
-export async function closeCase(db: Db, sessionId: string, reason: 'unreadable' | 'key_refused' = 'unreadable'): Promise<void> {
+export async function closeCase(db: Db, sessionId: string, reason: 'unreadable' | 'key_refused' | 'left_open' | 'paid_leaving' = 'unreadable'): Promise<void> {
   await db.query("UPDATE machine_payment_problems SET reason = 'closed', told_at = NULL WHERE session_id = $1 AND reason = $2 AND told_at IS NOT NULL AND resolved_at IS NULL", [sessionId, reason]);
   await db.query('DELETE FROM machine_payment_problems WHERE session_id = $1 AND reason = $2', [sessionId, reason]);
 }

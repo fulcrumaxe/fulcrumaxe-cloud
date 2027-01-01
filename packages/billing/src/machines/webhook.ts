@@ -11,7 +11,7 @@ import type { PoolClient } from 'pg';
 import type Stripe from 'stripe';
 import { withPlatformOps } from '../pg.js';
 import type { StripeWebhookDeps, WebhookResponse } from '../webhook.js';
-import { nowKnown } from './cases.js';
+import { closeCase, nowKnown } from './cases.js';
 import { markPending } from './settle.js';
 import { forgetPurged, paidAfterPurge, purgedSession } from './purged.js';
 import { machinePriceIds } from './settings.js';
@@ -38,7 +38,10 @@ export async function handleMachineLicenceEvent(event: Stripe.Event, deps: Strip
         "UPDATE machine_checkouts SET ended_as = CASE WHEN licence_id IS NULL AND ended_as IS NULL THEN 'payment_failed' ELSE ended_as END WHERE session_id = $1",
         [id],
       );
-      if (rowCount) await nowKnown(deps.platformOpsPool, 'machine_checkouts', id);
+      if (rowCount) {
+        await nowKnown(deps.platformOpsPool, 'machine_checkouts', id);
+        await closeCase(deps.platformOpsPool, id, 'left_open');
+      }
       // Of a purged account there is nothing left to mark: the session is forgotten.
       return rowCount || (await forgetPurged(deps.platformOpsPool, id)) ? handled() : null;
     }
