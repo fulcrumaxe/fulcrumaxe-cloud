@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { readReviewHold } from './reviewHold.js';
+import { readReviewHold, readStoppedReviewStage } from './reviewHold.js';
 import { readSpecBuildDecision } from '../decisions/specBuildDial.js';
 import { SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { jobFailuresSpentSql, notJobFailedSql } from './jobFailed.js';
@@ -94,7 +94,8 @@ export async function stageApprovalGate<H extends { sha: string }>(
   if (entry.stage === 'build' && !item.is_child && opts.splitParentOk !== true && Number(item.planned_count ?? 0) >= 2) return { skip: 'parent_splits' };
   // A review re-entered from Needs a person parks there. Only an item still held for a missing verdict is that review: any other cause of Needs a person is a build to
   // run again, and the workflow would start that instead of the review the old waiting fact was for.
-  if (entry.stage === 'review' && item.stage === 'needs_human' && !(await readReviewHold(client, workItemId))) return { skip: 'not_parked_here' };
+  // What a person stopped is taken up by a person's press only, never from here, also should the halt be gone.
+  if (entry.stage === 'review' && item.stage === 'needs_human' && (!(await readReviewHold(client, workItemId)) || (await readStoppedReviewStage(client, workItemId)) !== null)) return { skip: 'not_parked_here' };
   if (entry.needsSpec && (item.version === null || item.spec_at === null)) return { skip: 'no_spec' };
 
   // The cards an approval of this stage may sit on: the item itself and, where the entry says so, the card this one replaced (retired with `superseded:<this item>`).

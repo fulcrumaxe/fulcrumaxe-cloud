@@ -931,7 +931,7 @@ export interface Operations {
           }>;
         }) | (null);
       };
-      actions: Array<"check_again" | "request_changes" | "build_again" | "respec" | "back_to_discussion" | "treat_as_feature" | "close" | "reopen" | "verify_again" | "retry_push" | "open_pr" | "remove_from_queue" | "queue_again">;
+      actions: Array<"check_again" | "request_changes" | "continue_review" | "build_again" | "respec" | "back_to_discussion" | "treat_as_feature" | "close" | "reopen" | "verify_again" | "retry_push" | "open_pr" | "remove_from_queue" | "queue_again">;
       approve_blocked?: "question" | "already_triaged";
       approval_check?: {
         total: number;

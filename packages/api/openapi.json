@@ -7325,6 +7325,7 @@
                         "enum": [
                           "check_again",
                           "request_changes",
+                          "continue_review",
                           "build_again",
                           "respec",
                           "back_to_discussion",

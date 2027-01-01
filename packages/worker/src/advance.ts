@@ -9,7 +9,7 @@ import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourLi
 import { judgeRunPartClaims, readClosingState, readContainedNext, readLookDue, readNamedParts, readPartContext, readPublishedWithParts, recordPartsContained, type PartContext } from "@fx/core/src/work-items/partContext.js";
 import { BASE_SYNC_UNAVAILABLE } from "@fx/core/src/work-items/baseSync.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
-import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
+import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold, readStoppedReviewStage, STOP_RESUME_REF_PREFIX } from "@fx/core/src/work-items/reviewHold.js";
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
 import { IllegalStageTransitionError, WorkItemHaltedError as StageHaltedError, hasLivePlannedChildSql, readsOwnSpecSql, specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
@@ -1103,6 +1103,14 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       );
       return r.rows.length > 0;
     });
+    // "Continue the review" after a Stop: the item goes back to the stage Stop took it from, once (a second press finds it there already).
+    if (verdict.action === "review" && item.stage === "needs_human") {
+      await withTenant(runnerPool, accountId, userId, async (client) => {
+        const now = await client.query<{ stage: string }>("SELECT stage FROM work_items WHERE id = $1 AND account_id = $2 FOR UPDATE", [workItemId, accountId]);
+        const back = now.rows[0]?.stage === "needs_human" ? await readStoppedReviewStage(client, workItemId) : null;
+        if (back !== null) await recordStage(client, { workItemId, toStage: back.stage, reviewer: back.reviewer, at: new Date(), source: "control_plane", sourceRef: `${STOP_RESUME_REF_PREFIX}${actionId}` });
+      });
+    }
     await deps.startAdvance({ accountId, userId, workItemId, actionId, haltEpoch: lifted.halt_epoch, specVersion: item.spec_version === null ? null : Number(item.spec_version), personFiled: !dialFiled, ...(dialFiled ? { dialFiled: true } : {}), ...(respec ? { respec: true } : {}) });
     console.info(JSON.stringify({ event: respec ? "advance.respec_started" : "advance.started", work_item_id: workItemId, action_id: actionId, ...(waitReason === null ? {} : { waiting: waitReason }) }));
     if (waitReason !== null) return { result: "done", outcome: { work_item_id: workItemId, advance: "waiting", reason: waitReason, reasons: [waitReason] } };

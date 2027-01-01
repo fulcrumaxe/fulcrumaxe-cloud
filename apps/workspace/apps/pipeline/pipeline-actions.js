@@ -2578,15 +2578,16 @@ export function approveView(item, approver, liveRun = false, waiting = null, gat
 // for a few moments so a refusal that costs nothing reaches the sentence. An open pull request has no Close: the server says
 // so (`close_on_github`), and the card tells the person to close the pull request on GitHub.
 
-export const OPERATOR_LABELS = { check_again: "Run the check again", request_changes: "Request changes", build_again: "Build again", respec: "Re-spec", back_to_discussion: "Back to discussion", treat_as_feature: "Treat as a feature", close: "Close", reopen: "Reopen", retry_push: "Try the push again", open_pr: "Open the pull request again", remove_from_queue: "Remove from queue", queue_again: "Queue again" };
+export const OPERATOR_LABELS = { check_again: "Run the check again", request_changes: "Request changes", continue_review: "Continue the review", build_again: "Build again", respec: "Re-spec", back_to_discussion: "Back to discussion", treat_as_feature: "Treat as a feature", close: "Close", reopen: "Reopen", retry_push: "Try the push again", open_pr: "Open the pull request again", remove_from_queue: "Remove from queue", queue_again: "Queue again" };
 /** The order buttons are drawn in. An action the server lists that is not here is not drawn. */
-export const OPERATOR_ORDER = ["check_again", "request_changes", "build_again", "respec", "back_to_discussion", "treat_as_feature", "close", "reopen", "retry_push", "open_pr", "remove_from_queue", "queue_again"];
-const OPERATOR_TESTIDS = { check_again: "pl-op-check", request_changes: "pl-op-changes", build_again: "pl-op-build", respec: "pl-op-respec", back_to_discussion: "pl-op-back", treat_as_feature: "pl-op-feature", close: "pl-op-close", reopen: "pl-op-reopen", retry_push: "pl-op-retry-push", open_pr: "pl-op-open-pr", remove_from_queue: "pl-op-queue-remove", queue_again: "pl-op-queue-again" };
+export const OPERATOR_ORDER = ["check_again", "request_changes", "continue_review", "build_again","respec", "back_to_discussion", "treat_as_feature", "close", "reopen", "retry_push", "open_pr", "remove_from_queue", "queue_again"];
+const OPERATOR_TESTIDS = { check_again: "pl-op-check", request_changes: "pl-op-changes", continue_review: "pl-op-continue", build_again: "pl-op-build", respec: "pl-op-respec", back_to_discussion: "pl-op-back", treat_as_feature: "pl-op-feature", close: "pl-op-close", reopen: "pl-op-reopen", retry_push: "pl-op-retry-push", open_pr: "pl-op-open-pr", remove_from_queue: "pl-op-queue-remove", queue_again: "pl-op-queue-again" };
 
 const itemPath = (id) => "/api/v1/work-items/" + encodeURIComponent(id);
 export const OPERATOR_PATHS = {
   check_again: (id) => itemPath(id) + "/check-again",
   request_changes: (id) => itemPath(id) + "/request-changes",
+  continue_review: approvePath,
   build_again: approvePath,
   respec: (id) => itemPath(id) + "/respec",
   back_to_discussion: (id) => itemPath(id) + "/back-to-discussion",
@@ -2603,6 +2604,7 @@ export const OPERATOR_PATHS = {
 export const OPERATOR_NOTES = {
   check_again: "Run the check again runs only your repository's check, on the same commit, on your runner. No agent runs and nothing is changed or pushed.",
   request_changes: "Request changes sends your note to the agent that built this. It fixes the same pull request, then the reviewers check it again. It uses one of the item's fix rounds.",
+  continue_review: "Continue the review has the reviewers go on with the pull request that is already open. Anything they had asked to be fixed is fixed first. Nothing is built again.",
   build_again: "Build again starts a new build from the same Spec. An agent opens a fresh pull request, and the reviewers run on it.",
   respec: "Re-spec has the project manager read the repository and add the list of files this Spec allows. The Spec's text stays the same. Then Build again.",
   back_to_discussion: "Back to discussion asks the panel again and writes a new Spec. The new Spec replaces the old one.",
@@ -2620,6 +2622,7 @@ export const CLOSE_ON_GITHUB_NOTE = "To close this, close its pull request on Gi
 export const OPERATOR_STARTED = {
   check_again: "The check is queued on your runner. No agent runs and nothing is changed.",
   request_changes: "Sent. An agent is making your changes on the same pull request, and the reviewers check it again when it is done.",
+  continue_review: "Started. The reviewers are going on with the open pull request.",
   build_again: "Started. An agent is building this again from the same Spec, and the card moves when it opens a pull request.",
   respec: "Started. The project manager is adding the file list. A new Spec version appears when it is done; then press Build again.",
   back_to_discussion: "Sent back to the panel. The agents are discussing it again, and a new Spec follows when they are done.",

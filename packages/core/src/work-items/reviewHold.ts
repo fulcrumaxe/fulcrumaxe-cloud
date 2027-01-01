@@ -5,6 +5,7 @@
  * workflow's load all ask this one query, so they cannot disagree.
  */
 import type { PoolClient } from 'pg';
+import type { WorkItemTransitionReviewer } from './stages.js';
 import { HELD_UPDATE_CODES, REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED } from './baseSync.js';
 import { depsHostSql } from '../runActions/depsCause.js';
 
@@ -46,7 +47,44 @@ export async function readReviewHold(client: Pick<PoolClient, 'query'>, workItem
   if (code === UNVERIFIABLE_ESCALATION_CODE) return noCoverSentence(reasons) !== null;
   // A held update a person has since pushed: the review reads the change again.
   if (code !== null && HELD_UPDATE_CODES.includes(code)) return readHeldUpdateSent(client, workItemId);
-  return code === NO_VERDICT_ESCALATION_CODE || (code !== null && QUEUE_ESCALATION_CODES.includes(code)) || (code !== null && BRANCH_QUESTION_CODES.includes(code) && (await readBranchAnswerHold(client, workItemId)));
+  if (code === null) return (await readStoppedFrom(client, workItemId)) !== null;
+  return code === NO_VERDICT_ESCALATION_CODE ||(code !== null && QUEUE_ESCALATION_CODES.includes(code)) || (code !== null && BRANCH_QUESTION_CODES.includes(code) && (await readBranchAnswerHold(client, workItemId)));
+}
+
+/**
+ * A person's Stop took the item to Needs a person from a pull-request stage, so its own pull request is open and built: pressing on reviews it again (open findings
+ * lead to the fix round as usual) instead of refusing a second build. Derived from the move the Stop made; a later move or stop for another cause ends it. A branch
+ * a person has taken over is theirs, not the app's.
+ */
+export interface StoppedReview {
+  stage: 'pr_opened' | 'changes_requested' | 'review_passed';
+  /** The reviewer the move into that stage named (the two review stages name one, `pr_opened` none). */
+  reviewer: WorkItemTransitionReviewer | null;
+}
+
+async function readStoppedFrom(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<StoppedReview | null> {
+  const { rows } = await client.query<StoppedReview>(
+    `SELECT m.from_stage AS stage,
+            (SELECT r.reviewer FROM work_item_transitions r WHERE r.work_item_id = $1::uuid AND r.to_stage = m.from_stage AND r.reviewer IS NOT NULL ORDER BY r.at DESC, r.created_at DESC LIMIT 1) AS reviewer
+       FROM (SELECT t.account_id, t.from_stage, t.source_ref FROM work_item_transitions t
+                     WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human' ORDER BY t.at DESC, t.created_at DESC LIMIT 1) m
+       JOIN run_action_requests q ON q.account_id = m.account_id AND m.source_ref = 'run-action:' || q.id::text AND q.kind = 'cancel_work_item'
+      WHERE m.from_stage IN ('pr_opened', 'changes_requested', 'review_passed')
+        AND NOT EXISTS (SELECT 1 FROM plane_pushes p WHERE p.work_item_id = $1::uuid AND p.managed_by_person_at IS NOT NULL)`,
+    [workItemId],
+  );
+  return rows[0] ?? null;
+}
+
+/** The moves that put a stopped item back where Stop found it. Not a new round of anything: the fix-round count leaves them out. */
+export const STOP_RESUME_REF_PREFIX = 'stop-resume:';
+
+/**
+ * The stage a person's Stop took the item from, when that Stop is still what holds it at Needs a person; else null. Pressing on puts the item back there first: a
+ * review and its fix round work from that stage, and the verdicts already recorded for this head are not recorded (and so not moved on) a second time.
+ */
+export async function readStoppedReviewStage(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<StoppedReview | null> {
+  return (await readEscalation(client, workItemId)).code === null ? readStoppedFrom(client, workItemId) : null;
 }
 
 /** An update landed after the newest held-update escalation. Derived from the rows, so a later stop needs its own answer. */
