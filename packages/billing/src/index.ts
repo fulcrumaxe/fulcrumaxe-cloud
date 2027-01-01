@@ -105,6 +105,7 @@ export { checkPaymentLinks, PAYMENT_LINK_SELLS_PLAN, checkPlanPrices, planPriceR
 export { NO_REFUNDS_POLICY_VERSION } from './subscriptionSync.js';
 export { createPool, withPlatformOps } from './pg.js';
 export { createMachineLicenceCheckout, type MachineCheckoutInput, type MachineCheckoutResult } from './machines/checkout.js';
-export { machineLicenceOffer, type MachineLicenceKind, type MachineLicenceOffer } from './machines/settings.js';
+export { checkMachineCheckouts, type MachineCheckInput } from './machines/check.js';
+export { machineLicenceOffer,type MachineLicenceKind, type MachineLicenceOffer } from './machines/settings.js';
 // The plan source, re-exported read-only for the workspace's plan list (apps/web does not depend on @fx/spend).
 export { listPlans, enginePricePerMonthUsd, type Plan } from '@fx/spend';

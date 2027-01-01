@@ -107,7 +107,7 @@ const FAKE_PREFIX = "/api/_fake/";
 export const fakeSwitchedOn = (env: Readonly<Record<string, string | undefined>>): boolean => env.FX_MACHINE_PROVIDER_FAKE === "1" && env.FX_DEPLOY_KIND === "staging";
 
 /** The reconcile jobs that run in the machines profile; the rest of the tick's jobs serve parts that are not there. */
-export const MACHINES_RECONCILE_JOBS: readonly string[] = ["error_events_prune", "machine_prune", "machine_server_sweep", "account_purge"];
+export const MACHINES_RECONCILE_JOBS: readonly string[] = ["error_events_prune", "machine_prune", "machine_server_sweep", "machine_checkout_check","account_purge"];
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

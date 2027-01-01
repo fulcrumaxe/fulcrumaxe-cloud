@@ -110,6 +110,7 @@ describe('@fx/billing public export surface (security-review fix round 3, MUST 3
       'withPlatformOps',
       // D#6: buying a machine licence, and whether one is for sale. The licence itself is made by the webhook only.
       'createMachineLicenceCheckout',
+      'checkMachineCheckouts',
       'machineLicenceOffer',
       'listPlans', // the plan list, read from the plan data (D#536)
       'noRefundsCheckoutLine',

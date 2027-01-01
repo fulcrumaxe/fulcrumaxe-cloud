@@ -11,6 +11,7 @@ import type { PoolClient } from 'pg';
 import type Stripe from 'stripe';
 import { withPlatformOps } from '../pg.js';
 import type { StripeWebhookDeps, WebhookResponse } from '../webhook.js';
+import { markPending } from './settle.js';
 import { MACHINE_CHECKOUT_COLUMNS, fulfilMachineCheckout, lockPayment, noteOnce, type MachineCheckoutRow } from './fulfil.js';
 
 type LineItemsStripe = { checkout: { sessions: Pick<Stripe.Checkout.SessionsResource, 'listLineItems'> } };
@@ -27,6 +28,15 @@ export async function handleMachineLicenceEvent(event: Stripe.Event, deps: Strip
     case 'checkout.session.completed':
     case 'checkout.session.async_payment_succeeded':
       return paid(event.data.object as Stripe.Checkout.Session, deps);
+    case 'checkout.session.async_payment_failed': {
+      // The end of that session: it can't be paid again, and the next press may start a new one.
+      const { id } = event.data.object as Stripe.Checkout.Session;
+      const { rowCount } = await deps.platformOpsPool.query(
+        "UPDATE machine_checkouts SET ended_as = CASE WHEN licence_id IS NULL AND ended_as IS NULL THEN 'payment_failed' ELSE ended_as END WHERE session_id = $1",
+        [id],
+      );
+      return rowCount ? handled() : null;
+    }
     case 'charge.refunded': {
       const charge = event.data.object as Stripe.Charge;
       const intent = idOf(charge.payment_intent);
@@ -34,15 +44,19 @@ export async function handleMachineLicenceEvent(event: Stripe.Event, deps: Strip
       return charge.refunded === true ? takeBack(deps, intent, 'refund') : note(deps, intent, `machine_partial:${event.id}`, 'licence.partly_refunded');
     }
     case 'charge.dispute.created':
+    case 'charge.dispute.updated':
     case 'charge.dispute.closed': {
       const dispute = event.data.object as Stripe.Dispute;
       const intent = idOf(dispute.payment_intent);
       if (!intent || typeof dispute.id !== 'string') return null;
-      if (event.type === 'charge.dispute.created') return takeBack(deps, intent, 'dispute', { id: dispute.id, status: 'open' });
-      // `warning_closed`: an inquiry that ended without the money being taken.
-      if (dispute.status !== 'won' && dispute.status !== 'warning_closed') return takeBack(deps, intent, 'dispute', { id: dispute.id, status: 'lost' });
-      await deps.platformOpsPool.query(UPSERT_DISPUTE, [dispute.id, intent, 'won']);
-      return note(deps, intent, `machine_dispute_won:${dispute.id}`, 'licence.dispute_won');
+      // The status decides, not the event: a `warning_` one is an inquiry, where no money is taken. One that becomes a dispute arrives with another status, under the same id or a new one.
+      const status = String(dispute.status);
+      if (status.startsWith('warning_')) return note(deps, intent, `machine_inquiry:${dispute.id}`, 'licence.payment_inquiry');
+      if (status === 'won') {
+        await deps.platformOpsPool.query(UPSERT_DISPUTE, [dispute.id, intent, 'won']);
+        return note(deps, intent, `machine_dispute_won:${dispute.id}`, 'licence.dispute_won');
+      }
+      return takeBack(deps, intent, 'dispute', { id: dispute.id, status: status === 'lost' || event.type === 'charge.dispute.closed' ? 'lost' : 'open' });
     }
     default:
       return null;
@@ -54,7 +68,10 @@ async function paid(session: Stripe.Checkout.Session, deps: StripeWebhookDeps): 
   const { rows } = await deps.platformOpsPool.query<MachineCheckoutRow>(`SELECT ${MACHINE_CHECKOUT_COLUMNS} FROM machine_checkouts WHERE session_id = $1`, [session.id]);
   const row = rows[0];
   if (!row) return null; // not a licence purchase
-  if (session.payment_status !== 'paid') return unhandled('payment_not_confirmed');
+  if (session.payment_status !== 'paid') {
+    await markPending(deps.platformOpsPool, session.id);
+    return unhandled('payment_not_confirmed');
+  }
   if (session.client_reference_id !== row.account_id) return unhandled('account_mismatch');
   const intent = idOf(session.payment_intent);
   if (!intent) return unhandled('no_payment_intent');

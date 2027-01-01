@@ -31,6 +31,18 @@ export async function noteOnce(client: PoolClient, accountId: string, key: strin
   if (rows.length > 0) await client.query(`SELECT audit_write_system($1, 'stripe_webhook', $2, $3::jsonb)`, [accountId, action, JSON.stringify(payload)]);
 }
 
+/** Money that made no licence: the session has ended, and the case is kept (also past the account) until a person has dealt with it. */
+async function problem(client: PoolClient, row: MachineCheckoutRow, paymentIntentId: string, reason: 'reversed' | 'account_closed'): Promise<void> {
+  await client.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1', [row.session_id, reason]);
+  // A real payment takes the place of an `unreadable` case, also a resolved one, and is told again. Told a second time itself, it changes nothing.
+  await client.query(
+    `INSERT INTO machine_payment_problems AS p (session_id, account_id, payment_intent_id, reason) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (session_id) DO UPDATE SET reason = EXCLUDED.reason, payment_intent_id = EXCLUDED.payment_intent_id, created_at = now(), told_at = NULL, resolved_at = NULL
+     WHERE p.reason = 'unreadable'`,
+    [row.session_id, row.account_id, paymentIntentId, reason],
+  );
+}
+
 export async function fulfilMachineCheckout(client: PoolClient, sessionId: string, paymentIntentId: string): Promise<FulfilOutcome> {
   await lockPayment(client, paymentIntentId);
   const { rows } = await client.query<MachineCheckoutRow>(`SELECT ${MACHINE_CHECKOUT_COLUMNS} FROM machine_checkouts WHERE session_id = $1`, [sessionId]);
@@ -41,18 +53,21 @@ export async function fulfilMachineCheckout(client: PoolClient, sessionId: strin
   if (account.rows.length === 0) {
     // Money and no account to give the licence to: noted for a person, once.
     await noteOnce(client, row.account_id, `machine_unfulfilled:${sessionId}`, 'licence.payment_unfulfilled', { session_id: sessionId, reason: 'the account is closed', resolution: 'manual_refund_needed' });
+    await problem(client, row, paymentIntentId, 'account_closed');
     return 'account_closed';
   }
   const reversed = await client.query('SELECT 1 FROM machine_payment_reversals WHERE payment_intent_id = $1', [paymentIntentId]);
   if (reversed.rows.length > 0) {
     await client.query('UPDATE machine_checkouts SET payment_intent_id = $2 WHERE session_id = $1', [sessionId, paymentIntentId]);
     await noteOnce(client, row.account_id, `machine_reversed:${sessionId}`, 'licence.not_made_reversed', { session_id: sessionId });
+    await problem(client, row, paymentIntentId, 'reversed');
     return 'reversed';
   }
   const granted = await client.query<{ id: string }>(
     "SELECT machine_licence_grant($1, $2, $3, 1, 'checkout', $4, NULL, 'checkout', 'the payment arrived') AS id",
     [row.account_id, row.kind, row.people_included, sessionId],
   );
-  await client.query('UPDATE machine_checkouts SET payment_intent_id = $2, licence_id = $3 WHERE session_id = $1', [sessionId, paymentIntentId, granted.rows[0]!.id]);
+  await client.query('UPDATE machine_checkouts SET payment_intent_id = $2, licence_id = $3, ended_as = NULL WHERE session_id = $1', [sessionId, paymentIntentId, granted.rows[0]!.id]);
+  await client.query("DELETE FROM machine_payment_problems WHERE session_id = $1 AND reason = 'unreadable'", [sessionId]);
   return 'made';
 }

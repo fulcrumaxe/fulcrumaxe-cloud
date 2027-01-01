@@ -29,7 +29,7 @@ export interface StallNotice {
 
 /** The pluggable "ops alert" sink. One implementation exists today (a GitHub issue comment); an email sink is a later row. */
 export interface OpsAlertSink {
-  send(notice: { kind: StallNoticeKind | 'invariant'; text: string }): Promise<void>;
+  send(notice: { kind: StallNoticeKind | 'invariant' | 'payment'; text: string }): Promise<void>;
 }
 
 const WAITING: Record<string, string> = {

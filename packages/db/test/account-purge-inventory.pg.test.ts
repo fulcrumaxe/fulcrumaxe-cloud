@@ -14,7 +14,7 @@ import { seedAccount } from './helpers/seed.js';
  * stripe_webhook_events are the platform's own append-only security records (who at the platform looked at the account): the purge gets no DELETE on them and
  * no policy, and whether they are later erased or pseudonymised is a privacy-review call for the retention job.
  */
-const KEPT = ['accounts', 'audit_log', 'ledger', 'stripe_webhook_events', 'platform_audit', 'staff_audit_log', 'support_access_log', 'support_grants'];
+const KEPT = ['accounts', 'audit_log', 'ledger', 'stripe_webhook_events', 'platform_audit', 'staff_audit_log', 'support_access_log', 'support_grants', 'machine_payment_problems'];
 const SECURITY_RECORDS = ['platform_audit', 'staff_audit_log', 'support_access_log', 'support_grants'];
 /** Append-only claim evidence that a kept ledger row points at. The purge refuses an account that holds any of it (a decision for the privacy review). */
 const REFUSED = ['claim_attestations', 'claim_fundings', 'task_claims'];

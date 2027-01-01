@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the fake reads raw form-encoded nesting and JSON bodies field by field */
+import { randomBytes } from 'node:crypto';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { enginePricePerMonthUsd, planFor } from '@fx/spend';
@@ -136,6 +137,11 @@ export interface FakeSessionState {
   status: 'open' | 'complete' | 'expired';
   payment_status: 'paid' | 'unpaid';
   payment_intent: string | null;
+  /** The intent's own status, told only when a read expands it. A failed bank payment leaves it `requires_payment_method`. */
+  intent_status?: 'processing' | 'succeeded' | 'requires_payment_method' | 'canceled';
+  /** What became of the money: the charge's own `refunded`, and its disputes. */
+  refunded?: boolean;
+  disputes?: Array<{ id: string; status: string }>;
   /** The parameters the session was made with (`line_items`, `client_reference_id`, ...). */
   params: Record<string, string>;
 }
@@ -256,6 +262,10 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     const item = /^\/v1\/subscription_items\/(si_[A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'POST' && item) return writeItem(req, item[1]!);
     if (req.path === '/v1/checkout/sessions') return req.method === 'GET' ? { status: 200, body: { object: 'list', url: req.path, data: [], has_more: false } } : req.method === 'POST' ? createCheckoutSession(req) : err(405, 'invalid_request_error', 'Method not allowed.');
+    if (req.method === 'GET' && req.path === '/v1/disputes') {
+      const of = [...world.sessionStates.values()].find((s) => s.payment_intent === req.query.get('payment_intent'));
+      return { status: 200, body: { object: 'list', url: req.path, has_more: false, data: (of?.disputes ?? []).map((d) => ({ ...d, object: 'dispute', payment_intent: of!.payment_intent })) } };
+    }
     const session = /^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)(\/expire|\/line_items)?$/.exec(req.path);
     if (session) return oneSession(req, session[1]!, session[2] ?? '');
     // PH-3.4: the account read the health check makes. A restricted key never gets here: it is refused above, as a key with no account permission is.
@@ -416,7 +426,8 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
       return err(400, 'invalid_request_error', 'customer_update can only be used with an existing customer.', { param: 'customer_update' });
     }
     world.checkoutSessions.push(Object.fromEntries(params));
-    const id = `cs_test_${world.checkoutSessions.length}`;
+    // Unique across worlds: test files share one database, and other fixtures use `cs_test_1`.
+    const id = `cs_test_${randomBytes(4).toString('hex')}_${world.checkoutSessions.length}`;
     // Stripe takes an expiry from 30 minutes to 24 hours ahead.
     const expires = params.get('expires_at');
     if (expires !== null) {
@@ -432,7 +443,13 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     const state = world.sessionStates.get(id);
     if (!state) return err(404, 'invalid_request_error', `No such checkout.session: '${id}'`, { code: 'resource_missing', param: 'session' });
     const body = () => ({ id, object: 'checkout.session', status: state.status, payment_status: state.payment_status, payment_intent: state.payment_intent, client_reference_id: state.params.client_reference_id ?? null });
-    if (action === '' && req.method === 'GET') return { status: 200, body: body() };
+    if (action === '' && req.method === 'GET') {
+      const expand = req.query.get('expand[0]');
+      if (!state.payment_intent || (expand !== 'payment_intent' && expand !== 'payment_intent.latest_charge')) return { status: 200, body: body() };
+      const charge = { id: `ch_${state.payment_intent}`, object: 'charge', refunded: state.refunded ?? false, disputed: (state.disputes?.length ?? 0) > 0 };
+      const intent = { id: state.payment_intent, object: 'payment_intent', status: state.intent_status ?? (state.payment_status === 'paid' ? 'succeeded' : 'processing'), latest_charge: expand === 'payment_intent' ? charge.id : charge };
+      return { status: 200, body: { ...body(), payment_intent: intent } };
+    }
     if (action === '/expire' && req.method === 'POST') {
       if (state.status !== 'open') return err(400, 'invalid_request_error', 'Only Checkout Sessions with a status of open can be expired.');
       state.status = 'expired';
