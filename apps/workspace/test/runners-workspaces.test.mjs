@@ -1,7 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { WS_BILLED, WS_MAY_RUN, WS_PUBLIC_RISK, cardLines, createForm, formNodes, removeAnywayWords, removedWords, stuckDeleting, unreachedRefusal, unreachedRow, WS_ADDRESS_WAITING, WS_CERTIFICATE_WAIT, WS_NO_CERTIFICATE, WS_WHAT_TO_DO, addressWaiting } from "../apps/runners/runners-workspaces.js";
-import { isStuck, readServer, serverActions, serverLines } from "../apps/runners/runners-fleet.js";
+import { isStuck, readServer, readServerMore, serverActions, serverLines } from "../apps/runners/runners-fleet.js";
 
 /** D#6: the choice between a public address and private only, in the create dialog and on the card. */
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(Infinity).filter(Boolean) });
@@ -73,6 +73,18 @@ describe("remove it here anyway", () => {
     const linesAt = (s, min) => cardLines(s, Date.parse(at(min))).map((l) => l.text);
     expect(linesAt(waiting(), 10)).toEqual([WS_CERTIFICATE_WAIT]);
     expect(linesAt(waiting(), 180)).toEqual([WS_ADDRESS_WAITING]);
+    // A failed ask is said at once, with why, when it is asked again and until when the server waits. Only a refusal is called one, and "over" promises no further ask.
+    const wait = (why) => readServerMore({ status: "registering", address_wait: { why, next_at: at(90), ends_at: at(72 * 60) } }).addressWait;
+    const said = (why, min = 1) => linesAt(waiting({ addressWait: wait(why) }), min).join(" ");
+    expect(said("refused")).toContain("Cloudflare refused the last request");
+    expect(said("no_answer")).toContain("didn't answer");
+    expect(said("no_answer")).not.toContain("refused");
+    expect(said("limit")).toContain("all the certificate orders it may in a day");
+    for (const why of ["refused", "no_answer", "limit"]) expect(said(why), why).toMatch(/ask again by ourselves at \w{3}[ ,]+\d\d:\d\d [AP]M\. The server waits until \w{3}/);
+    expect(said("refused", 100)).toContain("ask again by ourselves in a few minutes");
+    expect(said("over")).toContain("before this server stops waiting");
+    expect(said("over")).not.toContain("by ourselves");
+    expect("addressWait" in readServerMore({ status: "registering", address_wait: { why: "other", next_at: at(1), ends_at: at(2) } })).toBe(false);
     expect([addressWaiting(waiting(), Date.parse(at(19))), addressWaiting(waiting(), Date.parse(at(20)))]).toEqual([false, true]);
     expect(serverActions(waiting(), { stuck: true, isAdmin: true, waiting: true }).map((a) => a.label)).toEqual(["Try again", "Cancel and delete"]);
     // After the wait the hour counts from the last step.

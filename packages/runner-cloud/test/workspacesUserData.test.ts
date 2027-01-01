@@ -139,11 +139,11 @@ describe("the first-start script of a Workspaces server", () => {
       expect(out.reports.at(-1)).toBe("ws-done started");
     });
 
-    it("gives up after a day with the address step named, without setting up or opening the tunnel", () => {
+    it("gives up after three days with the address step named, without setting up or opening the tunnel", () => {
       const c = config({ network });
-      expect(scriptOf(c)).toContain("SECONDS + 86400");
+      expect(scriptOf(c)).toContain("SECONDS + 259200");
       // The day is shortened to nothing; everything else is the script as made.
-      const out = run("editor-never", { network }, (t) => t.replace("SECONDS + 86400", "SECONDS + 0"));
+      const out = run("editor-never", { network }, (t) => t.replace("SECONDS + 259200", "SECONDS + 0"));
       expect(out.code, out.calls).toBe(1);
       expect(out.reports.at(-1)).toBe("ws-address failed");
       expect(out.calls).not.toContain("setup --answers");

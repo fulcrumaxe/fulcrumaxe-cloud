@@ -35,7 +35,7 @@ import {
 /** The stages, in order. The last is reported when Workspaces answers over https and the kit's `check` is clean. */
 export const WORKSPACES_STAGE_NAMES = ["ws-kit", "ws-tools", "ws-network", "ws-address", "ws-setup", "ws-check", "ws-done"] as const;
 /** How long a server with a public address looks for its certificate before the step fails. */
-const ADDRESS_WAIT_SECONDS = 24 * 60 * 60;
+const ADDRESS_WAIT_SECONDS = 72 * 60 * 60;
 export const TAILSCALE_KEY_FILE = "/root/.fx-tailscale-key";
 export const WORKSPACES_ANSWERS_FILE = "/root/workspaces-answers.json";
 /** Where the fetched kit is unpacked; setup moves it to WORKSPACES_KIT_PLACE. */

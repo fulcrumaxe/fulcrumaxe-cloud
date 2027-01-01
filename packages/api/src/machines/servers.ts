@@ -7,7 +7,8 @@ import { hetznerFakeOptions } from "./hetznerFake.js";
 import { scalewayFakeOptions } from "./scalewayFake.js";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { publicAddressAccountFull, publicAddressDailyLimit, publicAddressLimits, PUBLIC_ADDRESS_FULL_MESSAGE, WORKSPACES_MIN_MEMORY_GB,WORKSPACES_NOTICE, getsWorkspaces, requireEntitledToServer, requireWorkspacesCreate, tunnelSettings, type NetworkKind, type WorkspacesInput } from "./workspaces.js";
-import { TunnelError, certificateRoom, hostsOf, makeTunnel,netName, orderCertificate, removeTunnel, tunnelHome, tunnelNames, type TunnelConfig, type TunnelHome } from "./tunnel.js";
+import { addressNext, orderTimesToday, recordOrders } from "./addressCount.js";
+import { TunnelError, certificateRoom, hostsOf, makeTunnel,netName, orderCertificate, refusesOrder, removeTunnel,tunnelHome, tunnelNames, type TunnelConfig, type TunnelHome } from "./tunnel.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, withScalewayCredential, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, newBootReportSecret, removeProjectsOnRunner, renderUserData, renderWorkspacesUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
@@ -97,6 +98,8 @@ export interface ServerView {
   network?: NetworkKind;
   /** D#6: a public address server's address. Absent otherwise. */
   address?: string;
+  /** D#6: only while a server waits for its certificate after a failed ask: what holds it, when it is asked again, and until when the server waits. */
+  address_wait?: { why: "refused" | "no_answer" | "limit" | "over"; next_at: string; ends_at: string };
   /** D#845 ON-26: the stop or start that is still open on this server (its job), or null. Derived on each read from the unfinished job, never stamped. `failed_step` is set while the job waits for Retry or Cancel. */
   job: ParkJobView | null;
   /** FU-471: the last setup step the server's boot script reported (the closed stage name, `started` or `failed`, and the fixed error word of a failure), or null before its first report. `stalled` is derived on each read, never stamped. */
@@ -161,6 +164,8 @@ export const machineServerDeps: {
   /** D#6, test seams: Cloudflare's API, and the look at a public address from outside. Absent (production): the real `fetch`. */
   cloudflareFetch?: typeof fetch;
   publicFetch?: typeof fetch;
+  /** D#6, test seam: how long a caller waits for a server's address lock. */
+  addressLockWaitMs?: number;
   /** MC-7: how long a delete waits between two looks at Hetzner's delete action. */
   actionWaitMs?: number;
 } = {
@@ -221,6 +226,8 @@ export function toApiError(e: unknown): unknown {
   // Cloudflare's words are never passed on.
   if (e instanceof TunnelError && e.code === "elsewhere") return new ApiError(409, "public_address_elsewhere", "This server's public address was made in a Cloudflare account or zone that the settings no longer lead to. Whoever runs this site has to set them back or, if that account or zone is gone, write its names off");
   if (e instanceof TunnelError && e.code === "unnamed") return new ApiError(409, "public_address_unnamed", "This server's public address was stored without its names, so it can't be removed from here. Whoever runs this site has to remove its records and tunnel in Cloudflare and write the names off, then press Delete");
+  if (e instanceof TunnelError && e.code === "bare") return new ApiError(503, "address_no_certificate", "The earlier certificate was removed and no new one could be ordered, so this server has none right now");
+  if (e instanceof TunnelError && e.code === "stuck") return new ApiError(503, "address_old_certificates", "Cloudflare hasn't let the earlier certificates be removed, so no new one was asked for");
   if (e instanceof TunnelError) return new ApiError(503, "public_address_failed","The public address couldn't be made or removed. Try again in a minute");
   if (!(e instanceof HetznerError)) return e;
   if (e.extra.hetznerCode === "protected") return new ApiError(409, "hetzner_protected", "Hetzner shows delete protection on this, so it can't be deleted. Turn protection off in the Hetzner Console, then try again");
@@ -339,6 +346,7 @@ interface Row {
   runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null;
   boot_stage: string | null; boot_stage_status: "started" | "failed" | null; boot_error_class: "stage_failed" | null; boot_stage_at: Date | null; boot_stalled: boolean;
   net_kind: NetworkKind | null; net_domain: string | null; net_hosts: string[] | null; net_gone_at: Date | null; provider_server_id: string | null; remove_offered: boolean;
+  address_failures: number; address_failed_at: Date | null; address_failure: "refused" | "no_answer" | null;
 }
 const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS public_ipv4, failure_code, price_hourly_gross::text, price_monthly_gross::text, ipv4_monthly_gross::text, currency,
   (SELECT r.model_auth_present FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS claude_signed_in,
@@ -348,6 +356,7 @@ const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS p
   runner_id, status_at, (kept_at IS NOT NULL) AS kept, (SELECT r.last_seen_at FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS last_seen_at,
   (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id,
   boot_stage, boot_stage_status, boot_error_class, boot_stage_at, net_kind, net_domain, net_hosts, net_gone_at,provider_server_id::text AS provider_server_id,
+  CASE WHEN net_gone_at IS NULL AND boot_stage = 'ws-address' AND status IN ('creating', 'booting', 'installing', 'registering') THEN address_failures ELSE 0 END AS address_failures, address_failed_at, address_failure,
   COALESCE(delete_refused_since < now() - make_interval(hours => ${DELETE_REFUSAL_LASTS_HOURS}) AND delete_refused_last >= now() - make_interval(mins => ${DELETE_REFUSAL_FRESH_MINUTES}), false) AS remove_offered,
   -- A Workspaces step may rightly take most of the hour; its own limit is what fails it.
   COALESCE(boot_stage_status = 'started' AND boot_stage NOT LIKE 'ws-%' AND boot_stage_at < now() - interval '${BOOT_STALL_MINUTES} minutes' AND status IN ('creating', 'booting', 'installing', 'registering'), false) AS boot_stalled`;
@@ -386,6 +395,16 @@ export function tunnelConfigFor(netDomain: string): TunnelConfig {
 async function present(ctx: ServerCtx, rows: Row[]): Promise<ServerView[]> {
   const views = rows.map(viewOf);
   const { accountId, userId, role } = ctx.principal;
+  // D#6: a server whose last certificate ask failed says why, when it is asked again, and until when the server waits. Derived on each read.
+  if (rows.some((r) => r.address_failures > 0)) {
+    const orders = await withTenant(ctx.pool, accountId, userId, (c) => orderTimesToday(c, accountId));
+    rows.forEach((r, i) => {
+      if (r.address_failures <= 0) return;
+      const next = addressNext({ failures: r.address_failures, failedAt: r.address_failed_at, createdAt: r.created_at }, orders, publicAddressLimits().orders);
+      const why = next.at >= next.ends ? "over" : next.limited ? "limit" : (r.address_failure ?? "no_answer");
+      views[i]!.address_wait = { why, next_at: next.at.toISOString(), ends_at: next.ends.toISOString() };
+    });
+  }
   if (role !== "owner" && role !== "admin") return views;
   const runnerIds = rows.flatMap((r) => (r.runner_id === null ? [] : [r.runner_id]));
   const by = new Map<string, Array<{ repo_id: string; name: string }>>();
@@ -456,23 +475,37 @@ const REFUSED = new Set<HetznerCode>(["unauthorized", "forbidden", "resource_lim
 /** How long the undo waits for a server's delete to finish before the firewall (Hetzner refuses a firewall that is still applied to a server being deleted). */
 const DELETE_WAIT_MS = 60_000;
 
+/** How long a caller waits for another to finish with a server's address before it is told to try again. A waiting caller holds a database connection, so the wait is short. */
+export const ADDRESS_LOCK_WAIT_MS = 5_000;
+const addressBusy = () => new ApiError(409, "address_busy", "This server's public address is being changed right now. Try again in a moment");
+
 /**
  * One server's address is changed by one caller at a time. Delete, the sweep, the undo of a create and the ordering of a certificate would otherwise cross, and a certificate ordered while the
- * names go stays for good. The transaction that holds the lock does the database work too, so no second connection is needed while it is held.
+ * names go stays for good. The transaction that holds the lock does the database work too, so no second connection is needed while it is held. `waitMs` 0 does not wait at all.
  */
-export function withAddressLock<T>(ctx: ServerCtx, serverId: string, work: (c: import("pg").PoolClient) => Promise<T>): Promise<T> {
+export function withAddressLock<T>(ctx: ServerCtx, serverId: string, work: (c: import("pg").PoolClient) => Promise<T>, waitMs: number = machineServerDeps.addressLockWaitMs ?? ADDRESS_LOCK_WAIT_MS): Promise<T> {
   return withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (c) => {
-    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`machine-server-address:${serverId}`]);
+    const key = `machine-server-address:${serverId}`;
+    if (waitMs <= 0) {
+      const { rows } = await c.query<{ got: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS got", [key]);
+      if (rows[0]?.got !== true) throw addressBusy();
+    } else {
+      await c.query("SELECT set_config('lock_timeout', $1, true)", [String(Math.ceil(waitMs))]);
+      await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]).catch((e: unknown) => {
+        throw (e as { code?: string }).code === "55P03" ? addressBusy() : e;
+      });
+      await c.query("SET LOCAL lock_timeout TO DEFAULT");
+    }
     return work(c);
   });
 }
 
 /** Removes one server's public names and marks its row, under the lock. */
-export async function removeNames(ctx: ServerCtx, serverId: string, netDomain: string, home: TunnelHome | null): Promise<void> {
+export async function removeNames(ctx: ServerCtx, serverId: string, netDomain: string, home: TunnelHome | null, waitMs?: number): Promise<void> {
   await withAddressLock(ctx, serverId, async (c) => {
     await removeTunnel(tunnelConfigFor(netDomain), serverId, home, machineServerDeps.cloudflareFetch);
     await c.query("UPDATE managed_servers SET net_gone_at = now() WHERE account_id = $1 AND id = $2", [ctx.principal.accountId, serverId]);
-  });
+  }, waitMs);
 }
 
 /**
@@ -675,11 +708,16 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         if (tunnel !== null) {
           // This account's own share first. One create per account runs at a time (the lock above), so the count holds until the row is written.
           const limits = publicAddressLimits();
-          const had = await withTenant(ctx.pool, accountId, userId, async (cl) => (await cl.query<{ live: number; today: number }>(
-            `SELECT count(*) FILTER (WHERE status <> 'deleted' AND net_gone_at IS NULL)::int AS live, count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS today
-               FROM managed_servers WHERE account_id = $1 AND net_domain IS NOT NULL`, [accountId])).rows[0]!);
+          const had = await withTenant(ctx.pool, accountId, userId, async (cl) => ({
+            ...(await cl.query<{ live: number; today: number }>(
+              `SELECT count(*) FILTER (WHERE status <> 'deleted' AND net_gone_at IS NULL)::int AS live, count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS today
+                 FROM managed_servers WHERE account_id = $1 AND net_domain IS NOT NULL`, [accountId])).rows[0]!,
+            orders: (await orderTimesToday(cl, accountId)).length,
+          }));
           if (had.live >= limits.live) throw new ApiError(409, "public_address_account_full", publicAddressAccountFull(limits.live));
           if (had.today >= limits.perDay) throw new ApiError(409, "public_address_daily_limit", publicAddressDailyLimit(limits.perDay));
+          // A new server's first certificate is an order too, and refused ones stay counted after their server is gone.
+          if (had.orders >= limits.orders) throw new ApiError(409, "public_address_daily_limit", "This account has sent as many certificate orders as it may in a day. Try again later, or choose Private only.");
         }
         if (tunnel !== null && !(await certificateRoom(tunnel, machineServerDeps.cloudflareFetch).catch((e: unknown) => { reportCertificate(e, "/api/v1/machine-servers"); throw e; }))) {
           reportError(new Error("public address refused: the zone holds its limit of certificates"), { stage: "machine_server.public_address_full", route: "/api/v1/machine-servers" });
@@ -753,12 +791,23 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         // The certificate last, now that there is a server to wait for it. Refused, everything made so far is taken back.
         if (tunnel !== null) {
           await checkpoint("certificate");
-          await withAddressLock(ctx, serverId, async (cl) => {
+          const refused = await withAddressLock(ctx, serverId, async (cl) => {
             // A delete that got in first has removed the names, or is about to: no certificate for them.
             const { rowCount } = await cl.query("SELECT 1 FROM managed_servers WHERE account_id = $1 AND id = $2 AND status = 'creating' AND net_gone_at IS NULL", [accountId, serverId]);
             if (rowCount !== 1) throw new Error("the server's row is gone or is no longer being created");
-            await orderCertificate(tunnel, serverId, home!, machineServerDeps.cloudflareFetch).catch((e: unknown) => { reportCertificate(e, "/api/v1/machine-servers"); throw e; });
+            try {
+              await orderCertificate(tunnel, serverId, home!, machineServerDeps.cloudflareFetch);
+            } catch (e) {
+              reportCertificate(e, "/api/v1/machine-servers");
+              // A refused order was sent: it is written down and committed before the create is undone.
+              if (!refusesOrder(e)) throw e;
+              await recordOrders(cl, accountId, serverId, 1);
+              return { error: e };
+            }
+            await recordOrders(cl, accountId, serverId, 1);
+            return null;
           });
+          if (refused !== null) throw refused.error;
         }
         // 6. The IP the token is bound to, and the audit row, together: either both are there or neither is and the whole create is undone.
         await checkpoint("finalize");

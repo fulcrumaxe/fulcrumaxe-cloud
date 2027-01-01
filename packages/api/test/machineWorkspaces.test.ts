@@ -10,7 +10,7 @@ import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
 import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
-import { advanceServer, sweepOrphans } from '../src/machines/lifecycle.js';
+import { advanceServer, deleteManagedServer, sweepOrphans } from '../src/machines/lifecycle.js';
 import { machineServerDeps } from '../src/machines/servers.js';
 import { accountDeps } from '../src/routes/account.js';
 import { PUBLIC_ADDRESS_KITS, publicAddressRefusal, sharesOurSite, workspacesSource } from '../src/machines/workspaces.js';
@@ -690,7 +690,7 @@ describe('machine servers that get Workspaces', () => {
 
     const retry = async (who: Who, id: string) => answer(await call(who, 'POST', `/${id}/address-retry`));
 
-    it('keeps a server that waits for its certificate for a day, and lets it ask again without a new server', async () => {
+    it('keeps a server that waits for its certificate for three days, and lets it ask again without a new server', async () => {
       const { who, id, sha } = await madePublic();
       expect(await retry(who, id)).toEqual([409, 'address_not_waiting']);
       await report(sha, 'ws-address');
@@ -710,7 +710,7 @@ describe('machine servers that get Workspaces', () => {
       expect(await retry(who, id)).toEqual([409, 'address_retry_soon']);
       expect(orders()).toBe(2);
 
-      await age(id, 24 * 60 + 1);
+      await age(id, 72 * 60 + 1);
       expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'failed' });
       expect((await row(id)).failure_code).toBe('workspaces_unreachable');
       expect(await retry(who, id)).toEqual([409, 'address_not_waiting']);
@@ -736,17 +736,254 @@ describe('machine servers that get Workspaces', () => {
       expect(await retry(who, id)).toEqual([409, 'address_not_waiting']);
     });
 
-    it('keeps the old certificate when a new order is refused, and lets the person ask again at once', async () => {
-      const { who, id, sha } = await madePublic();
-      await report(sha, 'ws-address');
+    const refusal = async (id: string) => (await admin.query('SELECT address_failures AS n FROM managed_servers WHERE id = $1', [id])).rows[0].n as number;
+    /** As if the last failed ask was this long ago. */
+    const sinceRefused = (id: string, minutes: number) => admin.query(`UPDATE managed_servers SET address_failed_at = now() - make_interval(mins => $2) WHERE id = $1`, [id, minutes]);
+    const shown = async (who: Who, id: string) => ((await (await call(who, 'GET', '')).json()) as { servers: Array<{ id: string; address_wait?: { why: string; next_at: string; ends_at: string } }> }).servers.find((s) => s.id === id)!.address_wait?.why;
+    /** The certificate orders counted against an account. */
+    const counted = async (who: Who) => (await admin.query('SELECT COALESCE(sum(cardinality(address_order_times)), 0)::int AS n FROM managed_servers WHERE account_id = $1', [who.accountId])).rows[0].n as number;
+    /** As if the account's orders were this many hours older. */
+    const olderOrders = (who: Who, hours: number) => admin.query(`UPDATE managed_servers SET address_order_times = ARRAY(SELECT t - make_interval(hours => $2) FROM unnest(address_order_times) AS t) WHERE account_id = $1`, [who.accountId, hours]);
+    /** As if the half hour after an accepted order was over. */
+    const halfHourOver = (id: string) => admin.query('UPDATE managed_servers SET address_retry_at = NULL WHERE id = $1', [id]);
+    async function waiting() {
+      const made = await madePublic();
+      await report(made.sha, 'ws-address');
+      return made;
+    }
+
+    it('keeps the old certificate when a new order gets no answer, and waits longer after each refusal before it asks again', async () => {
+      const { who, id } = await waiting();
       const first = [...cf.packs.keys()];
       cf.state.failOn = 'certificate_packs/order';
       expect(await retry(who, id)).toEqual([503, 'public_address_failed']);
       expect([...cf.packs.keys()]).toEqual(first);
+      expect(await shown(who, id)).toBe('no_answer');
+      expect(await retry(who, id)).toEqual([409, 'address_refused_wait']);
+      await sinceRefused(id, 6);
+      expect(await retry(who, id)).toEqual([503, 'public_address_failed']);
+      expect(await refusal(id)).toBe(2);
+      // The second wait is twice the first.
+      await sinceRefused(id, 6);
+      expect(await retry(who, id)).toEqual([409, 'address_refused_wait']);
+      expect(orders()).toBe(3);
       cf.state.failOn = '';
+      await sinceRefused(id, 11);
+      expect((await call(who, 'POST', `/${id}/address-retry`)).status).toBe(200);
+      expect([await refusal(id), await shown(who, id), cf.packs.size]).toEqual([0, undefined, 1]);
+      expect([...cf.packs.keys()]).not.toEqual(first);
+    });
+
+    it('removes a pending certificate that stands in the way of a new one, and orders again', async () => {
+      const { who, id } = await waiting();
+      const first = [...cf.packs.keys()];
+      cf.state.oneEachName = true;
+      const [res, logged] = await logging(async () => call(who, 'POST', `/${id}/address-retry`));
+      expect([res.status, await res.json()]).toEqual([200, { id, certificate: 'ordered' }]);
+      expect([orders(), cf.packs.size, await refusal(id)]).toEqual([3, 1, 0]);
+      expect([...cf.packs.keys()]).not.toEqual(first);
+      expect(logged).not.toContain('machine_server.certificate');
+    });
+
+    it('says there is no certificate when the order after that removal is refused too, and the worker orders one after the wait', async () => {
+      const { who, id } = await waiting();
+      cf.state.refuseOrders = 2;
+      expect(await retry(who, id)).toEqual([503, 'address_no_certificate']);
+      expect([cf.packs.size, await refusal(id), await shown(who, id), await counted(who)]).toEqual([0, 1, 'refused', 3]);
+      // Not before the wait is over.
+      await advanceServer(ctx(who), id);
+      expect(orders()).toBe(3);
+      await sinceRefused(id, 6);
+      await advanceServer(ctx(who), id);
+      expect([orders(), cf.packs.size, await refusal(id), await shown(who, id)]).toEqual([4, 1, 0, undefined]);
+      // And never on its own when nothing was refused.
+      await advanceServer(ctx(who), id);
+      expect(orders()).toBe(4);
+    });
+
+    it('leaves the certificate alone when the token may not order one', async () => {
+      const { who, id } = await waiting();
+      const first = [...cf.packs.keys()];
+      cf.state.forbidOn = 'certificate_packs/order';
+      expect(await retry(who, id)).toEqual([503, 'public_address_failed']);
+      expect([...cf.packs.keys()]).toEqual(first);
+    });
+
+    it('orders nothing more while Cloudflare will not let go of earlier certificates, so no pile grows', async () => {
+      const { who, id } = await waiting();
+      cf.state.forbidOn = 'DELETE /zones/z1/ssl';
+      // One earlier certificate may stay beside a new one.
+      expect((await call(who, 'POST', `/${id}/address-retry`)).status).toBe(200);
+      expect(cf.packs.size).toBe(2);
+      await admin.query('UPDATE managed_servers SET address_retry_at = NULL WHERE id = $1', [id]);
+      expect(await retry(who, id)).toEqual([503, 'address_old_certificates']);
+      expect([orders(), cf.packs.size, await refusal(id), await counted(who), await shown(who, id)]).toEqual([2, 2, 1, 2, 'no_answer']);
+      // Once deletes work again the way is open.
+      cf.state.forbidOn = '';
+      await sinceRefused(id, 6);
       expect((await call(who, 'POST', `/${id}/address-retry`)).status).toBe(200);
       expect(cf.packs.size).toBe(1);
-      expect([...cf.packs.keys()]).not.toEqual(first);
+    });
+
+    it('counts nothing while every certificate call fails for an hour, and the address then comes without a press', async () => {
+      const { who, id, sha } = await waiting();
+      cf.packs.clear();
+      cf.state.failOn = 'certificate_packs';
+      expect(await retry(who, id)).toEqual([503, 'public_address_failed']);
+      // Each look comes after the wait: an hour and more of an outage, with the list itself failing.
+      for (let i = 0; i < 8; i++) {
+        await sinceRefused(id, 250);
+        await advanceServer(ctx(who), id);
+      }
+      // A rate limit, a token without the right and an order that gets no answer are not counted either.
+      for (const [failOn, forbidOn] of [['', 'certificate_packs'], ['certificate_packs/order', '']] as const) {
+        Object.assign(cf.state, { failOn, forbidOn });
+        await sinceRefused(id, 250);
+        await advanceServer(ctx(who), id);
+      }
+      expect([await refusal(id), await counted(who), await shown(who, id)]).toEqual([11, 1, 'no_answer']);
+      Object.assign(cf.state, { failOn: '', forbidOn: '' });
+      await sinceRefused(id, 250);
+      await advanceServer(ctx(who), id);
+      expect([cf.packs.size, await refusal(id), await counted(who)]).toEqual([1, 0, 2]);
+      answers = 200;
+      await report(sha, 'ws-done');
+      expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'ready' });
+    });
+
+    it('counts accepted orders into the account’s ten a day, far from what one server with one renewal uses', async () => {
+      const { who, id } = await waiting();
+      for (let i = 0; i < 9; i++) {
+        await halfHourOver(id);
+        expect((await call(who, 'POST', `/${id}/address-retry`)).status).toBe(200);
+        // One order and one renewal: eight to go.
+        if (i === 0) expect(await counted(who)).toBe(2);
+      }
+      await halfHourOver(id);
+      expect(await retry(who, id)).toEqual([409, 'address_refused_limit']);
+      expect([orders(), await counted(who)]).toEqual([10, 10]);
+    });
+
+    it('lets four servers of the day and one refusal pass: new servers and orders are two numbers', async () => {
+      const who = await owner();
+      for (let i = 0; i < 4; i++) {
+        const made = await create(who, { workspaces: asked });
+        expect(made.status, made.text).toBe(201);
+        if (i < 3) expect((await call(who, 'DELETE', `/${made.body.id}`)).status).toBe(200);
+      }
+      const { id } = (await admin.query("SELECT id FROM managed_servers WHERE account_id = $1 AND status <> 'deleted'", [who.accountId])).rows[0] as { id: string };
+      await report((await row(id)).boot_report_sha256 as string, 'ws-address');
+      cf.state.failOn = 'certificate_packs/order';
+      expect(await retry(who, id)).toEqual([503, 'public_address_failed']);
+      cf.state.failOn = '';
+      await sinceRefused(id, 6);
+      expect((await call(who, 'POST', `/${id}/address-retry`)).status).toBe(200);
+    });
+
+    it('keeps a server waiting when the ten are used up, asks again once the day has passed, and removing the server resets nothing', async () => {
+      const { who, id } = await waiting();
+      cf.state.refuseOrders = 1000;
+      // The create, then the refused order and the one after the old certificate's removal, then seven more.
+      for (let i = 0; i < 8; i++) {
+        await sinceRefused(id, 250);
+        const [status] = await retry(who, id);
+        expect(status).toBe(503);
+      }
+      expect(await counted(who)).toBe(10);
+      await sinceRefused(id, 250);
+      expect(await retry(who, id)).toEqual([409, 'address_refused_limit']);
+      expect(await shown(who, id)).toBe('limit');
+      const sent = orders();
+      // Past the first day it is still waiting.
+      await age(id, 25 * 60);
+      await stepAge(id, 25 * 60);
+      expect((await advanceServer(ctx(who), id)).final).toBe(false);
+      expect(orders()).toBe(sent);
+      cf.state.refuseOrders = 0;
+      await olderOrders(who, 25);
+      await advanceServer(ctx(who), id);
+      expect([orders(), cf.packs.size, await refusal(id)]).toEqual([sent + 1, 1, 0]);
+
+      // With the number used up (one here), removing the server resets nothing.
+      process.env.FX_TUNNEL_ORDERS_PER_DAY = '1';
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      const again = await create(who, { workspaces: asked });
+      expect([again.status, again.body.error.code]).toEqual([409, 'public_address_daily_limit']);
+      await olderOrders(who, 25);
+      expect((await create(who, { workspaces: asked })).status).toBe(201);
+      delete process.env.FX_TUNNEL_ORDERS_PER_DAY;
+    });
+
+    it('never says “later” about a server that will have stopped waiting by then', async () => {
+      const { who, id } = await waiting();
+      cf.state.refuseOrders = 1000;
+      for (let i = 0; i < 8; i++) {
+        await sinceRefused(id, 250);
+        await retry(who, id);
+      }
+      await age(id, 60 * 60);
+      await sinceRefused(id, 250);
+      expect(await shown(who, id)).toBe('over');
+      expect(await retry(who, id)).toEqual([409, 'address_no_more']);
+      await age(id, 72 * 60 + 1);
+      expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'failed' });
+    });
+
+    it('never deletes a certificate that has become active since the list was read', async () => {
+      for (const oneEachName of [true, false]) {
+        const { who, id } = await waiting();
+        const first = [...cf.packs.keys()];
+        cf.state.oneEachName = oneEachName;
+        // The earlier certificate turns active while the new order is on its way: refused in one case, taken in the other.
+        machineServerDeps.cloudflareFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+          const res = await cf.fetchImpl(url as string, init);
+          if (String(url).endsWith('certificate_packs/order')) for (const k of first) cf.packs.get(k)!.status = 'active';
+          return res;
+        }) as typeof fetch;
+        const res = await call(who, 'POST', `/${id}/address-retry`);
+        expect([res.status, ((await res.json()) as { certificate: string }).certificate]).toEqual([200, oneEachName ? 'there' : 'ordered']);
+        expect(cf.packs.has(first[0]!)).toBe(true);
+        machineServerDeps.cloudflareFetch = cf.fetchImpl;
+        expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+        gone();
+      }
+    });
+
+    it('a queued delete waits for the server’s address longer than a press does', async () => {
+      const { who, id } = await waiting();
+      const holder = await adminPool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`machine-server-address:${id}`]);
+        const queued = deleteManagedServer(ctx(who), id, { removeProjects: false, fromRun: true });
+        await new Promise((r) => setTimeout(r, 6_500));
+        await holder.query('ROLLBACK');
+        expect(await queued).toMatchObject({ status: 'deleted' });
+      } finally {
+        holder.release();
+      }
+      gone();
+    }, 20_000);
+
+    it('answers at once, or after a short wait, while another caller holds the server’s address', async () => {
+      const { who, id } = await waiting();
+      machineServerDeps.addressLockWaitMs = 200;
+      const holder = await adminPool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`machine-server-address:${id}`]);
+        expect(await retry(who, id)).toEqual([409, 'address_busy']);
+        const started = Date.now();
+        expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([409, 'address_busy']);
+        expect(Date.now() - started).toBeLessThan(5_000);
+        expect(orders()).toBe(1);
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+        delete machineServerDeps.addressLockWaitMs;
+      }
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      gone();
     });
 
     it('lets an operator write off a row that holds no names, after which Delete finishes', async () => {
@@ -760,13 +997,13 @@ describe('machine servers that get Workspaces', () => {
       expect(await off(true)).toEqual([]);
     });
 
-    it('gives up a public server at 26 hours however recently it reported', async () => {
+    it('gives up a public server at 74 hours however recently it reported', async () => {
       const { who, id, sha } = await madePublic();
       await report(sha, 'ws-setup');
-      await age(id, 25 * 60);
+      await age(id, 73 * 60);
       await stepAge(id, 1);
       expect((await advanceServer(ctx(who), id)).final).toBe(false);
-      await age(id, 26 * 60 + 1);
+      await age(id, 74 * 60 + 1);
       expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'failed' });
     });
 

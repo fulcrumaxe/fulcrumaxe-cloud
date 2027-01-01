@@ -5,10 +5,11 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { ApiError } from "../errors.js";
-import { ADDRESS_RETRY_MINUTES, ADDRESS_WAIT_SECONDS, WORKSPACES_TIMEOUT_SECONDS, getsWorkspaces } from "./workspaces.js";
+import { ADDRESS_RETRY_MINUTES, ADDRESS_WAIT_SECONDS, WORKSPACES_TIMEOUT_SECONDS, getsWorkspaces, publicAddressLimits } from "./workspaces.js";
+import { addressNext, orderTimesToday, recordOrders } from "./addressCount.js";
 import { PUBLIC_MAX_AGE_SECONDS } from "./publicMaxAge.js";
 import { DELETE_REFUSAL_FRESH_MINUTES, DELETE_REFUSAL_GAP_HOURS, DELETE_REFUSAL_LASTS_HOURS,machineServerDeps, removeNames, reportCertificate, toApiError, tunnelConfigFor, withAddressLock, withHetznerClient,withHetznerServerClient, type ServerCtx } from "./servers.js";
-import { answersFromOutside, hostsOf, renewCertificate,type TunnelHome } from "./tunnel.js";
+import { TunnelError, answersFromOutside, hostsOf, renewCertificate,type TunnelHome } from "./tunnel.js";
 
 /**
  * D#845 MC-7: what happens to a server after it is made. Three jobs, none of them in a request that a person waits on, except Delete, which is the person's own act.
@@ -22,6 +23,8 @@ import { answersFromOutside, hostsOf, renewCertificate,type TunnelHome } from ".
  *    `deleted`. It deletes nothing. It touches only servers that carry both of our labels, and only inside the Hetzner project of this account's own credential.
  */
 export const REGISTRATION_TIMEOUT_SECONDS = 35 * 60;
+/** How long a queued delete waits for a server's address lock; a press waits `ADDRESS_LOCK_WAIT_MS`. */
+const QUEUED_DELETE_LOCK_WAIT_MS = 60_000;
 // MC-6a1: a parked server and one being parked or started belong to their own jobs; the status worker never writes over them.
 /** The statuses a park owns. The sweep leaves them alone (the server is gone from Hetzner on purpose, or the park is about to finish), and Delete refuses the first two. */
 const PARK_OWNED = new Set(["parking", "park_failed", "parked", "starting"]);
@@ -33,10 +36,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 interface StatusRow {
   status: string; provider_server_id: string | null; create_action_id: string | null; runner_id: string | null; age_seconds: number; heartbeated: boolean; model_auth_present: boolean | null;
   boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null; net_hosts: string[] | null; stage_age_seconds: number | null;
+  net_account_id: string | null; net_zone_id: string | null; address_failures: number;
 }
 
 /**
- * Whether a Workspaces server has had its time. One with a public address may wait up to a day for its certificate (`ws-address`), and what comes after that wait gets its hour from when the server
+ * Whether a Workspaces server has had its time. One with a public address may wait up to three days for its certificate (`ws-address`), and what comes after that wait gets its hour from when the server
  * last reported a step, up to a limit on its whole age, so one that goes on reporting is still given up.
  */
 function outOfTime(r: { age_seconds: number; stage_age_seconds: number | null; boot_stage: string | null; net_domain: string | null }): boolean {
@@ -64,7 +68,7 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
   const { accountId, userId } = ctx.principal;
   const read = () => withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<StatusRow>(
     `SELECT s.status, s.provider_server_id, s.create_action_id, s.runner_id, extract(epoch FROM now() - s.created_at)::float8 AS age_seconds,
-            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain, s.net_hosts, extract(epoch FROM now() - s.boot_stage_at)::float8 AS stage_age_seconds
+            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain, s.net_hosts, s.net_account_id, s.net_zone_id, s.address_failures, extract(epoch FROM now() - s.boot_stage_at)::float8 AS stage_age_seconds
        FROM managed_servers s LEFT JOIN runners r ON r.account_id = s.account_id AND r.id = s.runner_id
       WHERE s.account_id = $1 AND s.id = $2`, [accountId, serverId])).rows[0]);
   /** Moves the status only from the one the worker saw, so a delete that began in between is never overwritten. */
@@ -106,6 +110,15 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
   const now = await read();
   if (!now || FINAL.has(now.status)) return { final: true, status: now?.status ?? "deleted", delaySeconds: 0 };
   const workspaces = getsWorkspaces() && now.runner_id === null;
+  // A certificate ask that failed is made again from here once its wait is over, so the server does not stand without one until somebody presses.
+  if (workspaces && now.boot_stage === "ws-address" && now.net_domain !== null && now.address_failures > 0) {
+    try {
+      await askForCertificate(ctx, serverId, now.net_domain, homeOf(now), "status_worker", 0);
+    } catch (e) {
+      // Not due, the day's number reached, or someone else has the lock: the next look asks. A refusal is already reported and counted.
+      if (!(e instanceof ApiError) && !(e instanceof TunnelError)) reportError(e, { stage: "machine_server.certificate_again", route: "status_worker" });
+    }
+  }
   if (workspaces ? outOfTime(now) : now.age_seconds > REGISTRATION_TIMEOUT_SECONDS) {
     await move(now.status, "failed", workspaces ? silentOrUnreachable(now.boot_stage) : "registration_timeout");
     return { final: true, status: "failed", delaySeconds: 0 };
@@ -412,7 +425,8 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   // 3c. D#6: the public address. After the server, so that a delete stopped by Cloudflare leaves nothing billed; the row is not `deleted` until the names are gone, and Delete can be pressed again.
   if (row.net_domain !== null && row.net_gone_at === null) {
     try {
-      await removeNames(ctx, id, row.net_domain, homeOf(row));
+      // A queued delete waits longer than a press for someone else to finish with the address: nobody is watching it, and one that gives up is tried again.
+      await removeNames(ctx, id, row.net_domain, homeOf(row), input.fromRun === true ? machineServerDeps.addressLockWaitMs ?? QUEUED_DELETE_LOCK_WAIT_MS : undefined);
     } catch (e) {
       throw toApiError(e);
     }
@@ -457,30 +471,68 @@ export async function retryPublicAddress(ctx: ServerCtx, id: string): Promise<{ 
   const row = await inTx(async (c) => (await c.query<{ status: string; boot_stage: string | null; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null; net_gone_at: Date | null }>(
     "SELECT status, boot_stage, net_domain, net_account_id, net_zone_id, net_hosts, net_gone_at FROM managed_servers WHERE account_id = $1 AND id = $2", [accountId, id])).rows[0]);
   if (!row) throw new ApiError(404, "not_found", "no such server");
-  const notWaiting = () => new ApiError(409, "address_not_waiting", "This server isn't waiting for its public address. Refresh the list");
-  const waiting = (r: { status: string; boot_stage: string | null; net_gone_at: Date | null }) => r.net_gone_at === null && r.boot_stage === "ws-address" && ["creating", "booting", "installing", "registering"].includes(r.status);
-  if (!getsWorkspaces() || row.net_domain === null || !waiting(row)) throw notWaiting();
+  if (!getsWorkspaces() || row.net_domain === null || !stillWaits(row)) throw notWaitingError();
   const domain = row.net_domain;
+  const follow = async (): Promise<void> => {
+    try { await machineServerDeps.startStatusWorker?.({ accountId, userId, serverId: id }); } catch (e) { reportError(e, { stage: "machine_server.start_status_worker", route: "/api/v1/machine-servers/{id}/address-retry" }); }
+  };
   let certificate: "there" | "ordered";
   try {
-    // Read again under the lock: a Delete that began since has marked the row or removed the names, and one that begins now waits and takes this certificate with it. Two presses at once order one.
-    certificate = await withAddressLock(ctx, id, async (c) => {
-      const now = (await c.query<{ status: string; boot_stage: string | null; net_gone_at: Date | null; recent: boolean }>(
-        "SELECT status, boot_stage, net_gone_at, COALESCE(address_retry_at > now() - make_interval(mins => $3::int), false) AS recent FROM managed_servers WHERE account_id = $1 AND id = $2", [accountId, id, ADDRESS_RETRY_MINUTES])).rows[0];
-      if (!now || !waiting(now)) throw notWaiting();
-      if (now.recent) throw new ApiError(409, "address_retry_soon", "A new certificate was just asked for. Give it half an hour");
-      const asked = await renewCertificate(tunnelConfigFor(domain), homeOf(row), machineServerDeps.cloudflareFetch);
-      // Only an order that was taken starts the half hour: after a refused one the next press asks again.
-      if (asked === "ordered") await c.query("UPDATE managed_servers SET address_retry_at = now() WHERE account_id = $1 AND id = $2", [accountId, id]);
-      return asked;
-    });
+    // A press never queues behind another one: the lock is taken at once or not at all.
+    certificate = await askForCertificate(ctx, id, domain, homeOf(row), "/api/v1/machine-servers/{id}/address-retry", 0);
   } catch (e) {
     if (e instanceof ApiError) throw e;
-    reportCertificate(e,"/api/v1/machine-servers/{id}/address-retry");
+    // A refused order is asked again by the server's worker, after its wait.
+    await follow();
     throw toApiError(e);
   }
-  try { await machineServerDeps.startStatusWorker?.({ accountId, userId, serverId: id }); } catch (e) { reportError(e, { stage: "machine_server.start_status_worker", route: "/api/v1/machine-servers/{id}/address-retry" }); }
+  await follow();
   return { id, certificate };
+}
+
+const stillWaits = (r: { status: string; boot_stage: string | null; net_gone_at: Date | null }): boolean => r.net_gone_at === null && r.boot_stage === "ws-address" && ["creating", "booting", "installing", "registering"].includes(r.status);
+const notWaitingError = (): ApiError => new ApiError(409, "address_not_waiting", "This server isn't waiting for its public address. Refresh the list");
+
+/**
+ * One certificate ask for a server that waits, by a press or by its status worker. Under the server's lock: a Delete that began since has marked the row or removed the names, and one that begins now
+ * waits and takes this certificate with it. What happened is written down in the same transaction, which commits before an error is thrown. Every failed ask makes the next wait longer; every order
+ * Cloudflare answered, taken or refused, counts into the account's certificate orders a day, and one that failed for our own reasons or an outage does not. An accepted order ends the failures.
+ */
+async function askForCertificate(ctx: ServerCtx, id: string, domain: string, home: TunnelHome | null, route: string, lockWaitMs?: number): Promise<"there" | "ordered"> {
+  const { accountId } = ctx.principal;
+  const said = await withAddressLock(ctx, id, async (c): Promise<{ asked: "there" | "ordered" } | { refused: TunnelError }> => {
+    const now = (await c.query<{ status: string; boot_stage: string | null; net_gone_at: Date | null; recent: boolean; failures: number; failed_at: Date | null; created_at: Date }>(
+      `SELECT status, boot_stage, net_gone_at, COALESCE(address_retry_at > now() - make_interval(mins => $3::int), false) AS recent, address_failures AS failures, address_failed_at AS failed_at, created_at
+         FROM managed_servers WHERE account_id = $1 AND id = $2`, [accountId, id, ADDRESS_RETRY_MINUTES])).rows[0];
+    if (!now || !stillWaits(now)) throw notWaitingError();
+    if (now.recent) throw new ApiError(409, "address_retry_soon", "A new certificate was just asked for. Give it half an hour");
+    const orders = await orderTimesToday(c, accountId);
+    const perDay = publicAddressLimits().orders;
+    const next = addressNext({ failures: now.failures, failedAt: now.failed_at, createdAt: now.created_at }, orders, perDay);
+    if (next.at.getTime() > Date.now()) {
+      // Never "later" for a server that will have stopped waiting by then.
+      if (next.at >= next.ends) throw new ApiError(409, "address_no_more", "This server stops waiting before another certificate may be asked for. Delete it and make another later");
+      if (next.limited) throw new ApiError(409, "address_refused_limit", "This account has sent as many certificate orders as it may in a day. The server goes on waiting; ask again later");
+      throw new ApiError(409, "address_refused_wait", "The last request for a certificate failed. Wait before asking again: the wait grows each time");
+    }
+    let sent = 0;
+    let refusal = false;
+    try {
+      const asked = await renewCertificate(tunnelConfigFor(domain), home, machineServerDeps.cloudflareFetch, { again: orders.length + 2 <= perDay, sent: (refused) => { sent++; refusal ||= refused; } });
+      await recordOrders(c, accountId, id, sent);
+      await c.query("UPDATE managed_servers SET address_failures = 0, address_failed_at = NULL, address_failure = NULL, address_retry_at = CASE WHEN $3 THEN now() ELSE address_retry_at END WHERE account_id = $1 AND id = $2", [accountId, id, asked === "ordered"]);
+      return { asked };
+    } catch (e) {
+      // Settings that no longer lead to the names are not a failed ask: nothing was asked for.
+      if (!(e instanceof TunnelError) || e.code === "elsewhere" || e.code === "unnamed") throw e;
+      await recordOrders(c, accountId, id, sent);
+      await c.query("UPDATE managed_servers SET address_failures = address_failures + 1, address_failed_at = now(), address_failure = $3 WHERE account_id = $1 AND id = $2", [accountId, id, refusal ? "refused" : "no_answer"]);
+      return { refused: e };
+    }
+  }, lockWaitMs);
+  if ("asked" in said) return said.asked;
+  reportCertificate(said.refused, route);
+  throw said.refused;
 }
 
 /** The sweep's removal of a server's public names: false, and reported, when it could not be done this time. */
