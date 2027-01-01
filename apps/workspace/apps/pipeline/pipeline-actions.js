@@ -2990,7 +2990,7 @@ export const FU_COPY = {
 export function followUpStateText(f) {
   if (f.state === "item") return "Its own item · " + (STAGE_LABELS[f.child_stage] || "Another stage");
   if (f.state === "pending") return FU_COPY.pending;
-  if (f.state === "parent_closed") return FU_COPY.parentClosed;
+  if (f.state === "parent_closed" && f.disposition !== "note") return FU_COPY.parentClosed;
   return FU_COPY.note;
 }
 

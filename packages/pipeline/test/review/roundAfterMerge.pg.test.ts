@@ -5,6 +5,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { listDriverEvents, recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import type { CiGate } from "../../src/review/ciWait.js";
+import { recordRunFollowUps } from "../../src/review/followUps.js";
 import { maxFixRounds, recordRound } from "../../src/review/roundDecision.js";
 import type { GatheredVerdict } from "../../src/review/verdicts.js";
 import { createFakeExecutionTarget } from "../build/helpers/fakeExecutionTarget.js";
@@ -135,6 +136,43 @@ describe("recordRound on an item that has already ended [pg]", () => {
     expect((await round(s, verdicts)).decision).toBe("item_ended");
     expect(await events(s.accountId, s.workItemId)).not.toContain("escalated");
     await expectKept(s, "merged");
+  });
+
+  it("a round that crosses the item's cap of ten: every reviewer's note is kept, because the notes go in before any follow-up", async () => {
+    const s = await seed();
+    // The build and one fix round, three follow-ups each.
+    for (const name of ["b", "f"]) {
+      const built = randomUUID();
+      await db.admin.query(
+        `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', $4::jsonb, $5)`,
+        [built, s.accountId, s.workItemId, JSON.stringify({ verdict: "done", follow_ups: [later(`${name}1`), later(`${name}2`), later(`${name}3`)] }), HEAD],
+      );
+      await recordRunFollowUps(db.runWriterPool, s.accountId, built);
+    }
+    const said = (r: string): Record<string, unknown> => ({ findings: [`${r} must be fixed`], follow_ups: [later(`${r}1`), later(`${r}2`), later(`${r}3`)] });
+    const verdicts = await gather(s.accountId, s.workItemId, [
+      ["code-reviewer", "needs-fix", said("code")],
+      ["security-reviewer", "needs-fix", said("security")],
+      ["acceptance-tester", "needs-fix", said("acceptance")],
+    ]);
+    await end(s.accountId, s.workItemId, "merged");
+    await round(s, verdicts);
+    const rows = await followUps(s.workItemId);
+    expect(rows.filter((r) => r.title.startsWith("Not fixed"))).toHaveLength(3);
+    expect(rows).toHaveLength(10);
+  });
+
+  it.each([
+    ["a finding cut in the middle of an emoji", `a${"\u{1F600}".repeat(400)}`],
+    ["a control character from the upper range", "src/a.ts:3 drops\u0085the last row"],
+  ])("%s: the note and the follow-ups are kept", async (_n, finding) => {
+    const s = await seed();
+    const verdicts = await gather(s.accountId, s.workItemId, [["code-reviewer", "needs-fix", { findings: [finding], follow_ups: [later("name the constant")] }]]);
+    await end(s.accountId, s.workItemId, "merged");
+    expect((await round(s, verdicts)).decision).toBe("item_ended");
+    const rows = await followUps(s.workItemId);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.title.startsWith("Not fixed"))!.why).toMatch(/^[^\p{Cc}\p{Cs}]+$/u);
   });
 
   it("a reviewer that already raised three follow-ups: what it asked to have changed is still the note", async () => {

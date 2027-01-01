@@ -155,10 +155,18 @@ async function incompleteRuns(pool: Pool, accountId: string, verdicts: RoundInpu
 export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry, input: RoundInput, ci: CiGate, behaviour?: BehaviourSource): Promise<RoundResult> {
   const round = input.round ?? (await fixRoundsStarted(pool, input.accountId, input.workItemId));
   const asGiven = input; // `input` is rewritten below; the notes read what the reviewers themselves said.
-  // Asked again at the moment of each write: a person can merge or close while this step runs. The note goes first, so the run's own follow-ups cannot crowd it out.
+  // Every reviewer's note goes in before any follow-up of the round, so follow-ups cannot fill the item's limit ahead of a note.
+  const writeNotes = async (stage: WorkItemStage): Promise<void> => {
+    for (const v of asGiven.verdicts.filter((g) => g.role !== "debater")) await recordEndedNotes(pool, asGiven, stage, v.runId);
+  };
+  // Asked again at the moment of each write: a person can merge or close while this step runs.
+  let noted = false;
   const writeFollowUps = async (p: Pool, accountId: string, runId: string): Promise<void> => {
-    const stage = await endedStage(p, accountId, asGiven.workItemId);
-    if (stage !== null) await recordEndedNotes(p, asGiven, stage, runId);
+    const stage = noted ? null : await endedStage(p, accountId, asGiven.workItemId);
+    if (stage !== null) {
+      await writeNotes(stage);
+      noted = true;
+    }
     await recordRunFollowUps(p, accountId, runId);
   };
   const before = await endedStage(pool, input.accountId, input.workItemId);
@@ -284,7 +292,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   const after = await endedStage(pool, input.accountId, input.workItemId);
   if (after !== null) {
     // Merged or closed during the writes: whatever was decided, no fix round, no escalation, nothing paid.
-    for (const v of asGiven.verdicts.filter((g) => g.role !== "debater")) await recordEndedNotes(pool, asGiven, after, v.runId);
+    await writeNotes(after);
     return { decision: "item_ended", ended: after, round, recorded };
   }
 
