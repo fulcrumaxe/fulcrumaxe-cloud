@@ -11,7 +11,7 @@ import { machinesAllowsRequest } from "../../../packages/features/src/machinesPr
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1");
 const fx = (op: string, name: string) => JSON.parse(readFileSync(join(V1, op, name), "utf8")) as Record<string, unknown>;
 
-const NAME = "Fulcrumaxe Machines";
+const NAME = "Fulcrumaxe Workspaces";
 const RUNNER = "44444444-4444-4444-8444-444444444441";
 
 /** A server as a full deployment would offer the most controls for: signed out of Claude, able to sign in to GitHub, with a project on it. */
@@ -77,7 +77,8 @@ test.describe("machines-only deployment", () => {
     await expect(app(page).getByTestId("runners-server-status").nth(1)).toHaveText("Ready");
     await expect(app(page).getByTestId("runners-srv-reboot")).toHaveCount(2);
     await expect(app(page).getByTestId("runners-srv-delete")).toHaveCount(2);
-    await expect(page.locator("body")).not.toContainText("fulcrumaxe cloud");
+    // What a person can read on the desktop names neither the other product nor the engine.
+    await expect(page.locator("body")).not.toContainText(/fulcrumaxe cloud|\bforge\b|\bengine\b/i, { useInnerText: true });
 
     expect(allowed(seen.calls), "calls this deployment refuses").toEqual([]);
   });

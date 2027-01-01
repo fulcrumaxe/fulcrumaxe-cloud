@@ -263,7 +263,7 @@ describe("D#6: the machines-only deployment's session answers", () => {
 
   it("names the product, the tab title included, before anyone signs in", async () => {
     const body = await withProfile(async () => brandingResponse().json());
-    expect(body).toMatchObject({ product_name: "Fulcrumaxe Machines", page_title: "Fulcrumaxe Machines", welcome_message: "Welcome to Fulcrumaxe Machines.", only_app: "machines" });
+    expect(body).toMatchObject({ product_name: "Fulcrumaxe Workspaces", page_title: "Fulcrumaxe Workspaces", welcome_message: "Welcome to Fulcrumaxe Workspaces.", only_app: "machines" });
     expect(await brandingResponse().json()).not.toHaveProperty("only_app");
   });
 });

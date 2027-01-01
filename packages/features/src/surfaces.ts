@@ -182,7 +182,7 @@ export function isSurfaceOn(key: string, input: SurfaceInputs = {}): boolean {
 }
 
 /** The product's name in the machines profile. */
-export const MACHINES_PRODUCT_NAME = "Fulcrumaxe Machines";
+export const MACHINES_PRODUCT_NAME = "Fulcrumaxe Workspaces";
 
 export const PRODUCT_NAMES = {
   engine_workspace: "fulcrumaxe cloud",
