@@ -1,6 +1,7 @@
 /** What the fake GitHub must answer the way the real one does. */
 import { describe, expect, it } from "vitest";
 import { APP_LOGIN, createFakeGithub } from "./github";
+import { createFakeHostedPort } from "./publicRepo";
 
 function world() {
   const github = createFakeGithub();
@@ -30,6 +31,17 @@ describe("the fake GitHub", () => {
     // The login the app is told for itself: real GitHub answers "<the app's slug>[bot]".
     expect([newest!.author.login, newest!.committer.login, newest!.commit.verification.verified]).toEqual([APP_LOGIN, "web-flow", true]);
     expect([older!.author.login, older!.commit.verification.verified]).toEqual(["person", false]);
+    github.cleanup();
+  });
+
+  it("counts a pull request's own commits, also after it was merged", async () => {
+    const { github, repo } = world();
+    github.commit(repo, "side", { "a.txt": "again\n" }, "a second commit");
+    const pull = github.open(repo, { title: "t", body: "", head: "side", base: "main" });
+    const port = createFakeHostedPort(github, "acme/widgets");
+    expect((await port.pullRequestBase({ number: pull.number }))!.commits).toBe(2);
+    expect((await github.request({ method: "PUT", path: `/repos/acme/widgets/pulls/${pull.number}/merge`, body: { merge_method: "squash" } })).status).toBe(200);
+    expect((await port.pullRequestBase({ number: pull.number }))!.commits).toBe(2);
     github.cleanup();
   });
 
