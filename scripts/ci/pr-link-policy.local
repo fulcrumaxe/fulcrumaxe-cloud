@@ -1,0 +1,6 @@
+# This project's settings for pr-link-policy.sh (see its header). Public file.
+# Only the code repo and these repos may be linked from a PR body.
+allow_repo fulcrumaxe/fulcrumaxe
+# The paired App's author logins (event form and gh CLI form).
+app_login fulcrumaxe-staging[bot]
+app_login app/fulcrumaxe-staging
