@@ -588,6 +588,51 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
     expect(w.gh.mergeQueue?.mutations ?? []).toEqual([]);
   });
 
+  /** Queued by the gate, then nothing for 25 hours but the end of the repository's hold: what a person's Check the merge then finds. */
+  async function quietForADay(): Promise<World> {
+    const w = await world({ repo: withQueue() });
+    await passBoth(w);
+    expect(await queued(w)).toMatchObject({ outcome: "merge_enqueued" });
+    await h.admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '25 hours' WHERE work_item_id = $1", [w.workItemId]);
+    await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key, code, reasons, pr_number) VALUES ($1, $2, 'merge_gate', $3, 'merge_hold_expired', ARRAY['merge_hold_expired'], $4)", [w.accountId, w.workItemId, `hold_expired:${w.gh.prNumber}:1`, w.gh.prNumber]);
+    clearMergeQueueModeCache();
+    w.gh.mergeQueue!.mutations.length = 0;
+    return w;
+  }
+  const enqueues = async (w: World) => (await events(w)).filter((e) => e.kind === "merge_enqueued");
+
+  it.each([
+    ["it left the queue and no removal reached us: queued again", "ok", null],
+    ["it is still in the queue: GitHub refuses a second enqueue and the entry it has is recorded", "already", { id: "MQE_kwDOfake1", state: "QUEUED", position: 1 }],
+  ] as const)("after a day of silence, asking again records a new enqueue: %s", async (_l, mode, entry) => {
+    const w = await quietForADay();
+    w.gh.mergeQueue!.enqueue = mode;
+    if (entry !== null) w.gh.mergeQueue!.entry = { ...entry };
+    expect(await queued(w)).toMatchObject({ outcome: "merge_enqueued", headSha: HEAD, reasons: [] });
+    expect(w.gh.mergeQueue!.mutations.map((m) => m.kind)).toEqual(["enqueue"]);
+    expect(await enqueues(w)).toHaveLength(2);
+    // Newer than the hold's end, so the item is a wait in the queue again; asking once more writes no third fact.
+    expect((await events(w)).at(-1)!.kind).not.toBe("merge_gate");
+    await queued(w);
+    expect(await enqueues(w)).toHaveLength(2);
+  });
+
+  it("after a day of silence, a pull request GitHub merged meanwhile is not queued or merged again", async () => {
+    const w = await quietForADay();
+    w.gh.merged = true;
+    w.gh.state = "closed";
+    expect(await queued(w)).toMatchObject({ outcome: "pr_not_open" });
+    expect(w.gh.mergeQueue!.mutations).toEqual([]);
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("an enqueue GitHub refuses for a pull request with no entry is still an error, and records nothing", async () => {
+    const w = await quietForADay();
+    w.gh.mergeQueue!.enqueue = "refused";
+    await expect(queued(w)).rejects.toThrow();
+    expect(await enqueues(w)).toHaveLength(1);
+  });
+
   it("queue on: the pull request is enqueued bound to the gated head, no direct merge is made, and the driver event carries the entry id (merged_by_gate is not written)", async () => {
     const w = await world({ repo: withQueue() });
     await passBoth(w);

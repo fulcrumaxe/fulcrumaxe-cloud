@@ -5,7 +5,7 @@ import { NotFoundError } from '../tenancy/errors.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import type { WorkItemStage } from './stages.js';
 import { cleanWorkItemTitle } from './title.js';
-import { fromProposalSql, numberedByDiscussionSql, splitPlanSql } from './buildIdentity.js';
+import { buildsWithoutIssueSql, fromProposalSql, numberedByDiscussionSql, splitPlanSql } from './buildIdentity.js';
 import { CONTEXT_WARN_PCT } from '@fulcrumaxe/runner-protocol';
 
 /** D#31 comment 18494573 (C7): this module's own local copy of the ctx principal shape. */
@@ -122,8 +122,7 @@ const WORK_ITEM_SELECT = `
   SELECT wi.id, wi.repo_id, wi.kind, wi.gh_number, (wi.planned_pr_key IS NOT NULL) AS is_child,
          -- A planned PR child's parent's issue number (NULL when the parent has none or is gone); only read for a child, as operatorActions.ts reads it.
          (SELECT p.gh_number FROM work_items p WHERE p.account_id = wi.account_id AND p.id = wi.parent_id AND wi.planned_pr_key IS NOT NULL) AS parent_gh_number,
-         ((wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND ${fromProposalSql("wi")} AND (wi.discussion_id IS NOT NULL OR NOT ${splitPlanSql("wi")}))
-          OR (wi.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items p WHERE p.account_id = wi.account_id AND p.id = wi.parent_id AND ${numberedByDiscussionSql("p")}))) AS builds_without_issue,
+         ${buildsWithoutIssueSql("wi")} AS builds_without_issue,
          (wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND wi.discussion_id IS NULL AND ${fromProposalSql("wi")} AND ${splitPlanSql("wi")}) AS parts_need_issue,
          (SELECT d.number FROM work_items n JOIN discussions d ON d.account_id = n.account_id AND d.id = n.discussion_id
            WHERE n.account_id = wi.account_id AND n.id = CASE WHEN wi.planned_pr_key IS NULL THEN wi.id ELSE wi.parent_id END AND ${numberedByDiscussionSql("n")}) AS discussion_number,

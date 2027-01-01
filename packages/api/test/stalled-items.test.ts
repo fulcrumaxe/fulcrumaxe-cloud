@@ -12,7 +12,9 @@ import { approveSubItem } from '@fx/core/src/decisions/approveSubItem.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { DEPS_CAUSE_WORDS } from '@fx/core/src/runActions/depsCause.js';
 import { reviewerNoVerdictSentence } from '@fx/core/src/work-items/activity.js';
-import { listStalledItems } from '@fx/core/src/work-items/stalled.js';
+import { listStalledItems, MAIN_MOVED_SENTENCE, PRIVATE_BEHIND_SENTENCE, STACKED_PARENT_BEHIND_SENTENCE, STACKED_WAITS_SENTENCE } from '@fx/core/src/work-items/stalled.js';
+import { PERSON_MERGES_REASONS } from '@fx/core/src/work-items/mergeReadiness.js';
+import { listReadyToMerge } from '@fx/core/src/work-items/readyToMerge.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 
@@ -155,8 +157,80 @@ describe('R6: stalled items list', () => {
     expect(await read(f.who)).toEqual({ items: [], not_shown: 0 });
     const delegated = await item(f.refs, 'review_passed');
     await admin.query(`UPDATE work_items SET updated_at = now() - interval '5 hours' WHERE id = $1`, [delegated]);
-    await fact(f.refs, delegated, 'merge_gate', { code: 'merge_delegated', pr: 676, ageMinutes: 300 });
+    await fact(f.refs, delegated, 'merge_gate', { code: 'merge_delegated', pr: 676, ageMinutes: 60 });
     expect(await read(f.who)).toEqual({ items: [], not_shown: 0 });
+  });
+
+  // The facts that stand before the gate's reasons: what the merge check did (read from its own result type), what the queue and the repository hold write, and the
+  // queue wait itself. Each is a wait only as long as its worker needs; after that a row, and never one in the merge-ready list too.
+  it('every merge fact written before the gate answers again leaves an old item in the stalled list, and a young one in neither', async () => {
+    const source = readFileSync(new URL('../../pipeline/src/build/mergeGate.ts', import.meta.url), 'utf8');
+    const result = source.slice(source.indexOf('export type MergeGateResult'), source.indexOf('export type GatedRole'));
+    const outcomes = [...result.matchAll(/outcome: "([a-z_]+)"/g)].map((m) => m[1]!).filter((o) => o !== 'ready_human_merges');
+    expect(outcomes.sort()).toEqual(['head_moved', 'merge_delegated', 'merge_enqueued', 'merged', 'pr_not_open']);
+    const codes = [...outcomes, 'merge_hold_expired', 'ordered_resource_waiting', 'ordered_resource_unknown'];
+    const f = await fixture();
+    async function seed(code: string, minutes: number, queued: boolean): Promise<string> {
+      const id = await item(f.refs, 'review_passed', `${code} ${queued ? 'queued' : ''} ${minutes}`);
+      await admin.query(`UPDATE work_items SET updated_at = now() - make_interval(mins => $2::int) WHERE id = $1`, [id, minutes]);
+      // The gate's own answer first, then the enqueue, then what came later: the order the gate and the hold write them in.
+      await fact(f.refs, id, 'merge_gate', { code: queued ? 'merge_enqueued' : code, pr: 800, ageMinutes: minutes });
+      if (queued) {
+        await fact(f.refs, id, 'merge_enqueued', { code: 'queue', pr: 800, ageMinutes: minutes });
+        await admin.query(`UPDATE work_item_driver_events SET head_sha = $2 WHERE work_item_id = $1 AND kind = 'merge_enqueued'`, [id, 'a'.repeat(40)]);
+        if (code !== 'merge_enqueued') await fact(f.refs, id, 'merge_gate', { code, pr: 800, ageMinutes: minutes });
+      }
+      return id;
+    }
+    const old = new Map<string, string>();
+    const young = new Map<string, string>();
+    for (const code of codes) {
+      old.set(code, await seed(code, 8 * 24 * 60, code === 'merge_enqueued'));
+      if (code !== 'merge_hold_expired') young.set(code, await seed(code, 30, code === 'merge_enqueued'));
+    }
+    // The state an automatic merge can be left in: queued, then the 24-hour hold ended.
+    old.set('queued, hold ended', await seed('merge_hold_expired', 25 * 60, true));
+    const rows = (await read(f.who)).items;
+    const stalled = new Map(rows.map((i) => [i.work_item_id, i]));
+    const ready = new Set((await listReadyToMerge({ pool: appUserPool, principal: f.who }, { limit: 500 })).items.map((i) => i.workItemId));
+    expect([...old].filter(([, id]) => !stalled.has(id) || ready.has(id)).map(([name]) => name)).toEqual([]);
+    expect([...young].filter(([, id]) => stalled.has(id) || ready.has(id)).map(([name]) => name)).toEqual([]);
+    const row = (name: string) => stalled.get(old.get(name)!)!;
+    expect(row('queued, hold ended').why).toMatch(/stopped holding them after 24 hours.*Press Check the merge/);
+    expect(row('queued, hold ended').action_label).toBe('Check the merge');
+    expect(row('merge_enqueued').why).toMatch(/more than 24 hours ago.*Press Check the merge/);
+    for (const name of ['pr_not_open', 'merged', 'ordered_resource_waiting', 'ordered_resource_unknown']) expect(row(name).action_label, name).toBeNull();
+  });
+
+  // The app asks the merge check again by itself for seven days at most, so an older item must still be in front of a person. The reasons are read from the gate's
+  // own list, so that a new one with a row in neither list turns this red.
+  it('every answer the merge check can give leaves an item older than seven days in the stalled list or the merge-ready list, and never in both', async () => {
+    const source = readFileSync(new URL('../../pipeline/src/build/mergeGate.ts', import.meta.url), 'utf8');
+    const union = source.slice(source.indexOf('export type MergeBlockReason'));
+    const named: string[] = [];
+    for (const line of union.split('\n').slice(1)) {
+      const member = /^\s*\|\s*["']([a-z0-9_]+)["']/.exec(line);
+      if (member) named.push(member[1]!);
+      if (line.trimEnd().endsWith(';') && !/^\s*(\/\/|\/?\*)/.test(line)) break;
+    }
+    expect(named.length).toBeGreaterThan(30);
+    const answers = [...new Set([...named, ...PERSON_MERGES_REASONS, 'stacked_on_pr_12', ''])];
+    const f = await fixture();
+    const ids = new Map<string, string>();
+    for (const [n, reason] of answers.entries()) {
+      const id = await item(f.refs, 'review_passed', `answer ${reason}`);
+      await admin.query(`UPDATE work_items SET updated_at = now() - interval '8 days' WHERE id = $1`, [id]);
+      await fact(f.refs, id, 'merge_gate', { code: 'ready_human_merges', reasons: reason === '' ? [] : [reason], pr: 700 + n, ageMinutes: 8 * 24 * 60 });
+      ids.set(reason, id);
+    }
+    const rows = (await read(f.who)).items;
+    // No row this old promises a further ask. A label coming off is asked about at any age, and its words already say what to press if not.
+    expect(rows.filter((i) => /asks again|not asked again|tries again by itself|goes on by itself(?!; if it doesn't, press)/.test(i.why)).map((i) => i.why)).toEqual([]);
+    const stalled = new Set(rows.map((i) => i.work_item_id));
+    const ready = new Set((await listReadyToMerge({ pool: appUserPool, principal: f.who }, { limit: 500 })).items.map((i) => i.workItemId));
+    const found = answers.map((reason) => [reason, [stalled.has(ids.get(reason)!) ? 'stalled' : '', ready.has(ids.get(reason)!) ? 'merge-ready' : ''].filter(Boolean).join('+')] as const);
+    expect(found.filter(([, where]) => where !== 'stalled' && where !== 'merge-ready')).toEqual([]);
+    expect([...new Set(found.map(([, where]) => where))].sort()).toEqual(['merge-ready', 'stalled']);
   });
 
   it('the earlier "Needs a person" after a failed fix round is listed with Build again', async () => {
@@ -559,6 +633,145 @@ describe('R6: stalled items list', () => {
         expect(await s.targets()).toEqual([api]);
         expect((await s.rows()).length).toBe(0);
       });
+    });
+  });
+
+  describe('an item with no issue number, approved from a proposal (it goes by its discussion)', () => {
+    async function proposed(refs: SeedRefs, stage: string, title: string): Promise<string> {
+      const id = await item(refs, stage, title, { ghNumber: null });
+      await admin.query(
+        `INSERT INTO proposals (account_id, repo_id, dedupe_key, sources, title, provenance, owner_process, state, roadmap_position, decided_at, work_item_id)
+         VALUES ($1, $2, $3, '{plan_task}', $4, 'internal', 'product', 'approved', 1, now(), $5)`,
+        [refs.accountId, refs.repoId, `plan:${id}`, title, id],
+      );
+      return id;
+    }
+
+    it('that stopped is listed by its title, with the button its card has, and the press is accepted', async () => {
+      const f = await fixture();
+      const id = await proposed(f.refs, 'pr_opened', 'Say which file is too big');
+      await fact(f.refs, id, 'stopped', { code: 'not_started_runner_daily_limit' });
+      expect((await read(f.who)).items).toMatchObject([{ work_item_id: id, title: 'Say which file is too big', stage: 'pr_opened', action_label: 'Approve and review', can_act: true }]);
+      runActionDeps.getRunActionSignal = () => createRecordingRunActionSignal();
+      try {
+        const pressed = await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${id}/approve`, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(f.who)}` }) }), appUserPool, platformOpsPool, ROUTES);
+        expect(pressed.status).toBe(202);
+      } finally {
+        runActionDeps.getRunActionSignal = () => null;
+      }
+    });
+
+    it('whose job failed is not told it can only be closed', async () => {
+      const f = await fixture();
+      const id = await proposed(f.refs, 'pr_opened', 'Say which file is too big');
+      await fact(f.refs, id, 'stopped', { code: 'job_failed', ageMinutes: 90 });
+      const row = (await read(f.who)).items[0]!;
+      expect(row).toMatchObject({ work_item_id: id, action_label: 'Approve and review' });
+      expect(row.why).toBe("The app's job for this item failed, so nothing is running. Press Approve and review to try again.");
+    });
+  });
+
+  describe('a change waiting to be published after the public main moved', () => {
+    const HEAD = 'a'.repeat(40);
+    /** An item held at the merge check for a public pull request that is not open, with its refused push and the attempts behind it, as the publish writes them. */
+    async function refused(over: { code?: string; attempts?: Array<{ outcome: string; minutesAgo: number }>; stackedOn?: string } = {}) {
+      const f = await fixture();
+      const id = await item(f.refs, 'review_passed', 'Publish me');
+      const publicRepo = randomUUID();
+      await admin.query(`UPDATE repos SET gh_owner = 'acme', gh_name = 'private' WHERE id = $1`, [f.refs.repoId]);
+      await admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, gh_owner, gh_name, product) SELECT $1, account_id, installation_id, 99, 'acme', 'public', product FROM repos WHERE id = $2`, [publicRepo, f.refs.repoId]);
+      await admin.query(`INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/public', ARRAY['private/**'])`, [f.refs.repoId, f.refs.accountId]);
+      const built = randomUUID();
+      await admin.query(
+        `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', $4::jsonb)`,
+        [built, f.refs.accountId, id, JSON.stringify({ publish: { private_head: HEAD } })],
+      );
+      if (over.stackedOn !== undefined) {
+        const parent = await item(f.refs, over.stackedOn, 'The part under it');
+        await admin.query(`UPDATE work_items SET stack_parent_id = $2 WHERE id = $1`, [id, parent]);
+      }
+      const push = randomUUID();
+      await admin.query(
+        `INSERT INTO plane_pushes (id, account_id, work_item_id, repo_id, code_repo, pairing_digest, state, code) VALUES ($1, $2, $3, $4, 'acme/public', $5, 'refused', $6)`,
+        [push, f.refs.accountId, id, f.refs.repoId, 'b'.repeat(64), over.code ?? 'base_diverged'],
+      );
+      for (const [n, a] of (over.attempts ?? [{ outcome: 'base_diverged', minutesAgo: 1 }]).entries()) {
+        await admin.query(
+          `INSERT INTO plane_push_attempts (account_id, plane_push_id, run_id, runtime, kind, attempt_no, outcome, created_at, finished_at)
+           VALUES ($1, $2, $3, 'sandbox', 'push', $4, $5, now() - make_interval(mins => $6::int), now() - make_interval(mins => $6::int))`,
+          [f.refs.accountId, push, built, n + 1, a.outcome, a.minutesAgo],
+        );
+      }
+      await fact(f.refs, id, 'merge_gate', { code: 'ready_human_merges', reasons: ['public_pr_not_open'], ageMinutes: 1 });
+      const rows = async (minutesAhead = 0) =>
+        (await listStalledItems({ pool: appUserPool, principal: f.who }, { limit: 100, now: new Date(Date.now() + minutesAhead * 60_000) })).items.filter((i) => i.workItemId === id);
+      return { f, id, push, rows };
+    }
+
+    it('has no row while the cloud can still push it and the wait is young, and says what to do after two hours', async () => {
+      const s = await refused();
+      expect(await s.rows()).toEqual([]);
+      expect(await s.rows(121)).toMatchObject([{ code: 'gate_not_ready', why: PRIVATE_BEHIND_SENTENCE }]);
+    });
+
+    it('counts the two hours from when the wait began, not from the last write of the push record', async () => {
+      // The record was written a moment ago (every try rewrites it); the first refusal is three hours old.
+      const s = await refused({ attempts: [{ outcome: 'base_diverged', minutesAgo: 180 }] });
+      const [row] = await s.rows();
+      expect(row).toMatchObject({ why: PRIVATE_BEHIND_SENTENCE });
+      expect(Date.now() - row!.since.getTime()).toBeGreaterThan(179 * 60_000);
+    });
+
+    it('does not count a wait that an earlier, different refusal ended', async () => {
+      // A stacked piece, which the platform still tries after two pushes.
+      const s = await refused({ stackedOn: 'review_passed', attempts: [{ outcome: 'scan_refused', minutesAgo: 600 }, { outcome: 'base_diverged', minutesAgo: 1 }] });
+      expect(await s.rows()).toEqual([]);
+    });
+
+    it('a stacked piece the cloud still tries again is not told that it will not', async () => {
+      const s = await refused({ stackedOn: 'review_passed', attempts: [{ outcome: 'base_diverged', minutesAgo: 200 }, { outcome: 'base_diverged', minutesAgo: 130 }] });
+      expect(await s.rows()).toMatchObject([{ why: STACKED_WAITS_SENTENCE }]);
+    });
+
+    it('a stacked piece has no row in its first two hours', async () => {
+      expect(await (await refused({ stackedOn: 'review_passed' })).rows()).toEqual([]);
+    });
+
+    it('a stacked piece waiting for its merged parent to reach the private repository says that, after two hours', async () => {
+      const s = await refused({ stackedOn: 'merged', code: 'parent_not_on_default', attempts: [{ outcome: 'base_diverged', minutesAgo: 30 }] });
+      expect(await s.rows()).toEqual([]);
+      expect(await s.rows(100)).toMatchObject([{ why: STACKED_PARENT_BEHIND_SENTENCE }]);
+    });
+
+    it.each([
+      ['its three tries are used', { stackedOn: 'review_passed', attempts: [1, 2, 3].map(() => ({ outcome: 'base_diverged', minutesAgo: 1 })) }],
+      ['the part under it was closed without merging', { stackedOn: 'closed_unmerged' }],
+      ['it was refused for something only a person retries', { stackedOn: 'review_passed', code: 'public_tip_moved' }],
+    ])('a stacked piece is told the cloud will not publish it by itself when %s', async (_name, over) => {
+      expect(await (await refused(over)).rows()).toMatchObject([{ why: MAIN_MOVED_SENTENCE }]);
+    });
+
+    it('a stacked piece whose two rounds for the merged parent are used is told the same', async () => {
+      const s = await refused({ stackedOn: 'merged' });
+      for (let i = 0; i < 2; i++) {
+        const round = await run(s.f.refs, s.id, 'succeeded');
+        await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.restack', '{}')`, [s.f.refs.accountId, round]);
+      }
+      expect(await s.rows()).toMatchObject([{ why: MAIN_MOVED_SENTENCE }]);
+    });
+  });
+
+  describe('a stacked piece whose restack was given up', () => {
+    it('is told what the card says, at once', async () => {
+      const f = await fixture();
+      const id = await item(f.refs, 'review_passed');
+      const parent = await item(f.refs, 'merged', 'The part under it');
+      await admin.query(`UPDATE work_items SET stack_parent_id = $2 WHERE id = $1`, [id, parent]);
+      await admin.query(`INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, code) VALUES ($1, $2, $3, 'acme/public', $4, 'refused', 'base_diverged')`, [f.refs.accountId, id, f.refs.repoId, 'b'.repeat(64)]);
+      const round = await run(f.refs, id, 'succeeded');
+      await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.restack_released', '{"ended":"no_round"}')`, [f.refs.accountId, round]);
+      await fact(f.refs, id, 'merge_gate', { code: 'ready_human_merges', reasons: ['public_pr_not_open'], ageMinutes: 1 });
+      expect((await read(f.who)).items).toMatchObject([{ work_item_id: id, why: expect.stringContaining('has no round left for that') }]);
     });
   });
 

@@ -260,7 +260,12 @@ export async function enqueueGeneration(client: Pick<PoolClient, 'query'>, accou
     `SELECT count(*) AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'platform_check' AND code = ANY($3::text[]) AND head_sha = $4 AND pr_number = $5`,
     [accountId, workItemId, Object.values(HOLD_SEEN), headSha, prNumber],
   );
-  return removals.length + Number(rows[0]?.n ?? 0);
+  // An enqueue more than 24 hours old with no merge and no removal (a removal that never reached us, or a queue that never answered): the next one is a new fact.
+  const old = await client.query<{ n: string }>(
+    `SELECT count(*) AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' AND head_sha = $3 AND pr_number = $4 AND created_at < now() - interval '24 hours'`,
+    [accountId, workItemId, headSha, prNumber],
+  );
+  return removals.length + Number(rows[0]?.n ?? 0) + Number(old.rows[0]?.n ?? 0);
 }
 
 /**

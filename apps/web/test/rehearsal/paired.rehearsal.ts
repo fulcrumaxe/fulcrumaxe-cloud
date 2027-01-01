@@ -3,7 +3,7 @@
  * wrong after any step. A new case is a row in CASES. Run with `pnpm --filter web test:rehearsal`; it is not part of the ordinary test run.
  */
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +15,7 @@ import { provisionEphemeralPostgres, type EphemeralPostgres } from "@fx/db/test/
 import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
 import { closeDown } from "./closeDown";
-import { rehearse, world, type Database, type Item, type Scenario } from "./drive";
+import { approveSpecs, rehearse, world, type Database, type Item, type Scenario } from "./drive";
 import { loadRecording, promptHash, replay, secretHits, type Recording } from "./recording";
 import { absoluteEntries, continued, knownSettings, publicBase, recorder, lockFolder, recordNotes, refuseRecording, unfinished, usageLine, writtenBytes } from "./record";
 import { shellEnv } from "../../../../packages/test-guard/src/hermetic";
@@ -355,5 +355,55 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     // Runs were charged, so the limit check had something to hold.
     for (const spent of out.state.spent) expect(spent).toBeGreaterThan(0);
     expect(out.state.items.flatMap((i) => i.runs).filter((r) => /:(queued|running|starting)\b/.test(r))).toEqual([]);
+  });
+
+  // The items here are approved from proposals, so they have no issue number: the app's check for items that stand still must still name one that does.
+  it("an item the scan never lets through stands still, and the app's check names it", async () => {
+    const out = await rehearse(db, CASES.length, { items: [{ ...one, category: "feature" }], refusedPublishes: 99 });
+    expect(out.done, out.at).toBe(false);
+    const rows = await out.standsStill(180);
+    process.stdout.write(`\n${out.lines.join("\n")}\nstands: ${JSON.stringify(rows)}\n`);
+    expect(rows).toMatchObject([{ title: expect.stringContaining("ITEM-A") }]);
+  });
+
+  // After seven days the app no longer asks the merge check by itself, and the list names a press: that press has to get the item through the gate.
+  it("an item that has stood for eight days, behind main, is merged by the press the list names", async () => {
+    let labelled = false;
+    let waited: number | undefined;
+    let pressed = false;
+    const out = await rehearse(db, CASES.length + 1, { items: [{ ...one, category: "feature" }], slowCi: true }, {
+      ciRunning: () => !labelled,
+      presses: async (rig, state) => {
+        await approveSpecs(rig, state);
+        const item = state.items[0]!;
+        const pull = rig.code.pulls.find((p) => p.state === "open");
+        if (!pull || pressed) return;
+        if (!labelled) {
+          pull.labels.push("do-not-merge");
+          labelled = true;
+          rig.did.push("a person labels the pull request do-not-merge");
+        } else if (waited === undefined) {
+          const gate = (await rig.admin.query<{ reasons: string[] | null }>("SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1", [item.id])).rows[0];
+          if (!gate?.reasons?.includes("label_hold") || rig.scheduler.live().length > 0) return;
+          // The label comes off and no delivery says so; everything on record is eight days old; main has moved on.
+          pull.labels.length = 0;
+          await rig.admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '8 days' WHERE work_item_id = $1", [item.id]);
+          for (const repo of [rig.own, rig.code]) rig.github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
+          waited = 0;
+          rig.did.push("eight days pass");
+        } else if (waited < 3) {
+          expect(item.stage, "nothing asks for an answer this old").toBe("review_passed");
+          waited += 1;
+          rig.did.push("nothing happens");
+        } else {
+          pressed = true;
+          rig.did.push("a person presses Check the merge");
+          await rig.runActionRoutes.find((r) => r.operationId === "approveWorkItem")!.handler({ ...rig.press, idempotencyKey: randomUUID() } as never, { params: { id: item.id }, body: {}, query: {} } as never);
+        }
+      },
+    });
+    process.stdout.write(`\n${out.lines.join("\n")}\n${out.did.join("\n")}\n`);
+    expect(pressed, out.at).toBe(true);
+    expect(out.done, out.at).toBe(true);
   });
 });

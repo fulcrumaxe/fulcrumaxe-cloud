@@ -21,6 +21,7 @@ import { runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
 import type { EphemeralPostgres } from "@fx/db/test/support/ephemeral-pg.js";
 import { seedAccount } from "@fx/db/test/helpers/seed.js";
 import { envelopeSpentUsd } from "../../../../packages/spend/src/envelope.js";
+import { listStalledItems } from "../../../../packages/core/src/work-items/stalled.js";
 import { recordRunPush } from "../../../../packages/worker/test/helpers/recordedPush.js";
 import { createFakeModelConnectionPort, createTestConnectionStatusPort, loadBuildWorker, parsePlanePublishInput,phaseLine, runPlanePublish } from "../../../../packages/worker/test/support/rehearsalRunner.js";
 import { createFakeGithub, type FakeGithub, type FakeRepo } from "./github";
@@ -627,6 +628,9 @@ export async function rehearse(db: Database, n: number, scenario: Scenario, hook
 /** Steps the product until the run is done, or nothing has changed for a while. Closes the world. */
 export async function runTicks(rig: Rig) {
   const { scenario, hooks, publicName, publicId, owner, github, code, server, scheduler, clock, did, unplayed, off, ciRunning, cron, deliver, pushed, sync, read, describe, lines, working } = rig;
+  /** What the app's check for items that stand still says of this account, `minutes` from now. */
+  const standsStill = async (minutes: number) =>
+    (await listStalledItems({ pool: rig.db.appPool, principal: { accountId: rig.account.accountId, userId: rig.account.userId } }, { limit: 10, now: new Date(Date.now() + minutes * 60_000) })).items;
   let late: { payload: object; delivery: string } | undefined;
   let behind = 0;
   let last = "";
@@ -706,7 +710,7 @@ export async function runTicks(rig: Rig) {
         const files = Object.fromEntries(github.git(code.dir, "ls-tree", "-r", "--name-only", "main").split("\n").map((f) => [f, scenario.tree ? "" : show(f)]));
         // How often the platform itself merged the default branch into an item's branch.
         const broughtUpToDate = (await rig.db.admin.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND kind = 'pr_head_pushed' AND code = 'base_synced'", [rig.press.principal.accountId])).rows.length;
-        return { done, state, did, lines: lines(state), at, files, broughtUpToDate };
+        return { done, state, did, lines: lines(state), at, files, broughtUpToDate, standsStill };
       }
     }
   } finally {

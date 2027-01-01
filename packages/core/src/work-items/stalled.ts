@@ -1,6 +1,9 @@
 import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, checkNotRunSandboxFixSentence } from './checkFailure.js';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { buildsWithoutIssueSql } from './buildIdentity.js';
+import { readHeldRestackSentence } from './restackHold.js';
+import { hasPushAttemptLeft, MAX_RESTACKS, RESTACK_CURES, RESTACK_EVENT } from '../repos/planePushRecord.js';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
@@ -72,6 +75,29 @@ export const STALE_WAIT_MS = 30 * 60_000;
 /** Longer than the longest silent wait of a workflow (the two-hour CI wait) plus a margin. */
 export const SILENT_MS = 150 * 60_000;
 
+/** A merge order the runner was handed, a moved head or a pull request found closed: its own worker is done long before this (an order's deadline is 60 minutes). */
+export const GATE_QUIET_MS = 2 * 60 * 60_000;
+/** GitHub's merge queue with no merge and no removal on record: as long as the repository is held for one pull request (24 hours). A later enqueue of the same commit is then a new fact. */
+export const QUEUE_QUIET_MS = 24 * 60 * 60_000;
+/** A wait for another pull request's numbered files: past the 24 hours that one may hold the repository. */
+export const ORDER_QUIET_MS = 25 * 60 * 60_000;
+
+const CHECK_AGAIN = 'Press Check the merge: a pull request still in the queue waits on, one that left it is checked again and queued or merged if everything passes, and one already merged or closed is picked up within a few minutes.';
+export const QUEUE_QUIET_SENTENCE = `This pull request was sent to GitHub's merge queue more than 24 hours ago, and no merge or removal has reached the app. ${CHECK_AGAIN}`;
+export const HOLD_ENDED_SENTENCE = `The app held other merges back while GitHub's merge queue had this pull request, and stopped holding them after 24 hours with no merge or removal on record. ${CHECK_AGAIN}`;
+
+/** The newest merge fact is not a "ready" answer and is older than its worker needs. `press` false: the card's button would change nothing here. Null: still a wait. */
+function quietMergeFact(code: string | null, age: number): { why: string; press: boolean } | null {
+  if (code === 'merge_hold_expired') return { why: HOLD_ENDED_SENTENCE, press: true };
+  if (code === 'merge_delegated') return age > GATE_QUIET_MS ? { why: 'The merge was handed to your runner more than 2 hours ago and no result came back. Press Check the merge to run the check again.', press: true } : null;
+  if (code === 'head_moved') return age > GATE_QUIET_MS ? { why: 'The pull request got a new commit during the merge check, and nothing has reviewed it since. Press Check the merge to go on.', press: true } : null;
+  if (code === 'pr_not_open' || code === 'merged') return age > GATE_QUIET_MS ? { why: 'The merge check found this pull request already merged or closed, but the item has not moved. Look at the pull request on GitHub.', press: false } : null;
+  if (code === 'ordered_resource_waiting' || code === 'ordered_resource_unknown') {
+    return age > ORDER_QUIET_MS ? { why: "This pull request has waited more than a day to merge after another one's numbered files, or to learn which those are. The app keeps looking by itself: merge or close the pull request it waits for, on GitHub.", press: false } : null;
+  }
+  return null;
+}
+
 /**
  * Gate reasons that time or a later step can clear: the pull request is still a draft, its checks have not finished, or the public copy is not open yet.
  * A gate answer with one of these is not "ready": it ended before it could pass, and it is asked again by the event that clears the reason (packages/worker gateReask.ts), or by pressing the card's button.
@@ -93,7 +119,7 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   merge_repo_busy: 'another merge on this repository was still finishing',
   changes_requested_by_person: 'you asked for changes to this version, so it is not merged: a new version is reviewed first. If none arrives, press Request changes again, or push a new commit',
   change_request_not_taken: 'no fix run has taken up the change you asked for, so nothing is merged: press Request changes again to start one, or an owner or admin can withdraw your note under Drafts to decide',
-  item_busy: 'another step on this item was still finishing, so nothing was merged: the app asks again',
+  item_busy: 'another step on this item was still finishing, so nothing was merged',
   item_sent_back: 'this item was sent back or is waiting for you, so it is not merged by itself: take it on from its card, or merge it yourself on GitHub',
   label_hold: "a pull request of this item has the label do-not-merge or wip, so the app won't merge it: take the label off every pull request of the item and it goes on by itself; if it doesn't, press Check the merge",
   protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name (CI settings, the platform's own safety code, or a file agents take instructions from: CLAUDE.md, AGENTS.md, .claude), so a person has to merge it",
@@ -263,6 +289,8 @@ export function ciWaitTimeoutWords(reasons: readonly string[], button = 'Continu
 export const PRIVATE_BEHIND_WAIT_MS = 2 * 60 * 60_000;
 export const PRIVATE_BEHIND_SENTENCE = "The private repository doesn't have the last merged change yet, so this change has not been published. Bring the private repository up to date with the public one; the cloud then publishes it by itself.";
 export const MAIN_MOVED_SENTENCE = 'The public repository moved on, so this change has not been published, and the cloud will not publish it by itself. Open the card to see what to do.';
+export const STACKED_WAITS_SENTENCE = 'This change is stacked on another pull request and has not been published yet. The cloud tries it again by itself when that pull request is updated, or has merged and the private repository has its work. Open the card to see where it stands.';
+export const STACKED_PARENT_BEHIND_SENTENCE = "The pull request this change was stacked on has merged, but the private repository doesn't have its work yet, so this change has not been published. Bring the private repository up to date with the public one; the cloud then publishes it by itself.";
 
 export const PUBLISH_STOPPED_SENTENCE = 'This change has not been published, and the cloud has stopped trying by itself. Open the card to see why, then press Try the push again.';
 export const PUBLISH_APPROVE_STALLED_SENTENCE = 'This change has not been published: a person has to approve it again first. Open the card to see why.';
@@ -273,8 +301,8 @@ export const OPEN_STOPPED_SENTENCE ='The change is pushed but its public pull re
 export interface StallFacts {
   /** The item's publish that GitHub did not answer (publishTransient.ts): whether the platform still tries by itself, and since when it has stood. */
   publishRetry?: PushOutlook | null;
-  /** The item's first public push was refused for a public main that had moved on: when, and whether the cloud can still push it by itself (`readWakeCheck`). */
-  mainRefused?: { at: Date; selfPush: boolean } | null;
+  /** The item's first public push was refused for a public main that had moved on: since when, whether the platform still tries by itself, and the words for a stacked piece. */
+  mainRefused?: { at: Date; selfPush: boolean; why?: string } | null;
   stage: string;
   halted: boolean;
   /** Why nothing may start by itself (migration 1239), or null. Absent reads as null. */
@@ -289,13 +317,15 @@ export interface StallFacts {
   now: Date;
   /** D#694 B6-3: the item is waiting in GitHub's merge queue (derived, mergeReadiness.ts). Absent reads as false. */
   queued?: boolean;
+  /** When the newest enqueue was recorded; only read where `queued`. */
+  enqueuedAt?: Date | null;
   /** The item's open PUBLIC pull request (a paired item), which the merge gate judges instead of the private copy. Absent for an item that is not paired. */
   judgedPr?: number;
   /** A planned part at Triaged that a person should hear about: `part_closed` or `part_not_arrived` (`planned_pr_child_hold`). */
   partHold?: string | null;
   /** A split item whose parts have all stopped moving, one of which does not count (`readSplitState`). */
   splitHold?: { kind: SplitHoldKind; part: string; since: Date } | null;
-  /** The row's button and whether the item has an issue number behind it: only the words for a failed job use them. */
+  /** The row's button, and whether the item can be started by a number: an issue's, or its discussion's. Only the words for a failed job use them. */
   button?: string | null;
   hasIssue?: boolean;
   /** Whether the reader may start work (owner or admin); only the words for a failed job use it. */
@@ -314,6 +344,8 @@ export interface Stall {
   since: Date;
   /** What stopped it is the app's own failed job: the card says the row's sentence. */
   jobFailed?: true;
+  /** The card's button would change nothing, so the row offers none. */
+  noPress?: true;
 }
 
 const REFUSAL_KINDS: readonly string[] = ['build_refused', 'fix_round_refused', 'fix_round_failed', 'resume_refused'];
@@ -387,13 +419,17 @@ export function classifyStall(f: StallFacts): Stall | null {
     return code !== null ? `${fallback} (${humanise(code)}).` : `${fallback}.`;
   };
 
+  // The queue counts as working only for as long as it may take.
+  const queueAge = f.queued === true && f.enqueuedAt ? f.now.getTime() - f.enqueuedAt.getTime() : 0;
+  const queueQuiet = queueAge > QUEUE_QUIET_MS;
+
   // Ahead of every waiting fact: a stopped item is not waiting for a limit or a slot, and no time has to pass before it says so.
   if (f.startBlock !== undefined && f.startBlock !== null) {
     return { code: 'stopped', why: STOP_WORDS[f.startBlock] ?? sentenceFor(f.startBlock, 'The pipeline stopped'), since: last?.at ?? f.lastActivity };
   }
   if (jobFailed) {
     // Something is still running or about to: GitHub's merge queue has it, or a sweep that starts from the item's recorded wait has not had its two passes yet.
-    if (f.queued === true || (f.sweepMayHold === true && f.now.getTime() - last!.at.getTime() < STALE_WAIT_MS)) return null;
+    if ((f.queued === true && !queueQuiet) || (f.sweepMayHold === true && f.now.getTime() - last!.at.getTime() < STALE_WAIT_MS)) return null;
     const why = jobFailedSentence({ button: f.button ?? null, hasIssue: f.hasIssue !== false, respec: last!.code === RESPEC_JOB_FAILED_CODE, mayStart: f.mayStart !== false });
     return { code: 'stopped', why, since: last!.at, jobFailed: true };
   }
@@ -408,7 +444,12 @@ export function classifyStall(f: StallFacts): Stall | null {
     return { code: 'refused', why: sentenceFor(last.code, base), since: last.at };
   }
   // D#694 B6-3: waiting in GitHub's merge queue is active work, however many other facts were written after the enqueue (B6-4 bounds how long).
-  if (f.queued === true) return null;
+  // Quiet for too long, it is a person's, unless a newer merge answer names what blocks it (read below).
+  if (f.queued === true) {
+    if (!queueQuiet) return null;
+    const blocked = last?.kind === 'merge_gate' && last.code === 'ready_human_merges' && blockingReasons(last.reasons).length > 0;
+    if (!blocked) return { code: 'wait_stale', why: last?.code === 'merge_hold_expired' ? HOLD_ENDED_SENTENCE : QUEUE_QUIET_SENTENCE, since: last?.at ?? f.enqueuedAt! };
+  }
   // A removal nothing has answered: a person's is a stop at once; GitHub's own is the pipeline's turn to queue it again (one automatic retry), so it is given the stale-wait time first.
   if (last !== null && last.kind === 'merge_dequeued' && (removedByPerson(last.reasons) || f.now.getTime() - last.at.getTime() > STALE_WAIT_MS)) {
     return { code: 'dequeued', why: DEQUEUED_SENTENCE, since: last.at };
@@ -425,25 +466,30 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (f.publishRetry?.goesOn === true && transient.includes('public_pr_not_open')) return null;
     // No public pull request because the first push was refused for a public main that had moved on: a wait while the cloud can still push by itself, then the true reason.
     if (f.mainRefused && transient.includes('public_pr_not_open')) {
-      const { at, selfPush } = f.mainRefused;
+      const { at, selfPush, why } = f.mainRefused;
       if (selfPush && f.now.getTime() - at.getTime() < PRIVATE_BEHIND_WAIT_MS) return null;
-      return { code: 'gate_not_ready', why: selfPush ? PRIVATE_BEHIND_SENTENCE : MAIN_MOVED_SENTENCE, since: at };
+      return { code: 'gate_not_ready', why: why ?? (selfPush ? PRIVATE_BEHIND_SENTENCE : MAIN_MOVED_SENTENCE), since: at };
     }
     // A runner check that holds the merge is named as that: nothing was early, and the item has left the merge-ready list.
     const check = transient.find((r) => r === 'label_hold' || r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
     if (check !== undefined) return { code: 'gate_not_ready', why: `The app holds the merge: ${GATE_REASON_WORDS[check]}.`, since: last.at };
     if (f.waitsOnOpenPart === true && transient.length > 0 && transient.every((r) => r === 'stacked_on_open_pr' || /^stacked_on_pr_[0-9]+$/.test(r))) return null;
     if (transient.length > 0) {
+      // True at any age: whether the app has asked again by itself depends on the answer and on how old it is, so the row says only what a person can press.
+      const words = transient.map((r) => gateWords(r, last.reasons)).join(', ');
       return {
         code: 'gate_not_ready',
-        why: `The merge check ran ${f.judgedPr !== undefined ? 'on public pull request #' + String(f.judgedPr) + ' before it was ready' : 'before the pull request was ready'} (${transient.map((r) => gateWords(r, last.reasons)).join(', ')}) and it was not asked again.`,
+        why: `The merge check ran ${f.judgedPr !== undefined ? 'on public pull request #' + String(f.judgedPr) + ' before it was ready' : 'before the pull request was ready'} (${words}).${/\bpress /.test(words) ? '' : ' Press Check the merge to ask again.'}`,
         since: last.at,
       };
     }
   }
-  // Any other merge gate answer is a legitimate place to sit, however long: a pull request ready for a person (it has its own row in the merge-ready list),
-  // a merge handed to the runner or waiting in the merge queue (ours, or GitHub's: `merge_enqueued`), a merge order the runner has not finished. None of them is silence.
-  if (last !== null && (last.kind === 'merge_gate' || last.kind === 'merge_enqueued')) return null;
+  // A pull request ready for a person has its own row in the merge-ready list, however old. Every other merge fact is a wait for as long as its worker needs, and no longer.
+  if (last !== null && last.kind === 'merge_gate') {
+    const quiet = quietMergeFact(last.code, f.now.getTime() - last.at.getTime());
+    return quiet === null ? null : { code: 'wait_stale', why: quiet.why, since: last.at, ...(quiet.press ? {} : { noPress: true as const }) };
+  }
+  if (last !== null && last.kind === 'merge_enqueued') return null;
   if (last !== null && last.kind === 'stage_waiting' && f.now.getTime() - last.at.getTime() > STALE_WAIT_MS) {
     return { code: 'wait_stale', why: `This was waiting for a limit or a free slot, but nothing has asked again for ${minutes(f.now.getTime() - last.at.getTime())}.`, since: last.at };
   }
@@ -502,6 +548,7 @@ interface Row {
   install_host: string | null;
   last_activity: Date;
   queued: boolean;
+  enqueued_at: Date | null;
   /** The open public pull request of a paired item, or null. */
   public_pr: number | null;
   /** The stage Needs a person was entered from (null at any other stage, or none recorded). */
@@ -519,6 +566,54 @@ export function stallActionLabel(stage: string, facts: { discussionId: string | 
     return facts.prOpen === true ? null : 'Build again';
   }
   return STALL_ACTION_LABELS[stage] ?? (facts.jobFailed === true ? JOB_FAILED_LABELS[stage] ?? null : null);
+}
+
+/** The item (alias `w`) can be started by a number: its own issue's, its parent's, or its discussion's. */
+const startableSql = (w: string): string =>
+  `(${w}.gh_number IS NOT NULL OR (${w}.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items n WHERE n.account_id = ${w}.account_id AND n.id = ${w}.parent_id AND n.gh_number IS NOT NULL))
+    OR ${buildsWithoutIssueSql(w)})`;
+
+/** The refusals of a piece stacked on another pull request that the platform still acts on: its parent's next publish, or the restack once the parent merged (worker restack.ts). */
+const STACKED_RETRIED: readonly string[] = ['base_diverged', 'parent_not_on_default'];
+
+/**
+ * For each item whose first public push stands refused for a main that had moved on: since when it has waited, and whether the platform still tries by itself.
+ * The wait starts at the first refusal of the unbroken run of them: the push record's own time moves with every try.
+ */
+async function readRefusedFirstPushes(client: PoolClient, accountId: string, ids: string[]): Promise<Map<string, NonNullable<StallFacts['mainRefused']>>> {
+  const waiting = [...new Set([...NEWER_MAIN_REFUSALS, ...RESTACK_CURES])];
+  const { rows } = await client.query<{ id: string; push_id: string; code: string; stacked: boolean; parent_stage: string | null; managed: boolean; pushes: number; rounds: number; since: Date }>(
+    `SELECT w.id, p.id AS push_id, p.code, w.stack_parent_id IS NOT NULL AS stacked, sp.stage AS parent_stage, p.managed_by_person_at IS NOT NULL AS managed,
+            (SELECT count(*)::int FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') AS pushes,
+            (SELECT count(*)::int FROM run_events e JOIN agent_runs r ON r.account_id = e.account_id AND r.id = e.run_id
+              WHERE e.account_id = w.account_id AND r.work_item_id = w.id AND e.kind = $5 AND r.status NOT IN ('refused_spend', 'cancelled')) AS rounds,
+            COALESCE((SELECT min(COALESCE(a.finished_at, a.created_at)) FROM plane_push_attempts a
+                       WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push' AND a.outcome = ANY($3::text[])
+                         AND a.created_at > COALESCE((SELECT max(b.created_at) FROM plane_push_attempts b
+                                                       WHERE b.account_id = p.account_id AND b.plane_push_id = p.id AND b.kind = 'push' AND b.outcome <> ALL($3::text[])), '-infinity')), p.updated_at) AS since
+       FROM plane_pushes p
+       JOIN work_items w ON w.account_id = p.account_id AND w.id = p.work_item_id
+       LEFT JOIN work_items sp ON sp.account_id = w.account_id AND sp.id = w.stack_parent_id
+      WHERE p.account_id = $1 AND p.work_item_id = ANY($2::uuid[]) AND p.state = 'refused' AND p.pr_number IS NULL
+        AND (p.code = ANY($4::text[]) OR (w.stack_parent_id IS NOT NULL AND p.code = ANY($6::text[])))
+      ORDER BY p.created_at, p.id`,
+    [accountId, ids, waiting, [...NEWER_MAIN_REFUSALS], RESTACK_EVENT, [...STACKED_RETRIED]],
+  );
+  const out = new Map<string, NonNullable<StallFacts['mainRefused']>>();
+  for (const p of rows) {
+    if (!p.stacked) {
+      const wake = await readWakeCheck(client, accountId, p.id, p.push_id);
+      out.set(p.id, { at: p.since, selfPush: wake.ok && wake.note === null });
+      continue;
+    }
+    // The wake's own check refuses every stacked piece: what tries one again is its parent's publish and the restack.
+    const tried = STACKED_RETRIED.includes(p.code) && hasPushAttemptLeft(p.pushes) && !p.managed && p.rounds < MAX_RESTACKS
+      && p.parent_stage !== 'closed' && p.parent_stage !== 'closed_unmerged';
+    const held = tried ? await readHeldRestackSentence(client, accountId, p.id) : null;
+    const why = held ?? (tried ? (p.code === 'parent_not_on_default' ? STACKED_PARENT_BEHIND_SENTENCE : STACKED_WAITS_SENTENCE) : null);
+    out.set(p.id, { at: p.since, selfPush: tried && held === null, ...(why !== null ? { why } : {}) });
+  }
+  return out;
 }
 
 /** Oldest stop first would bury the new ones: newest first. `total` counts every stalled item, shown or not. */
@@ -553,7 +648,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
                   AND (s.kind IN ('build_waiting', 'stage_waiting', 'merge_gate', 'spec_build_by_dial') OR(s.kind = 'platform_check' AND s.code IN ('gate_ask_held', 'setup_restart_held', 'sibling_ask_held'))))
                 -- A job that keeps failing is nobody's any more (stageApprovalGate): the row shows at once.
                 AND NOT ${jobFailuresSpentSql('w.account_id', 'w.id')}) AS sweep_may_hold,
-              (w.gh_number IS NOT NULL OR (w.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND p.gh_number IS NOT NULL))) AS has_issue,
+              ${startableSql('w')} AS has_issue,
               -- A start or a run after the job failed: someone has started it again, and the failure says nothing any more.
               (COALESCE(e.code = ANY($4::text[]), false) AND (EXISTS (SELECT 1 FROM run_action_requests q WHERE q.account_id = w.account_id AND q.target_id = w.id AND q.kind NOT IN ('cancel_run', 'cancel_work_item') AND q.created_at > e.created_at)
                   OR EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.created_at > e.created_at))) AS superseded,
@@ -567,6 +662,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
               e.kind AS last_kind, e.code AS last_code, e.reasons AS last_reasons, e.created_at AS last_at,
               ${depsHostSql('w.account_id', 'e.run_id')} AS install_host,
               ${isQueuedSql('w.account_id', 'w.id')} AS queued,
+              (SELECT q.created_at FROM work_item_driver_events q WHERE q.account_id = w.account_id AND q.work_item_id = w.id AND q.kind = 'merge_enqueued' ORDER BY q.seq DESC LIMIT 1) AS enqueued_at,
               (SELECT p.pr_number FROM plane_pushes p WHERE p.account_id = w.account_id AND p.work_item_id = w.id AND p.pr_number IS NOT NULL
                   AND p.state NOT IN ('pr_closed', 'pr_merged', 'scope_refused') ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS public_pr,
               (SELECT t.from_stage FROM work_item_transitions t WHERE t.work_item_id = w.id AND t.to_stage = 'needs_human' ORDER BY t.at DESC, t.created_at DESC LIMIT 1) AS needs_human_from,
@@ -581,8 +677,9 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
                                AND v.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND v.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}' ORDER BY v.seq DESC LIMIT 1) e ON true
         WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL
           AND ($7::uuid IS NULL OR w.id = $7::uuid)
-          -- A planned part has no issue number of its own; it is listed only while the database says a person should hear about its wait.
-          AND ((w.gh_number IS NOT NULL AND w.stage = ANY($2::text[]))
+          -- An item approved from a proposal has no issue number and goes by its discussion. One with neither is left out: the approve route would refuse it.
+          AND ((w.stage = ANY($2::text[]) AND ${startableSql('w')})
+               -- A planned part at Triaged is listed only while the database says a person should hear about its wait.
                OR (w.stage = 'triaged' AND w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND planned_pr_child_hold(w.id, $3::interval) IS NOT NULL)
                -- A split item need not have an issue number.
                OR (w.stage = 'spec_ready' AND EXISTS (SELECT 1 FROM work_items c WHERE c.account_id = w.account_id AND c.parent_id = w.id AND c.planned_pr_key IS NOT NULL))
@@ -601,16 +698,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
     // Needs a person holds for a missing verdict (Approve re-enters the review) or is a build to run again: the one definition the approve route uses.
     const holds = new Set<string>();
     for (const r of res.rows) if (r.stage === 'needs_human' && (await readReviewHold(client, r.id))) holds.add(r.id);
-    const refusedPushes = await client.query<{ id: string; push_id: string; at: Date }>(
-      `SELECT work_item_id AS id, id AS push_id, updated_at AS at FROM plane_pushes
-        WHERE account_id = $1 AND work_item_id = ANY($2::uuid[]) AND state = 'refused' AND code = ANY($3::text[]) AND pr_number IS NULL ORDER BY created_at, id`,
-      [accountId, res.rows.map((r) => r.id), [...NEWER_MAIN_REFUSALS]],
-    );
-    const mainRefused = new Map<string, NonNullable<StallFacts['mainRefused']>>();
-    for (const p of refusedPushes.rows) {
-      const wake = await readWakeCheck(client, accountId, p.id, p.push_id);
-      mainRefused.set(p.id, { at: p.at, selfPush: wake.ok && wake.note === null });
-    }
+    const mainRefused = await readRefusedFirstPushes(client, accountId, res.rows.map((r) => r.id));
     const publish = await readTransientOutlook(client, accountId, res.rows.map((r) => r.id));
     return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null, main_refused: mainRefused.get(r.id) ?? null, publish_retry: publish.get(r.id) ?? null }));
   });
@@ -642,6 +730,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
       lastActivity: r.last_activity,
       now,
       queued: r.queued,
+      enqueuedAt: r.enqueued_at,
       ...(r.public_pr !== null ? { judgedPr: r.public_pr } : {}),
       mainRefused: r.main_refused,
       publishRetry: r.publish_retry,
@@ -653,7 +742,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
       stage: r.stage,
       code: stall.code,
       why: stall.why,
-      actionLabel: button,
+      actionLabel: stall.noPress === true ? null : button,
       since: stall.since,
       jobFailed: stall.jobFailed === true,
     });
