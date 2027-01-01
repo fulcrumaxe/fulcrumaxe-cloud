@@ -789,6 +789,40 @@ describe("D#598 P7c: a head that is only a merge of the base branch gets the del
     expect(t.started.map((s) => s.headSha)).toEqual([H2, H2]);
   });
 
+  // The branch is brought up to date after the reviewers answered and before the gate looks: the gate asks for passes on a head nobody was started for.
+  const behind = { outcome: "ready_human_merges", reasons: ["missing_run_code_reviewer", "missing_run_acceptance_tester"] };
+
+  it("a gate that misses the reviewers' runs on a head that moved since is answered by reading the new head, which carries the passes", async () => {
+    const w = fresh({ mergeOnly: [{ decision: "full_review", reason: "no_prior_review" }, { decision: "all_passed" }] });
+    const t = setup(w);
+    t.worker.advanceMergeGate.mockImplementationOnce(async () => {
+      w.head = H2;
+      return behind;
+    });
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+    expect(t.worker.advanceRecordMergeOnly.mock.calls.map((c) => c[1].headSha)).toEqual([H1, H2]);
+    expect(t.started.map((s) => s.headSha)).toEqual([H1, H1]);
+  });
+
+  it("with the head where it was, a missing run stops for a person as before, after one gate call", async () => {
+    const t = setup(fresh({ gates: [behind] }));
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("ready_human_merges");
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
+    expect(t.worker.advanceRecordRound).toHaveBeenCalledTimes(1);
+  });
+
+  it("a head that moves under every round stops after the review-round limit, not never", async () => {
+    const w = fresh();
+    const t = setup(w);
+    let moves = 0;
+    t.worker.advanceMergeGate.mockImplementation(async () => {
+      w.head = String(++moves).repeat(40);
+      return behind;
+    });
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "review_rounds_used" });
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(6);
+  });
+
   it("a head that moved while the re-check waited is looked at again, with nothing recorded for the stale one", async () => {
     const w = fresh({ mergeOnly: [{ decision: "head_moved" }, { decision: "all_passed" }] });
     const t = setup(w);

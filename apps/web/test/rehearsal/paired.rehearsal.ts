@@ -90,7 +90,9 @@ const CASES: Case[] = [
   { name: "CI is red once", scenario: { items: [one], redCi: 1 }, happens: [...opened, "push A2", "publish A updated"] },
   { name: "a reviewer asks for one change", scenario: { items: [{ ...one, reviewerAsks: true }] }, happens: [...opened, "review of A asks for a change", "push A2", "publish A updated"] },
   { name: "both default branches move during the review", scenario: { items: [one], mainsMove: true } },
-  { name: "webhooks come twice, and one late", scenario: { items: [one], badDelivery: true } },
+  // The reviewers' passes are for the head that was there when they started. The run reads the head again and takes the new one, or it would stop for good.
+  { name: "the branch is brought up to date while its reviewers run", scenario: { items: [one], updatedDuringReview: true } },
+  { name: "webhooks come twice, and one late",scenario: { items: [one], badDelivery: true } },
   { name: "CI takes a while and mergeability is unknown at first", scenario: { items: [one], slowCi: true }, happens: [...opened, "CI finishes"] },
   // No race at all: the second item is built after the first one's change is on the public main only.
   { name: "a second item changes a file the first one already merged", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1 } },
@@ -190,6 +192,12 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     if (process.env.REHEARSAL_LOG === "1") process.stdout.write(`${out.at}\n`);
     expect(out.done, out.at).toBe(true);
     if (happens) expect(out.did).toEqual(happens);
+    // A branch brought up to date under its reviewers: their passes carry to the new head, and no reviewer is started a second time.
+    if (scenario.updatedDuringReview) {
+      expect(out.broughtUpToDate, out.at).toBe(1);
+      const reviews = out.state.items[0]!.runs.map((r) => r.split(":")[0]!).filter((role) => role === "code-reviewer" || role === "acceptance-tester");
+      expect(reviews.sort(), out.state.items[0]!.runs.join(" ")).toEqual(["acceptance-tester", "code-reviewer"]);
+    }
     // Both pull requests of every item are finished: the public one merged, the private one closed by the sweep.
     expect(out.state.pulls.filter((p) => p.endsWith(":open"))).toEqual([]);
     // Each item's own change is on the public default branch, and no sibling's merge took it away again.

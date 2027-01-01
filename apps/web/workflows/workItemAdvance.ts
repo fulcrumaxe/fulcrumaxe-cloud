@@ -2379,6 +2379,14 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     }
     return owed === "unanswered" ? ("unsynced" as const) : owed;
   };
+  // The passes are for the head the reviewers read. A branch brought up to date while they ran leaves the gate asking for passes on the new head, which nothing
+  // else starts: answer "review again", so the loop reads that head (a merge of the base alone carries the passes over). Each such turn is one of MAX_REVIEW_ROUNDS.
+  const mergeReviewed = async (pr: { number: number; headSha: string }): Promise<Result | null> => {
+    const done = await mergeAfterPass(args, pr);
+    if (done === null || done.status !== "ready_human_merges" || !done.detail?.includes("missing_run_")) return done;
+    const now = await advanceFindPrStep(ctx);
+    return now.ok && now.headSha !== pr.headSha ? null : done;
+  };
   // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
   let askDue = true;
   // The failed tests the last fix round was told about, as hashes: a test red again after it is named as such to the next one. Held by this run of the
@@ -2406,7 +2414,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       // The base could not be taken in (a conflict, or no answer), or a person is to merge: nothing is reviewed on the old head. The gate answers, and owes the
       // conflict round where that is it.
       if (owed === "unsynced" || owed === "held") {
-        const done = await mergeAfterPass(args, pr);
+        const done = await mergeReviewed(pr);
         if (done !== null) return done;
         continue;
       }
@@ -2435,7 +2443,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
         if (owed === "review" || owed === "look") fullReview = pr.headSha;
         if (owed === "look") lookOnly = pr.headSha;
         if (owed === "review" || owed === "look" || owed === "updated") continue;
-        const done = await mergeAfterPass(args, pr);
+        const done = await mergeReviewed(pr);
         if (done !== null) return done;
         continue;
       }
@@ -2493,7 +2501,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     // finds every role's pass there. The gate reads this run on this head like any other.
     if (look && refused.length === 0 && verdicts.every((v) => v.verdict === "pass" && !v.environmentFailure && !v.unverifiable && !v.noVerdict)) {
       await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: "look_passed", recorded: "" });
-      const done = await mergeAfterPass(args, pr);
+      const done = await mergeReviewed(pr);
       if (done !== null) return done;
       continue;
     }
@@ -2519,7 +2527,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     if (round.decision === "all_passed") {
       // The base was just merged in: the new head is reviewed. Anything else that is still owed stops at the gate.
       if ((await closingCheck(pr)) === "updated") continue;
-      const done = await mergeAfterPass(args, pr);
+      const done = await mergeReviewed(pr);
       if (done !== null) return done;
       continue;
     }
