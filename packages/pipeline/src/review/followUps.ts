@@ -79,9 +79,10 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 /**
  * Cleaned text cut to `max` characters as the definer counts them (`char_length`: code points, not UTF-16 units), so an emoji counts once and a cut never
  * splits a pair. `cleanText` cuts by units, so it is asked for twice as many, enough for `max` code points of any width.
+ * It leaves the control characters above ASCII (U+0085 and the rest of that range), so those go here.
  */
-function boundedText(text: string, max: number): string {
-  return Array.from(cleanText(text, 2 * max).replace(LONE_SURROGATE, "")).slice(0, max).join("");
+export function boundedText(text: string, max: number): string {
+  return Array.from(cleanText(text, 2 * max).replace(LONE_SURROGATE, "").replace(/\p{Cc}/gu, "")).slice(0, max).join("");
 }
 
 /** The run's follow-ups, or `[]`: a run that did not succeed, no envelope, and a `follow_ups` that is absent, null, a string or an object all read as none. */

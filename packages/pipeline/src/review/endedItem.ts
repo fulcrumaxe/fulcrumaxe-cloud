@@ -1,8 +1,7 @@
 import type { Pool } from "pg";
-import { cleanText } from "@fx/core/src/plan/roadmapFile.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { TERMINAL_WORK_ITEM_STAGES, type WorkItemStage } from "@fx/core/src/work-items/stages.js";
-import { MAX_FOLLOW_UP_TITLE, MAX_FOLLOW_UP_WHY } from "./followUps.js";
+import { boundedText, MAX_FOLLOW_UP_TITLE, MAX_FOLLOW_UP_WHY } from "./followUps.js";
 import { readVerdict, type GatheredVerdict } from "./verdicts.js";
 
 /**
@@ -14,8 +13,6 @@ export async function endedStage(pool: Pool, accountId: string, workItemId: stri
   const stage = rows[0]?.stage;
   return stage !== undefined && TERMINAL_WORK_ITEM_STAGES.includes(stage) ? stage : null;
 }
-
-const cut = (text: string, max: number): string => Array.from(cleanText(text, 2 * max)).slice(0, max).join("");
 
 /**
  * One note per reviewer that did not pass: never an item of its own (`confirm_only`), so it starts nothing. The database
@@ -36,8 +33,8 @@ export async function recordEndedNotes(
       const run = (await client.query<{ status: string; envelope: Record<string, unknown> | null }>("SELECT status, envelope FROM agent_runs WHERE id = $1 AND account_id = $2", [v.runId, input.accountId])).rows[0];
       const said = run ? readVerdict(run.status, run.envelope) : null;
       if (!said || !said.hasVerdict || said.unverifiable === true || said.verdict === "pass") return;
-      const title = cut(`Not fixed before ${stage === "merged" ? "the merge" : "closing"}: ${v.role}, PR #${input.prNumber} at ${input.headSha.slice(0, 7)}`, MAX_FOLLOW_UP_TITLE);
-      const why = cut(said.findings.join(" | ") || said.summary || "The review asked for changes without naming them.", MAX_FOLLOW_UP_WHY);
+      const title = boundedText(`Not fixed before ${stage === "merged" ? "the merge" : "closing"}: ${v.role}, PR #${input.prNumber} at ${input.headSha.slice(0, 7)}`, MAX_FOLLOW_UP_TITLE);
+      const why = boundedText(said.findings.join(" | ") || said.summary || "The review asked for changes without naming them.", MAX_FOLLOW_UP_WHY);
       const note = JSON.stringify([{ title, why, confirm_only: true }]);
       for (const carrier of [runId, ...carriers.filter((id) => id !== runId)]) {
         const answer = (await client.query<{ r: { recorded?: number; duplicates?: number } | null }>("SELECT follow_ups_record($1, $2::jsonb) AS r", [carrier, note])).rows[0]?.r;
