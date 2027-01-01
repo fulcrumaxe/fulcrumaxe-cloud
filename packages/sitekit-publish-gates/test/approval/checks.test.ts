@@ -92,6 +92,7 @@ describe("evidence commits for check-redaction (D3-REDACT)", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  });
+    // Three real renders: the default 5 s runs out when the whole suite loads the machine.
+  }, 30_000);
 });
 

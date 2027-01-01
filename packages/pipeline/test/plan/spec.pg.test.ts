@@ -85,6 +85,28 @@ async function state(workItemId: string) {
 
 const count = (body: string, needle: string): number => body.split(needle).length - 1;
 
+// The seats of a round run side by side and post as they finish. A prompt that followed that order differed from run to run on the same answers.
+describe("the prompts of a panel do not depend on which seat finished first", () => {
+  it("the challenge round and the Spec writer read the comments in seat order, round after round", async () => {
+    const asked = async (order: readonly string[]): Promise<string[]> => {
+      const r = await rig();
+      const challenge = (req: { role: string; round: number }) => ({ comment: `${req.role} round ${req.round}: fine.`, stance: "agree", challenge: true });
+      for (const role of CRITICAL) r.runner.script[role] = { output: challenge };
+      const answer = r.runner.runSeat.bind(r.runner);
+      r.runner.runSeat = async (req, signal) => {
+        const result = await answer(req, signal);
+        await new Promise((done) => setTimeout(done, order.indexOf(req.role) * 150));
+        return result;
+      };
+      expect((await runSpecStep(r.deps, { workItemId: r.workItemId })).status).toBe("published");
+      const second = r.runner.requests.filter((q) => q.round === 2).sort((a, b) => a.role.localeCompare(b.role)).map((q) => q.prompt);
+      expect(second).toHaveLength(CRITICAL.length);
+      return [...second, ...r.writer.calls.map((c) => c.prompt)];
+    };
+    expect(await asked([...CRITICAL].reverse())).toEqual(await asked(CRITICAL));
+  });
+});
+
 describe("H15c criterion 5 (as replaced by C20): the Spec is a spec_versions row, spec_ready is a stage row, H14 triggers on the stage", () => {
   it("replay: discussing item -> panel -> Consensus Summary -> publishSpec -> spec_ready -> the REAL H14 dispatch fires (rows shown)", async () => {
     const accountId = await tenant();

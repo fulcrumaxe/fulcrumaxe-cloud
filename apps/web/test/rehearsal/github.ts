@@ -21,6 +21,7 @@ export interface FakePull {
   mergedAt?: string;
   draft: boolean;
   labels: string[];
+  reviews?: Array<{ id: number; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" }>;
 }
 
 export interface FakeRepo {
@@ -31,6 +32,8 @@ export interface FakeRepo {
   dir: string;
   pulls: FakePull[];
   checks: Map<string, Array<{ name: string; conclusion: string | null }>>;
+  /** Roles of people besides the owner, by login. */
+  collaborators?: Record<string, "admin" | "maintain" | "write" | "triage" | "read">;
 }
 
 interface Request {
@@ -45,7 +48,12 @@ interface Answer {
   headers?: Record<string, string>;
 }
 
+/** The app's bot login: real GitHub answers "<the app's slug>[bot]". */
+export const APP_LOGIN = "fulcrumaxe[bot]";
+
 const ENV = { PATH: process.env.PATH, GIT_AUTHOR_NAME: "person", GIT_AUTHOR_EMAIL: "person@example.test", GIT_COMMITTER_NAME: "person", GIT_COMMITTER_EMAIL: "person@example.test", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv;
+
+export const COMMIT_ID = /^[0-9a-f]{40}$/;
 
 export function createFakeGithub(faults: { redCi: number; ciRunning?: () => boolean; unknownReads?: number } = { redCi: 0 }) {
   let redLeft = faults.redCi;
@@ -58,10 +66,13 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
   const madeByApp = new Set<string>();
   let statusId = 0;
 
-  const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { env: ENV, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+  const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { env: ENV, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).toString().trim();
 
-  /** A commit made by "somebody": files written on `branch` (created from `from`) of the bare repository. Returns the new head. */
-  function commit(repo: FakeRepo, branch: string, files: Record<string, string>, message: string, from = "main", patch = ""): string {
+  /** Who a commit's list entry names: the app and GitHub's own committer for what the app had GitHub make, otherwise the person. */
+  const loginsOf = (sha: string): { author: { login: string }; committer: { login: string } } => ({ author: { login: madeByApp.has(sha) ? APP_LOGIN : "person" }, committer: { login: madeByApp.has(sha) ? "web-flow" : "person" } });
+
+  /** A commit made by "somebody": files written on `branch` (created from `from`) of the bare repository, and `removed` taken out. Returns the new head. */
+  function commit(repo: FakeRepo, branch: string, files: Record<string, string>, message: string, from = "main", patch = "", removed: readonly string[] = []): string {
     const work = mkdtempSync(path.join(root, "work-"));
     execFileSync("git", ["clone", "-q", repo.dir, work], { env: ENV, stdio: "ignore" });
     const exists = git(work, "branch", "-r", "--list", `origin/${branch}`) !== "";
@@ -70,6 +81,7 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
       writeFileSync(path.join(work, file), text);
     }
+    for (const file of removed) rmSync(path.join(work, file));
     git(work, "add", "-A");
     // A recorded agent's change, as a patch against the commit its working copy was on.
     if (patch !== "") execFileSync("git", ["-C", work, "apply", "--index", "--3way", "--binary", "-"], { env: ENV, input: patch, stdio: ["pipe", "ignore", "pipe"] });
@@ -82,11 +94,19 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
     return sha;
   }
 
-  function addRepo(owner: string, name: string, id: number, isPrivate: boolean, files: Record<string, string>): FakeRepo {
+  /** `tree` starts the repository at a commit of a real one on this disk (its history comes along); otherwise `files` are its first commit. */
+  function addRepo(owner: string, name: string, id: number, isPrivate: boolean, files: Record<string, string>, tree?: { repo: string; commit: string }): FakeRepo {
     const dir = path.join(root, `${name}.git`);
     execFileSync("git", ["init", "-q", "--bare", "-b", "main", dir], { env: ENV });
     const repo: FakeRepo = { owner, name, id, isPrivate, dir, pulls: [], checks: new Map() };
     repos.set(`${owner}/${name}`, repo);
+    if (tree) {
+      // The commit can come from a recording file: a full id and nothing else, after the mark that ends git's options.
+      if (!COMMIT_ID.test(tree.commit)) throw new Error("addRepo: the tree's commit must be a full 40-digit id");
+      git(dir, "fetch", "-q", "--end-of-options", tree.repo, tree.commit);
+      git(dir, "update-ref", "refs/heads/main", tree.commit);
+      return repo;
+    }
     const work = mkdtempSync(path.join(root, "seed-"));
     execFileSync("git", ["init", "-q", "-b", "main", work], { env: ENV });
     for (const [file, text] of Object.entries(files)) {
@@ -150,11 +170,34 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
     }],
     ["POST", /^\/statuses\/([0-9a-f]{40})$/, (_r, m, req) => {
       const b = req.body as { state: string; context: string; description?: string };
-      statuses.set(m[1]!, [{ ...b, id: ++statusId, creator: { login: "fulcrumaxe[bot]", type: "Bot" } }, ...(statuses.get(m[1]!) ?? []).filter((s) => s.context !== b.context)]);
+      statuses.set(m[1]!, [{ ...b, id: ++statusId, creator: { login: APP_LOGIN, type: "Bot" } }, ...(statuses.get(m[1]!) ?? []).filter((s) => s.context !== b.context)]);
       return ok({ id: statusId, ...b }, 201);
     }],
     ["GET", /^\/branches\/main\/protection\/required_status_checks$/, () => ok({ strict: false, contexts: ["test"], checks: [{ context: "test", app_id: 15368 }] })],
     ["GET", /^\/rules\/branches\/main$/, () => ok([])],
+    // The protection of a whole branch: only main has one, and it says the same as the required checks above.
+    ["GET", /^\/branches\/([^/]+)\/protection$/, (r, m) => {
+      const branch = decodeURIComponent(m[1]!);
+      if (!head(r, `refs/heads/${branch}`)) return { status: 404, body: { message: "Branch not found" }, headers: {} };
+      if (branch !== "main") return { status: 404, body: { message: "Branch not protected" }, headers: {} };
+      return ok({ required_status_checks: { strict: false, contexts: ["test"], checks: [{ context: "test", app_id: 15368 }] }, enforce_admins: { enabled: false } });
+    }],
+    // GitHub's older word knows no "maintain" or "triage": they read as write and read. A stranger can read a public repository and nothing of a private one.
+    ["GET", /^\/collaborators\/([^/]+)\/permission$/, (r, m) => {
+      const login = decodeURIComponent(m[1]!);
+      const role = login === r.owner ? "admin" : (r.collaborators?.[login] ?? (r.isPrivate ? "" : "read"));
+      const permission = { admin: "admin", maintain: "write", write: "write", triage: "read", read: "read", "": "none" }[role];
+      return ok({ permission, role_name: role, user: { login } });
+    }],
+    // Only an approval or a request for changes can be dismissed, and only with a message.
+    ["PUT", /^\/pulls\/(\d+)\/reviews\/(\d+)\/dismissals$/, (r, m, req) => {
+      const review = pullOf(r, m[1]!)?.reviews?.find((x) => x.id === Number(m[2]));
+      if (!review) return missing();
+      const message = (req.body as { message?: string } | undefined)?.message;
+      if (!message || (review.state !== "APPROVED" && review.state !== "CHANGES_REQUESTED")) return { status: 422, body: { message: "Validation Failed" }, headers: {} };
+      review.state = "DISMISSED";
+      return ok({ id: review.id, state: review.state });
+    }],
     ["GET", /^\/git\/commits\/([0-9a-f]{40})$/, (r, m) => {
       if (!head(r, m[1]!)) return missing();
       const [tree, parents, message] = git(r.dir, "show", "-s", "--format=%T%x00%P%x00%B", m[1]!).split("\0");
@@ -169,16 +212,18 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       const files = git(r.dir, "diff", "--name-status", "--no-renames", `${merge}..${tip}`).split("\n").filter(Boolean).map((line) => ({ status: { A: "added", M: "modified", D: "removed" }[line[0] as "A"] ?? "modified", filename: line.split("\t")[1]!, changes: 1, patch: patchOf(r, `${merge}..${tip}`, line.split("\t")[1]!) }));
       return ok({ status: commits.length === 0 ? (behind ? "behind" : "identical") : behind ? "diverged" : "ahead", ahead_by: commits.length, behind_by: behind, total_commits: commits.length, merge_base_commit: { sha: merge }, base_commit: { sha: base }, commits: commits.map((sha) => ({ sha })), files });
     }],
+    ["GET", /^\/git\/blobs\/([0-9a-f]{40})$/, (r, m) => {
+      const bytes = execFileSync("git", ["-C", r.dir, "cat-file", "blob", m[1]!], { env: ENV, maxBuffer: 1 << 28 });
+      return ok({ sha: m[1], size: bytes.length, encoding: "base64", content: bytes.toString("base64") });
+    }],
     // The commit list, newest first. A merge the app asked for is written by its bot and signed by GitHub; anything else is a person's.
     ["GET", /^\/commits$/, (r, _m, req) => {
       const q = (req.query ?? {}) as { sha?: string; per_page?: number; page?: number };
       const per = Number(q.per_page ?? 30);
       const shas = git(r.dir, "rev-list", `--max-count=${per}`, `--skip=${(Number(q.page ?? 1) - 1) * per}`, String(q.sha ?? "main")).split("\n").filter(Boolean);
       return ok(shas.map((sha) => {
-        const app = madeByApp.has(sha);
         const parents = git(r.dir, "show", "-s", "--format=%P", sha).split(" ").filter(Boolean);
-        const login = { author: { login: app ? "fulcrumaxe[bot]" : "person" }, committer: { login: app ? "web-flow" : "person" } };
-        return { sha, parents: parents.map((p) => ({ sha: p })), ...login, commit: { message: git(r.dir, "show", "-s", "--format=%B", sha), verification: { verified: app } } };
+        return { sha, parents: parents.map((p) => ({ sha: p })), ...loginsOf(sha), commit: { message: git(r.dir, "show", "-s", "--format=%B", sha), verification: { verified: madeByApp.has(sha) } } };
       }));
     }],
     ["GET", /^\/commits\/([0-9a-f]{40})$/, (r, m) => {
@@ -187,7 +232,7 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       // As GitHub lists a merge: against its first parent only (`diff-tree -m` lists every parent's side, whatever else it is given).
       const diff = parents[0] ? [parents[0], m[1]!] : ["--root", "--no-commit-id", m[1]!];
       const files = git(r.dir, "diff-tree", "--name-only", "-r", ...diff).split("\n").filter(Boolean).map((filename) => ({ filename, status: "modified" }));
-      return ok({ sha: m[1], parents: parents.map((sha) => ({ sha })), author: { login: "fulcrumaxe[bot]" }, committer: { login: "fulcrumaxe[bot]" }, commit: { verification: { verified: false, reason: "unsigned" } }, files });
+      return ok({ sha: m[1], parents: parents.map((sha) => ({ sha })), author: { login: APP_LOGIN }, committer: { login: APP_LOGIN }, commit: { verification: { verified: false, reason: "unsigned" } }, files });
     }],
     ["PUT", /^\/pulls\/(\d+)\/merge$/, (r, m, req) => {
       const p = pullOf(r, m[1]!);
@@ -271,7 +316,8 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
       if (!p) return missing();
       if (Number(req.query?.page ?? 1) > 1) return ok([]);
       const log = git(r.dir, "log", "--reverse", "-z", "--format=%H%n%B", `${p.base}..${p.headSha}`);
-      return ok(log.split("\0").filter(Boolean).map((entry) => ({ sha: entry.slice(0, 40), commit: { message: entry.slice(41).trimEnd() } })));
+      // Real GitHub names an author and a committer on every entry (null only for an address it knows no account for), and the product refuses a list without them.
+      return ok(log.split("\0").filter(Boolean).map((entry) => ({ sha: entry.slice(0, 40), ...loginsOf(entry.slice(0, 40)), commit: { message: entry.slice(41).trimEnd() } })));
     }],
     ["GET", /^\/pulls\/(\d+)\/files$/, (r, m) => {
       const p = pullOf(r, m[1]!);
@@ -302,7 +348,7 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
     // An open pull request's head is wherever its branch is now.
     if (p.state === "open") p.headSha = head(r, p.head)!;
     const side = (ref: string, sha: string) => ({ ref, sha, repo: repoJson(r), label: `${r.owner}:${ref}` });
-    return { created_at: p.createdAt, updated_at: p.mergedAt ?? p.createdAt, merged_at: p.mergedAt ?? null, closed_at: p.mergedAt ?? null, author_association: "NONE", number: p.number, node_id: `PR_${r.name}_${p.number}`, title: p.title, body: p.body, state: p.state, draft: p.draft, merged: p.merged, merge_commit_sha: p.mergeSha ?? null, mergeable: true, mergeable_state: "clean", changed_files: changed(r, p).length, commits: Number(git(r.dir, "rev-list", "--count", `${p.base}..${p.headSha}`)), head: side(p.head, p.headSha), base: side(p.base, head(r, p.base)!), html_url: `https://github.com/${r.owner}/${r.name}/pull/${p.number}`, url: `https://github.com/${r.owner}/${r.name}/pull/${p.number}`, user: { login: "fulcrumaxe[bot]", type: "Bot" }, labels: p.labels.map((name) => ({ name })), auto_merge: null };
+    return { created_at: p.createdAt, updated_at: p.mergedAt ?? p.createdAt, merged_at: p.mergedAt ?? null, closed_at: p.mergedAt ?? null, author_association: "NONE", number: p.number, node_id: `PR_${r.name}_${p.number}`, title: p.title, body: p.body, state: p.state, draft: p.draft, merged: p.merged, merge_commit_sha: p.mergeSha ?? null, mergeable: true, mergeable_state: "clean", changed_files: changed(r, p).length, commits: Number(git(r.dir, "rev-list", "--count", `${p.base}..${p.headSha}`)), head: side(p.head, p.headSha), base: side(p.base, head(r, p.base)!), html_url: `https://github.com/${r.owner}/${r.name}/pull/${p.number}`, url: `https://github.com/${r.owner}/${r.name}/pull/${p.number}`, user: { login: APP_LOGIN, type: "Bot" }, labels: p.labels.map((name) => ({ name })), auto_merge: null };
   }
 
   /** The GraphQL documents the product sends, by operation name. */

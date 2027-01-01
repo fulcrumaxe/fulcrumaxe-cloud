@@ -27,6 +27,15 @@ export interface Step {
   ms: number;
   turns: number;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /** `stepSum` of the step as recorded. Absent in a hand-written step and in a recording made before it. */
+  sum?: string;
+}
+
+/** A checksum of everything a step holds, so that a saved step changed by hand is noticed. It is no signature: whoever edits the file can also remove it. */
+export function stepSum(step: Step): string {
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value) ? value.map(ordered) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "sum").sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, v]) => [key, ordered(v)])) : value;
+  return createHash("sha256").update(JSON.stringify(ordered(step))).digest("hex");
 }
 
 export interface Recording {
@@ -49,6 +58,10 @@ export interface StepRequest {
   argv: readonly string[];
   /** The commit the run's working copy is on. */
   checkout: string;
+  /** The git directory that commit is in. */
+  repo: string;
+  /** Called while the step's agent is at work, so that the app which asked does not take the step for lost. */
+  alive?: () => void;
 }
 
 export type StepResult = Pick<Step, "exit" | "answer" | "patch"> & Partial<Step>;
@@ -119,6 +132,11 @@ export function loadRecording(file: string): Recording {
   const recording = JSON.parse(readFileSync(file, "utf8")) as Recording;
   // The base goes to git: a full commit id and nothing else.
   if (recording.base !== undefined && !/^[0-9a-f]{40}$/.test(String(recording.base))) throw new Error(`the recording's base is not a full 40-digit commit id`);
+  // An edited file: commit messages go to git and to the scan as text.
+  for (const step of Array.isArray(recording.steps) ? recording.steps : []) {
+    if (step.commits !== undefined && !(Array.isArray(step.commits) && step.commits.every((message) => typeof message === "string"))) throw new Error(`the recording's commit messages are not a list of texts`);
+    if (step.sum !== undefined && step.sum !== stepSum(step)) throw new Error(`the saved step ${name(step)} was changed after it was recorded (its checksum no longer fits)`);
+  }
   return recording;
 }
 
