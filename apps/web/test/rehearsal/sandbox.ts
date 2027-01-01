@@ -3,7 +3,8 @@
  * sandbox (pp-) answers with what the scripted publish says. The recorder behaviour the real VM has comes from the runner package's `recordingSdk`.
  */
 import type { SdkCommand, SdkSandbox, VercelSandboxSdk } from "@fx/runner";
-import { CLAUDE_CLI_VERSION, DETECT_NONE, DETECT_SCRIPT, recordingSdk } from "../../../../packages/worker/test/support/rehearsalRunner.js";
+import { RUNNER_ELIGIBLE_ROLES } from "../../../../packages/runner-protocol/src/job.js";
+import { CLAUDE_CLI_VERSION, DETECT_NONE, DETECT_SCRIPT, parseSandboxName, recordingSdk } from "../../../../packages/worker/test/support/rehearsalRunner.js";
 
 export interface AgentCall {
   sandbox: string;
@@ -25,9 +26,16 @@ export interface SandboxScript {
   checkoutHead(call: AgentCall): string;
 }
 
-/** The roles the scripted agent plays. A sandbox of any other is named "unknown", which fails the run. */
-export const PANEL_ROLES = ["technical-architect", "product-owner", "performance-expert"];
-const ROLES = ["project-manager", "executor", "code-reviewer", "security-reviewer", "acceptance-tester", ...PANEL_ROLES];
+/**
+ * The role a sandbox's name says, read by the product's own parser, against the product's own list of roles: no second list to fall behind it. A name of neither
+ * kind is "unknown"; a role the product does not list is "unknown (its name)". Both fail the run.
+ */
+export function roleOf(sandbox: string): string {
+  const parsed = parseSandboxName(sandbox);
+  const role = parsed?.kind === "executor" ? "executor" : parsed?.kind === "ephemeral" ? parsed.role : undefined;
+  if (role === undefined) return "unknown";
+  return (RUNNER_ELIGIBLE_ROLES as readonly string[]).includes(role) ? role : `unknown (${role})`;
+}
 
 export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSandboxSdk {
   const boxes = new Map<string, SdkSandbox>();
@@ -35,7 +43,7 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
     const files = new Map<string, string>();
     let argv: readonly string[] = [];
     let promptFile = "";
-    const call = (): AgentCall => ({ sandbox: name, role: ROLES.find((r) => name.includes(r)) ?? "unknown", files, argv, promptFile });
+    const call = (): AgentCall => ({ sandbox: name, role: roleOf(name), files, argv, promptFile });
     return {
       name,
       status: "running",
