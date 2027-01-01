@@ -25,6 +25,8 @@ import { clearBranchPushedByPerson, clearReplaceAuthorization, raiseBranchPushed
  * Either read failing refuses the round with a named code; nothing ever falls back to the recorded head.
  */
 export interface FixRoundHeadPorts {
+  /** Parts of a planned change: whether `head` holds each of these merged pull requests' merge commits. A throw is "GitHub could not be asked". */
+  holdsPulls?: (input: { repo: { id: string; owner: string; name: string }; head: string; prNumbers: readonly number[] }) => Promise<boolean>;
   /** The private branch's head now, or null when the branch does not exist. A throw is "GitHub could not be asked". */
   privateHead?: (input: { repo: { id: string; owner: string; name: string }; branch: string }) => Promise<string | null>;
   /** The paired public branch's head now, or null when the branch does not exist. A throw is "GitHub could not be asked". */

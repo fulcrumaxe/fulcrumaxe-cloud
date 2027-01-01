@@ -6,9 +6,10 @@ import { createPool } from "@fx/db/src/pool.js";
 import { plannedFixture, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
-import { readClosingSentence, readClosingState, readLeftToPartsSentence, settlePartClaims } from "@fx/core/src/work-items/partContext.js";
+import { PART_LOOK_CODE, readClosingSentence, readClosingState, readLeftToPartsSentence, readNamedParts, recordPartsContained, settlePartClaims } from "@fx/core/src/work-items/partContext.js";
 import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceReviewDeps } from "../src/advance.js";
 import type { FixRoundHeadPorts } from "../src/fixRoundHeads.js";
+import { createSiblingConflictWake } from "../src/siblingConflictWake.js";
 
 /**
  * [pg] The last planned part of a split change, where something was left to a part on the way: it owes a look at the whole change before anything merges by itself.
@@ -33,10 +34,11 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
   const HEAD = "a".repeat(40);
   const BASE = "f".repeat(40);
   const MERGED_HEAD = "c".repeat(40);
+  const NEXT = " Merge it yourself, or ask for changes. After a push of your own, press Check the merge to have it reviewed.";
   const registry = { sandbox: { cancel: async () => ({ settled_usd: 0, released_usd: 0 }) } } as unknown as ExecutionTargetRegistry;
   const review: AdvanceReviewDeps = { load: vi.fn(), recordRound: vi.fn(), resume: vi.fn(), mergeGate: vi.fn() } as never;
-  const module = (syncBase?: FixRoundHeadPorts["syncBase"]) =>
-    createAdvanceModule(writerPool, { startAdvance: async () => undefined, triage: null, registry, review, ...(syncBase ? { fixHeads: { syncBase } } : {}) } as unknown as AdvanceModuleDeps);
+  const module = (fixHeads?: FixRoundHeadPorts) =>
+    createAdvanceModule(writerPool, { startAdvance: async () => undefined, triage: null, registry, review, ...(fixHeads ? { fixHeads } : {}) } as unknown as AdvanceModuleDeps);
 
   /** `ui` and `docs` are merged; `api` is last. `left`: the key a sibling's tester left something to. */
   async function last(left: string | null = "api"): Promise<{ f: PlannedFixture; id: string }> {
@@ -59,32 +61,200 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
   const state = (f: PlannedFixture, id: string) => withTenant(writerPool, f.t.accountId, (c) => readClosingState(c, f.t.accountId, id));
   const testerRun = (f: PlannedFixture, id: string, head: string, ago = "0 seconds") =>
     admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha, created_at) VALUES ($1, $2, $3, 'acceptance-tester', 'production', 'succeeded', '{\"verdict\":\"pass\"}', $4, now() - $5::interval)", [randomUUID(), f.t.accountId, id, head, ago]);
-  const check = (f: PlannedFixture, id: string, syncBase?: FixRoundHeadPorts["syncBase"]) =>
-    module(syncBase).advanceClosingCheck!({ accountId: f.t.accountId, userId: f.t.userId, workItemId: id, haltEpoch: 0 }, { headSha: HEAD, prNumber: 9, branch: "fx/41-api" });
+  /** `live`: where the branch stands when the base has been looked at. `holdsPulls`: GitHub's answer about the parts' merge commits; absent, it is not asked. */
+  const check = (f: PlannedFixture, id: string, syncBase?: FixRoundHeadPorts["syncBase"], headSha = HEAD, live = headSha, holdsPulls?: FixRoundHeadPorts["holdsPulls"]) =>
+    module(syncBase || holdsPulls ? { ...(syncBase ? { syncBase, privateHead: async () => live } : {}), ...(holdsPulls ? { holdsPulls } : {}) } : undefined)
+      .advanceClosingCheck!({ accountId: f.t.accountId, userId: f.t.userId, workItemId: id, haltEpoch: 0 }, { headSha, prNumber: 9, branch: "fx/41-api" });
+  /** The platform has established that `head` holds what the named parts merged. */
+  const holds = (f: PlannedFixture, id: string, head: string) =>
+    withTenant(writerPool, f.t.accountId, async (c) => {
+      const named = await readNamedParts(c, f.t.accountId, id);
+      if (named !== null) await recordPartsContained(c, f.t.accountId, id, head, 9, named.keys);
+    });
+  /** The pull requests the two other parts merged. */
+  const pulls = async (f: PlannedFixture) => {
+    for (const [key, pr] of [["ui", 7], ["docs", 8]] as const) {
+      await withTenant(writerPool, f.t.accountId, (c) => recordDriverEvent(c, f.t.accountId, { workItemId: f.kids[key]!, kind: "merge_gate", code: "merged", dedupeKey: `merged:${pr}`, headSha: HEAD, prNumber: pr }));
+    }
+  };
+  const upToDate: FixRoundHeadPorts["syncBase"] = async () => ({ kind: "up_to_date", baseSha: BASE, baseRef: "main", stacked: false }) as never;
+  const mergedIn: FixRoundHeadPorts["syncBase"] = async () => ({ kind: "merged", sha: MERGED_HEAD, parents: [HEAD, BASE], baseSha: BASE, baseRef: "main" }) as never;
 
-  it("is owed once every other part is merged and something was left to a part, until a review of this head is started after the last merge", async () => {
+  /** `api` passed review and waits: its approval and its pull request's number, as the wake of a merge reads them. */
+  async function waiting(f: PlannedFixture, id: string): Promise<void> {
+    await admin.query(
+      `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+       VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+      [randomUUID(), f.t.accountId, id, `session:${f.t.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: id, advance: "started" })]);
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', $3, 9, 'gate')", [f.t.accountId, id, HEAD]);
+  }
+
+  it("starts the waiting part by itself, once, only after the last part it waits for has merged, and its look is one acceptance review", async () => {
+    const { f, id } = await last();
+    await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = ANY($1::uuid[])", [[f.kids.ui!, f.kids.docs!]]);
+    await admin.query("DELETE FROM work_item_transitions WHERE account_id = $1 AND work_item_id = ANY($2::uuid[]) AND to_stage = 'merged'", [f.t.accountId, [f.kids.ui!, f.kids.docs!]]);
+    await withTenant(writerPool, f.t.accountId, (c) => recordDriverEvent(c, f.t.accountId, { workItemId: f.kids.docs!, kind: "review_verdicts", code: "left_to_parts", dedupeKey: "left-ui", reasons: ["c1_ui"], headSha: HEAD, prNumber: 8, round: 0 }));
+    await withTenant(writerPool, f.t.accountId, (c) => recordDriverEvent(c, f.t.accountId, { workItemId: f.kids.ui!, kind: "review_verdicts", code: "left_to_parts", dedupeKey: "left-docs", reasons: ["c2_docs"], headSha: HEAD, prNumber: 8, round: 0 }));
+    await waiting(f, id);
+    const repo = (await admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [id])).rows[0]!.repo_id;
+    const started: string[] = [];
+    const wake = createSiblingConflictWake(writerPool, { startAdvance: async (a) => void started.push(a.workItemId), log: () => undefined });
+    const run = (pr: number) => wake.wakeConflictingSiblings({ accountId: f.t.accountId, repoId: repo, merged: { repoFullName: "acme/widgets", prNumber: pr }, isConflicting: async () => false });
+
+    await merged(f, f.kids.ui!);
+    expect(await run(21)).toBe(0); // docs is still to come
+    await merged(f, f.kids.docs!);
+    expect(await run(22)).toBe(1);
+    expect(await run(22)).toBe(0);
+    expect(await run(23)).toBe(0);
+    expect(started).toEqual([id]);
+    // It had passed before the last part merged. The base is merged in, and on that new head one acceptance review is what is left, not a review by everyone.
+    await testerRun(f, id, HEAD, "1 hour");
+    expect(await check(f, id, mergedIn)).toBe("updated");
+    expect(await check(f, id, upToDate, MERGED_HEAD)).toBe("look");
+    // Nothing is left to a person while that review runs.
+    const card = () => withTenant(writerPool, f.t.accountId, (c) => readClosingSentence(c, f.t.accountId, id));
+    expect(await card()).toContain("a person merges");
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'acceptance-tester', 'production', 'running', $4)", [randomUUID(), f.t.accountId, id, MERGED_HEAD]);
+    expect(await card()).toBeNull();
+  });
+
+  it("starts the waiting part however many older pull requests of the repository are open, and leaves a paired repository's part to a person", async () => {
+    const { f, id } = await last();
+    await waiting(f, id);
+    const repo = (await admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [id])).rows[0]!.repo_id;
+    // Twelve older open pull requests: more than the conflict wake reads.
+    for (let n = 0; n < 12; n++) {
+      const other = randomUUID();
+      await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number, created_at) VALUES ($1, $2, $3, 'feature', 'internal', 'pr_opened', $4, now() - interval '1 day')", [other, f.t.accountId, repo, 7000 + n]);
+      await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', $3, $4, 'gate')", [f.t.accountId, other, HEAD, 300 + n]);
+    }
+    const started: string[] = [];
+    const wake = createSiblingConflictWake(writerPool, { startAdvance: async (a) => void started.push(a.workItemId), log: () => undefined });
+    const run = () => wake.wakeConflictingSiblings({ accountId: f.t.accountId, repoId: repo, merged: { repoFullName: "acme/widgets", prNumber: 22 }, isConflicting: async () => false });
+    await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/'])", [repo, f.t.accountId]);
+    expect(await run()).toBe(0);
+    expect(await withTenant(writerPool, f.t.accountId, (c) => readClosingSentence(c, f.t.accountId, id))).toContain("a person merges");
+    await admin.query("DELETE FROM repo_pairing WHERE repo_id = $1", [repo]);
+    expect(await run()).toBe(1);
+    expect(started).toEqual([id]);
+  });
+
+  it("is owed once every other part is merged and something was left to a part, until a review of a head that holds them passes", async () => {
     const { f, id } = await last();
     await testerRun(f, id, HEAD, "1 hour");
     expect(await state(f, id)).toBe("needed");
+    await holds(f, id, HEAD);
+    expect(await state(f, id)).toBe("none"); // a review of that head is the look, however long ago it ran
+  });
+
+  it("asks GitHub about the parts' own merge commits, and merges and reviews nothing where the reviewed head holds them, however far the base has moved", async () => {
+    const { f, id } = await last();
+    await pulls(f);
+    // Merged three days ago; the review is of a head made since. The base has moved many times: it is not even asked about.
+    await admin.query("UPDATE work_item_transitions SET at = now() - interval '3 days', created_at = now() - interval '3 days' WHERE account_id = $1 AND to_stage = 'merged'", [f.t.accountId]);
     await testerRun(f, id, HEAD);
+    const asked: unknown[] = [];
+    const never: FixRoundHeadPorts["syncBase"] = async () => { throw new Error("nothing is merged"); };
+    expect(await check(f, id, never, HEAD, HEAD, async (input) => (asked.push([input.head, [...input.prNumbers].sort()]), true))).toBe("none");
+    expect(asked).toEqual([[HEAD, [7, 8]]]);
     expect(await state(f, id)).toBe("none");
   });
 
-  it("keeps the look on a later head while the parts stand as they did, and drops it when one merges or closes after", async () => {
+  it("merges the base in where a part's merge commit is missing, and asks again where GitHub gives no answer", async () => {
     const { f, id } = await last();
+    await pulls(f);
+    await testerRun(f, id, HEAD, "1 hour");
+    expect(await check(f, id, mergedIn, HEAD, HEAD, async () => { throw new Error("502"); })).toBe("unanswered");
+    expect(await check(f, id, async () => { throw new Error("502"); }, HEAD, HEAD, async () => false)).toBe("unanswered");
+    expect(await check(f, id, mergedIn, HEAD, HEAD, async () => false)).toBe("updated");
+    // The new head holds them: one acceptance review is what is left.
+    expect(await check(f, id, upToDate, MERGED_HEAD, MERGED_HEAD, async () => true)).toBe("look");
+  });
+
+  it("does not ask for a comparison of a repository whose code stays on the customer's machine", async () => {
+    const { f, id } = await last();
+    await pulls(f);
+    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = (SELECT repo_id FROM work_items WHERE id = $1)", [id]);
+    expect(await check(f, id, upToDate, HEAD, HEAD, async () => { throw new Error("never asked"); })).toBe("review");
+  });
+
+  // THE RULE. Whatever started a run (the codes a start is recorded under, and a press or the sweep, which record none), the look is cleared by one thing only: a
+  // passed acceptance review of a head that holds the merge of every other part. The merge gate refuses while the state is not `none`.
+  it.each([
+    "sibling_merged", PART_LOOK_CODE, "sibling_ask_held", "waiting_for_review", null,
+  ])("is not cleared by a review of a head without the parts, whatever started the run (%s)", async (code) => {
+    const { f, id } = await last();
+    await waiting(f, id);
+    if (code !== null) await withTenant(writerPool, f.t.accountId, (c) => recordDriverEvent(c, f.t.accountId, { workItemId: id, kind: "stage_waiting", stage: "review", attempt: 0, code, dedupeKey: code, headSha: HEAD, prNumber: 9 }));
+    const load = await createAdvanceModule(writerPool, { startAdvance: async () => undefined, triage: null, registry, review: { ...review, load: async () => ({ ok: true, ctx: {} }) } } as unknown as AdvanceModuleDeps)
+      .advanceLoadReview!({ accountId: f.t.accountId, userId: f.t.userId, workItemId: id, haltEpoch: 0 });
+    expect(load).toMatchObject({ ok: true, ctx: { partLookPending: true } });
+    // The old head, reviewed again by this run: nothing is cleared.
+    await testerRun(f, id, HEAD);
+    expect(await state(f, id)).toBe("needed");
+    // The head with the parts: a review that did not pass clears nothing, and neither does one of another head.
+    await holds(f, id, MERGED_HEAD);
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'acceptance-tester', 'production', 'succeeded', '{\"verdict\":\"needs-fix\"}', $4)", [randomUUID(), f.t.accountId, id, MERGED_HEAD]);
+    await testerRun(f, id, "d".repeat(40));
+    expect(await state(f, id)).toBe("needed");
+    await testerRun(f, id, MERGED_HEAD);
+    expect(await state(f, id)).toBe("none");
+  });
+
+  it("starts a run of a paired repository's part as any other: its look is not had here", async () => {
+    const { f, id } = await last();
+    const repo = (await admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [id])).rows[0]!.repo_id;
+    await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/'])", [repo, f.t.accountId]);
+    const load = await createAdvanceModule(writerPool, { startAdvance: async () => undefined, triage: null, registry, review: { ...review, load: async () => ({ ok: true, ctx: {} }) } } as unknown as AdvanceModuleDeps)
+      .advanceLoadReview!({ accountId: f.t.accountId, userId: f.t.userId, workItemId: id, haltEpoch: 0 });
+    expect(load.ok && load.ctx.partLookPending).toBeUndefined();
+  });
+
+  it("asks once about an item that had its look before there was a record, and lets it go on", async () => {
+    const { f, id } = await last();
+    await testerRun(f, id, HEAD, "1 hour");
+    expect(await check(f, id, async () => { throw new Error("no answer"); })).toBe("unanswered");
+    expect(await withTenant(writerPool, f.t.accountId, (c) => readClosingSentence(c, f.t.accountId, id))).toContain("After a push of your own, press Check the merge");
+    expect(await check(f, id, upToDate)).toBe("none");
+    expect(await state(f, id)).toBe("none");
+  });
+
+  it("writes down nothing where a part merges while the base is looked at, or the branch has moved from the head it holds", async () => {
+    const { f, id } = await last(null);
+    await unmerge(f, "ui");
+    await unmerge(f, "docs");
+    await claimed(f, id, HEAD, [{ criterion: 2, part: "ui" }], "1 hour");
+    await merged(f, f.kids.ui!);
+    expect(await check(f, id, upToDate, HEAD, "d".repeat(40))).toBe("unsynced"); // a push since the head was read
+    expect((await admin.query("SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'parts_contained'", [id])).rows).toHaveLength(0);
+    // A part merging between the question and the record is not written down as held by that head.
+    const other = await last();
+    await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [other.f.kids.docs]);
+    await admin.query("DELETE FROM work_item_transitions WHERE work_item_id = $1", [other.f.kids.docs]);
+    await claimed(other.f, other.id, HEAD, [{ criterion: 2, part: "ui" }], "1 hour");
+    await check(other.f, other.id, async (input) => (await merged(other.f, other.f.kids.docs!), upToDate(input)));
+    const { rows } = await admin.query<{ reasons: string[] }>("SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'parts_contained'", [other.id]);
+    expect(rows.map((r) => r.reasons)).toEqual([["part_ui"]]);
+    expect(await state(other.f, other.id)).toBe("needed");
+  });
+
+  it("keeps the look on a later head of the branch", async () => {
+    const { f, id } = await last();
+    await holds(f, id, HEAD);
     await testerRun(f, id, HEAD);
     // The head moved (main was merged in, a carried or short pass): no run of this head, and the look still counts.
     expect(await check(f, id, async () => { throw new Error("never asked"); })).toBe("none");
-    await merged(f, f.kids.docs!);
-    expect(await state(f, id)).toBe("needed");
   });
 
   it("does not take the look for code the builder wrote after it", async () => {
     const { f, id } = await last();
+    await holds(f, id, HEAD);
     await testerRun(f, id, HEAD);
     expect(await state(f, id)).toBe("none");
     await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', $4)", [randomUUID(), f.t.accountId, id, MERGED_HEAD]);
     expect(await state(f, id)).toBe("needed");
+    await holds(f, id, MERGED_HEAD);
     await testerRun(f, id, MERGED_HEAD);
     expect(await state(f, id)).toBe("none");
   });
@@ -129,7 +299,8 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     expect(await check(f, id, async () => { throw new Error("nothing is merged for it"); })).toBe("held");
     await merged(f, f.kids.ui!);
     expect(await state(f, id)).toBe("needed");
-    expect(await card(f, id)).toBe("Not checked, so a person merges: criterion 2, left to part ui, which has merged since.");
+    expect(await card(f, id)).toBe(`Not checked, so a person merges: criterion 2, left to part ui, which has merged since.${NEXT}`);
+    await holds(f, id, MERGED_HEAD);
     await testerRun(f, id, MERGED_HEAD);
     expect(await state(f, id)).toBe("none");
     expect(await card(f, id)).toBeNull();
@@ -159,6 +330,7 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     }
     await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, repeat('a', 64))", [f.t.accountId, `advance:${id}:delta:${MERGED_HEAD}:acceptance-tester`, short]);
     await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, repeat('a', 64))", [f.t.accountId, `${short}:continue`, next]);
+    await holds(f, id, MERGED_HEAD);
     expect(await state(f, id)).toBe("needed");
     await testerRun(f, id, MERGED_HEAD);
     expect(await state(f, id)).toBe("none");
@@ -174,6 +346,7 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     expect(await card()).toBe("Left to other parts of this change: criterion 5 (part ui); criterion 7 (part docs).");
     await merged(f, f.kids.ui!);
     expect(await state(f, id)).toBe("needed");
+    await holds(f, id, MERGED_HEAD);
     await testerRun(f, id, MERGED_HEAD);
     expect(await state(f, id)).toBe("none");
     expect(await card()).toBeNull();
@@ -202,8 +375,8 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     expect(asked).toEqual(["fx/41-api"]);
     const other = await last();
     expect(await check(other.f, other.id, async () => ({ kind: "up_to_date", baseSha: BASE, baseRef: "main", stacked: false }) as never)).toBe("review");
-    expect(await check(other.f, other.id, async () => ({ kind: "conflict" }) as never)).toBe("held");
-    expect(await check(other.f, other.id)).toBe("held");
+    expect(await check(other.f, other.id, async () => ({ kind: "conflict" }) as never)).toBe("unsynced");
+    expect(await check(other.f, other.id)).toBe("unanswered");
     const none = await last(null);
     expect(await check(none.f, none.id, async () => { throw new Error("never asked"); })).toBe("none");
   });
@@ -260,7 +433,7 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     await stage(id, "review_passed");
     await merged(f, ui);
     expect(await state(f, id)).toBe("needed");
-    expect(await card(f, id)).toBe("Not checked, so a person merges: criterion 2, left to part ui, which has merged since.");
+    expect(await card(f, id)).toBe(`Not checked, so a person merges: criterion 2, left to part ui, which has merged since.${NEXT}`);
     // Merged by a person's hand: nothing is said or held any more.
     await merged(f, id);
     expect(await card(f, id)).toBeNull();

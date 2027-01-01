@@ -104,7 +104,7 @@ export interface ReviewCtx extends AdvancePrSource {
 
 /** `personRequestPending`: a person's Request changes waits for its fix round, which the driver starts before any review. Not kept in the context: it is spent by that round. */
 /** `scanFixPending`: the first publish was refused by the scan and the one automatic fix round is due (the worker's answer). Spent by that round, like `personRequestPending`. */
-export type ReviewLoaded = ({ ok: true; personRequestPending: boolean; branchAnswerPending: boolean; scanFixPending?: true; baseFixPending?: true } & ReviewCtx) | { ok: false; reason: string };
+export type ReviewLoaded = ({ ok: true; personRequestPending: boolean; branchAnswerPending: boolean; scanFixPending?: true; baseFixPending?: true; partLookPending?: true } & ReviewCtx) | { ok: false; reason: string };
 
 /** The review context, and the Spec version the review is pinned to: the one the person approved (`pinned`). A newer version since refuses `spec_changed`. */
 export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, pinned: number | null): Promise<ReviewLoaded> {
@@ -113,7 +113,7 @@ export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, 
   if (!out.ok) return { ok: false, reason: out.reason };
   const c = out.ctx;
   if (pinned !== null && c.specVersion !== pinned) return { ok: false, reason: "spec_changed" };
-  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, acceptanceFiles: c.acceptanceFiles, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
+  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), ...(c.partLookPending === true ? { partLookPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, acceptanceFiles: c.acceptanceFiles, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
 }
 
 export interface PrFound {
@@ -664,7 +664,7 @@ export async function mergeOrderBody(worker: ReviewWorker | null, who: StepWho):
   return { state: out.state, code: out.code, ...(out.gateRecorded !== undefined ? { gateRecorded: out.gateRecorded } : {}) };
 }
 
-export async function closingCheckBody(worker: ReviewWorker | null, who: StepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held"> {
+export async function closingCheckBody(worker: ReviewWorker | null, who: StepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "look" | "held" | "unsynced" | "unanswered"> {
   // Without it the gate still holds what was not looked at.
   return (await worker?.advanceClosingCheck?.(who, input)) ?? "none";
 }

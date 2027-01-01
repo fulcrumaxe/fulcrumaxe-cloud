@@ -6,7 +6,8 @@ import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/ad
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourList.js";
-import { judgeRunPartClaims, readClosingState, readPartContext, type PartContext } from "@fx/core/src/work-items/partContext.js";
+import { judgeRunPartClaims, readClosingState, readContainedNext, readLookDue, readNamedParts, readPartContext, recordPartsContained, type PartContext } from "@fx/core/src/work-items/partContext.js";
+import { BASE_SYNC_UNAVAILABLE } from "@fx/core/src/work-items/baseSync.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
@@ -406,6 +407,8 @@ export interface AdvanceReviewContext extends AdvancePrSource {
   scanFixPending?: boolean;
   /** A publish was refused because the public main moved and the merge conflicts: the driver owes one fix round (`readBaseFixDue`). */
   baseFixPending?: boolean;
+  /** A held part was started again because everything it waited for has merged: the base is merged in before any review, so the one look is at the combined code. */
+  partLookPending?: boolean;
 }
 export type AdvanceReviewLoad = { ok: true; ctx: AdvanceReviewContext } | { ok: false; reason: string };
 
@@ -871,7 +874,7 @@ export interface AdvanceFacade {
   /** What the tester's run claimed for another planned part and code did not accept, as findings for a fix round. Empty for any other item. */
   advancePartFindings?(who: AdvanceStepWho, runId: string): Promise<string[]>;
   /** Whether the last planned part still owes a look at the whole change, and what was done for it (advanceClosingCheck). */
-  advanceClosingCheck?(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held">;
+  advanceClosingCheck?(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "look" | "held" | "unsynced" | "unanswered">;
   /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
   advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
   /** What the newest reviewed head's list of behaviours does not show, as one finding; null where nothing is open. For a fix round a person asked for. */
@@ -1914,7 +1917,13 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // Read here, not by the pipeline's loader: it is the worker that holds the run records this comes from.
     const scanFixPending = (await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId))) !== null;
     const baseFixPending = await withTenant(runnerPool, who.accountId, (client) => readBaseFixDue(client, who.accountId, who.workItemId));
-    return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}) } };
+    // A part that has passed review and is owed a look, whatever started this run: a merge of the named part, a released limit, a person's press. Not in a
+    // paired repository, where the look is not had here and a new head is reviewed as any other.
+    const partLookPending = await withTenant(runnerPool, who.accountId, async (client) =>
+      (await client.query(
+        `SELECT 1 FROM work_items w WHERE w.account_id = $1 AND w.id = $2 AND w.stage = 'review_passed'
+            AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.account_id = w.account_id AND p.repo_id = w.repo_id)`, [who.accountId, who.workItemId])).rows.length > 0 && (await readLookDue(client, who.accountId, who.workItemId)));
+    return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}), ...(partLookPending ? { partLookPending } : {}) } };
   }
 
   async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }>; parts?: PartContext } | null> {
@@ -1977,11 +1986,14 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
   }
 
   /**
-   * The part that comes last, after every round that passed (partContext.ts `readClosingState`). `updated`: the base was merged into its branch, so the new head
-   * is reviewed with the other parts' work in it. `review`: the branch already holds the base, and a full review of this head is the look still owed. `held`: it
-   * cannot be had here (a paired repository, whose public copy this does not update; a conflict; a part closed without a merge) and the merge gate holds.
+   * The part that comes last, or one that waited (partContext.ts `readClosingState`). First the exact question: does this head hold each named part's own merge
+   * commit? If it does, that is recorded (`recordPartsContained`, what lets a passed review of this head count) and nothing is merged, however far the base has
+   * moved. If one is missing, the base is merged into the branch: `updated`, and the new head is looked at. With a head that holds them: `none`, a review of it
+   * that counts exists; `look`, one acceptance review is what is left; `review`, a full review. `unanswered`: GitHub could not be asked, so ask again.
+   * `unsynced`: the base could not be taken in (a conflict, or the branch has moved). `held`: it is not had here (a paired repository; a part closed without a
+   * merge; a pass on this head that does not count) and the merge gate holds.
    */
-  async function advanceClosingCheck(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held"> {
+  async function advanceClosingCheck(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "look" | "held" | "unsynced" | "unanswered"> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId)) return "none";
     const found = await withTenant(runnerPool, who.accountId, async (client) => {
       const state = await readClosingState(client, who.accountId, who.workItemId);
@@ -1989,13 +2001,38 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       const r = await client.query<{ id: string; gh_owner: string; gh_name: string }>(
         `SELECT r.id, r.gh_owner, r.gh_name FROM work_items w JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id
           WHERE w.id = $2 AND w.account_id = $1 AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.repo_id = w.repo_id AND p.account_id = w.account_id)`, [who.accountId, who.workItemId]);
-      return { state, repo: r.rows[0] ?? null };
+      // Read before anything is asked of GitHub: only these are written down for the head, whatever merges meanwhile.
+      return { state, repo: r.rows[0] ?? null, named: await readNamedParts(client, who.accountId, who.workItemId) };
     });
     if (found.state === "none") return "none";
-    if (found.repo === null) return "held";
-    const sync = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: found.repo.id, owner: found.repo.gh_owner, name: found.repo.gh_name }, pr: { number: input.prNumber, branch: input.branch }, liveHead: input.headSha, moveToNeedsPerson: false, attempt: `closing:${input.headSha}`, quiet: true });
-    if (!sync.ok) return "held";
-    return sync.synced ? "updated" : "review";
+    if (!found.repo) return "held";
+    const repo = { id: found.repo.id, owner: found.repo.gh_owner, name: found.repo.gh_name };
+    const named = found.named ?? null;
+    const holding = () =>
+      withTenant(runnerPool, who.accountId, async (client) => {
+        if (named !== null) await recordPartsContained(client, who.accountId, who.workItemId, input.headSha, input.prNumber, named.keys);
+        if ((await readClosingState(client, who.accountId, who.workItemId)) === "none") return "none" as const;
+        return readContainedNext(client, who.accountId, who.workItemId, input.headSha);
+      });
+    // A comparison answers with the changes between two commits, which the platform never reads for a repository whose code stays on the customer's machine.
+    const source = await pullRequestSource(who.accountId, who.workItemId);
+    if (named?.pulls &&deps.fixHeads?.holdsPulls &&source.executionMode !== "runner_local" && source.prExecutionMode !== "runner_local") {
+      let holds: boolean;
+      try {
+        holds = await deps.fixHeads.holdsPulls({ repo, head: input.headSha, prNumbers: named.pulls });
+      } catch {
+        // fx-swallow-ok: "could not be asked" is its own answer, and the caller asks again
+        return "unanswered";
+      }
+      if (holds) return holding();
+    }
+    const sync = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo, pr: { number: input.prNumber, branch: input.branch }, liveHead: input.headSha, moveToNeedsPerson: false, attempt: `closing:${input.headSha}`, quiet: true });
+    if (!sync.ok) return sync.reason === BASE_SYNC_UNAVAILABLE ? "unanswered" : "unsynced";
+    if (sync.synced) return "updated";
+    // "Up to date" is said of the branch as it is now: it is written down for this head only if the branch is still there.
+    const live = await deps.fixHeads?.privateHead?.({ repo, branch: input.branch }).catch(() => null);
+    if (live !== input.headSha) return live ? "unsynced" : "unanswered";
+    return holding();
   }
 
   async function advanceRecordMergeOnly(who: AdvanceStepWho, input: Omit<AdvanceMergeOnlyInput, "accountId" | "workItemId">): Promise<AdvanceMergeOnlyResult | { decision: "refused"; reason: string }> {

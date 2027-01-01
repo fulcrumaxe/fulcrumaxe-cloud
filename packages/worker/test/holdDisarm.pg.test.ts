@@ -1247,6 +1247,33 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     });
   });
 
+  it("after GitHub did not answer, further deliveries leave the item alone for a minute, then ask again", async () => {
+    await arm("entry", BOT, true);
+    await hold("stage");
+    let opened = 0;
+    const worker = await buildWorker({
+      env: { FX_GH_FORWARD_SUFFIX: "fixture.test", FX_GH_FORWARD_HOST: "gh-proxy.fixture.test" },
+      vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => "tok" },
+      ports: { decryptTenantKey: async () => "fake-key", modelConnection: { get: async () => { throw new Error("not used"); } }, connectionStatus: { markBroken: async () => {}, markCreditsExhausted: async () => {} }, hooks: { resume: async () => {} } },
+      createPools: async () => ({ runnerPool: writerPool, platformOpsPool: writerPool, receiptPool: writerPool, close: async () => {} }),
+      mergeArm: async (...args) => (opened++, openGitHub(...args)),
+    });
+    const wake = () => worker.wakeMergeGate({ accountId: a.accountId, repoId: a.repoId, wake: { repoFullName: "acme/widgets", prNumbers: [], headSha: null, closed: true } });
+    gh.down = true;
+    for (let i = 0; i < 4; i++) await wake();
+    expect(opened).toBe(1);
+    const age = () => admin.query("SET session_replication_role = replica").then(() => admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '2 minutes' WHERE work_item_id = $1 AND code = 'hold_retrying'", [item])).finally(() => admin.query("SET session_replication_role = DEFAULT"));
+    // The pause holds again after every unanswered try, not only the first.
+    await age();
+    for (let i = 0; i < 4; i++) await wake();
+    expect(opened).toBe(2);
+    await age();
+    gh.down = false;
+    await wake();
+    expect(opened).toBe(3);
+    expect(gh.entry).toBeNull();
+  });
+
   it("the gate's wake of a repository takes our entry back first", async () => {
     await arm("entry", BOT, true);
     await hold("stage");

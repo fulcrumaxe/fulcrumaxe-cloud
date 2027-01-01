@@ -9,6 +9,7 @@
  */
 import type { PoolClient } from 'pg';
 import { originKeySql } from '../runActions/retryKind.js';
+import { BASE_SYNCED } from './baseSync.js';
 import { recordDriverEvent } from './driverEvents.js';
 import { cleanWorkItemTitle } from './title.js';
 
@@ -184,6 +185,8 @@ export interface Closing {
   state: ClosingState;
   /** What is left and to which part, for the card: the point (empty where no record of it can be read) and how that part stands. */
   left: Array<{ part: string; point: string; partState: PartState | PassedState | 'this' }>;
+  /** Where a look is owed: the parts it is about, whose merged work the reviewed head has to hold. */
+  parts?: string[];
 }
 
 /** How a part's item stands on the way to merging. Null: not passed and not set to merge. A part in GitHub's queue counts whatever its stage says. */
@@ -273,24 +276,77 @@ export async function readClosing(client: PoolClient, accountId: string, workIte
   const unaccepted = (judged?.rejected.length ?? 0) > 0;
   const lastPart = pendingParts(ctx).length === 0 && all.length > 0;
   if (!unaccepted && !lastPart && !ctx.others.some((p) => p.state === 'merged' && own.includes(p.key))) return ahead();
+  // Every other part something is left to; for the last part, which is looked at as the whole change, every merged one as well.
+  const parts = [...new Set([...all.filter((l) => l.partState !== 'this').map((l) => l.part), ...(lastPart ? ctx.others.filter((p) => p.state === 'merged').map((p) => p.key) : [])])].sort();
   if (!unaccepted) {
-    // A short review is not that look.
+    // THE RULE: an owed look is cleared only by a passed acceptance review whose reviewed head is recorded as holding every named part's merged work
+    // (`recordPartsContained`). It is about those commits and that head, not about when anything happened or how far the base has moved since. Whatever started
+    // a review, one of a head without that record clears nothing, so the merge gate goes on refusing. A short review is not that look either.
     const looked = await client.query(
       `SELECT 1 FROM agent_runs r
-        WHERE r.account_id = $1::uuid AND r.work_item_id = $2::uuid AND r.role = 'acceptance-tester' AND r.status = 'succeeded'
-          AND r.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t
-                                         WHERE t.account_id = r.account_id AND t.work_item_id = ANY($3::uuid[]) AND t.work_item_id <> r.work_item_id
-                                           AND t.to_stage IN ('merged', 'closed', 'closed_unmerged')), '-infinity'::timestamptz)
+        WHERE r.account_id = $1::uuid AND r.work_item_id = $2::uuid AND r.role = 'acceptance-tester' AND r.status = 'succeeded' AND r.envelope ->> 'verdict' = 'pass'
+          AND EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = r.account_id AND h.work_item_id = r.work_item_id AND h.kind = 'platform_check'
+                        AND h.code = '${PARTS_CONTAINED_CODE}' AND h.head_sha = r.head_sha AND h.reasons @> $3::text[])
           -- Nor does it cover code the builder wrote after it (a fix or conflict round): only a merge of the base leaves it standing.
           AND r.created_at >= COALESCE((SELECT max(e.created_at) FROM agent_runs e WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.role = 'executor'), '-infinity'::timestamptz)
           AND NOT ${shortReviewSql('r')}
-        LIMIT 1`, [accountId, workItemId, items.map((i) => i.id)]);
+        LIMIT 1`, [accountId, workItemId, parts.map(namedCode)]);
     if (looked.rows.length > 0) return ahead();
   }
-  return { state: 'needed', left: all };
+  return { state: 'needed', left: all, parts };
 }
 
 export const readClosingState = async (client: PoolClient, accountId: string, workItemId: string): Promise<ClosingState> => (await readClosing(client, accountId, workItemId)).state;
+
+/** The stage-waiting code of the wake that starts a held part again once everything it left something to has merged. */
+export const PART_LOOK_CODE = 'parts_merged';
+
+/** The last look is owed and nothing it was left to is still to come: with several named parts, only after the last of them. */
+export async function readLookDue(client: PoolClient, accountId: string, workItemId: string): Promise<boolean> {
+  const { state, left } = await readClosing(client, accountId, workItemId);
+  return state === 'needed' && left.every((l) => l.partState === 'merged' || l.partState === 'this');
+}
+
+const PARTS_CONTAINED_CODE = 'parts_contained';
+/** A part's key as a reason code of the record. */
+const namedCode = (key: string): string => `part_${key.replace(/-/g, '_')}`;
+
+/**
+ * The merged parts a due look is about, and the pull request each one merged. `pulls` is null where there is nothing to ask about (none is named, or one has no
+ * pull request on record). Null where no look is due. Read this before asking about a head, and record exactly these keys: a part that merges meanwhile is then
+ * not claimed for that head.
+ */
+export async function readNamedParts(client: PoolClient, accountId: string, workItemId: string): Promise<{ keys: string[]; pulls: number[] | null } | null> {
+  const { state, left, parts: keys = [] } = await readClosing(client, accountId, workItemId);
+  if (state !== 'needed' || !left.every((l) => l.partState === 'merged' || l.partState === 'this')) return null;
+  const { rows } = await client.query<{ key: string; pr: number | null }>(
+    `SELECT s.planned_pr_key AS key,
+            (SELECT e.pr_number FROM work_item_driver_events e WHERE e.account_id = s.account_id AND e.work_item_id = s.id AND e.pr_number IS NOT NULL ORDER BY e.seq DESC LIMIT 1) AS pr
+       FROM work_items s JOIN work_items me ON me.account_id = s.account_id AND me.parent_id = s.parent_id AND me.id <> s.id
+      WHERE me.account_id = $1::uuid AND me.id = $2::uuid AND s.follow_up_id IS NULL AND s.stage = 'merged' AND s.planned_pr_key = ANY($3::text[])`, [accountId, workItemId, keys]);
+  const pulls = rows.flatMap((r) => (r.pr === null ? [] : [r.pr]));
+  const all = keys.length > 0 && pulls.length === rows.length && keys.every((k) => rows.some((r) => r.key === k));
+  return { keys, pulls: all ? [...new Set(pulls)] : null };
+}
+
+/** Records that `headSha` of the item's branch holds the merged work of the parts `keys`. Call it only where the platform has just established that of this head. */
+export async function recordPartsContained(client: PoolClient, accountId: string, workItemId: string, headSha: string, prNumber: number, keys: readonly string[]): Promise<void> {
+  await recordDriverEvent(client, accountId, { workItemId, kind: 'platform_check', code: PARTS_CONTAINED_CODE, reasons: keys.map(namedCode).slice(0, 20), dedupeKey: `${PARTS_CONTAINED_CODE}:${headSha}:${keys.join(',')}`.slice(0, 200), headSha, prNumber });
+}
+
+/**
+ * What is left for a head that holds the parts and has no look yet, from the records, so it is the same whatever started the run. `look`: the platform's own merge
+ * of the base into a head, where an earlier head had passed, so one acceptance review is what is left. `held`: this very head has passed and that pass does not
+ * count (a short review, or the builder ran after it), so a person merges. `review`: any other head is reviewed in full.
+ */
+export async function readContainedNext(client: PoolClient, accountId: string, workItemId: string, headSha: string): Promise<'look' | 'held' | 'review'> {
+  const passed = `SELECT 1 FROM agent_runs r WHERE r.account_id = $1::uuid AND r.work_item_id = $2::uuid AND r.role = 'acceptance-tester' AND r.status = 'succeeded' AND r.envelope ->> 'verdict' = 'pass'`;
+  if ((await client.query(`${passed} AND r.head_sha = $3 LIMIT 1`, [accountId, workItemId, headSha])).rows.length > 0) return 'held';
+  const merged = await client.query(
+    `SELECT 1 FROM work_item_driver_events m WHERE m.account_id = $1::uuid AND m.work_item_id = $2::uuid AND m.kind = 'pr_head_pushed' AND m.code = '${BASE_SYNCED}' AND m.head_sha = $3
+        AND EXISTS (${passed}) LIMIT 1`, [accountId, workItemId, headSha]);
+  return merged.rows.length > 0 ? 'look' : 'review';
+}
 
 const PART_STANDS: Record<PartState | PassedState | 'this', string> = { this: 'which is this one', merged: 'which has merged since', closed: 'which was closed without being merged', open: 'which is not merged yet', waiting: 'which is not built yet', needs_you: 'which needs you', stopped: 'which is stopped', queued: 'which is set to merge', passed: 'which has passed review and is not merged yet' };
 
@@ -307,8 +363,17 @@ export async function readClosingSentence(client: PoolClient, accountId: string,
     const waits = left.map((l) => `part ${l.part}, ${PART_STANDS[l.partState]} (${l.point === '' ? 'something' : l.point} is left to it)`);
     return `Waits for ${waits.join('; ')}. You can still merge this one by hand.`.slice(0, 1500);
   }
+  // Not said while the look itself is running (a review of a head that holds the parts): nobody has to merge by hand yet.
+  if (state === 'needed') {
+    const looking = await client.query(
+      `SELECT 1 FROM agent_runs r JOIN work_item_driver_events h ON h.account_id = r.account_id AND h.work_item_id = r.work_item_id AND h.kind = 'platform_check' AND h.code = '${PARTS_CONTAINED_CODE}' AND h.head_sha = r.head_sha
+        WHERE r.account_id = $1::uuid AND r.work_item_id = $2::uuid AND r.role = 'acceptance-tester' AND r.status IN ('pending', 'running') LIMIT 1`, [accountId, workItemId]);
+    if (looking.rows.length > 0) return null;
+  }
   const named = left.map((l) => `${l.point === '' ? 'something' : l.point}, left to part ${l.part}, ${state === 'mutual' ? 'which is still open and leaves something to this part too' : PART_STANDS[l.partState]}`);
-  return `Not checked, so a person merges: ${named.length > 0 ? named.join('; ') : 'the newest acceptance review leaves something to a part that cannot take it'}.`.slice(0, 1500);
+  // What a person can do, also after their own push: the button starts the review that can clear it.
+  const next = state === 'needed' && left.every((l) => l.partState === 'merged' || l.partState === 'this') ? ' Merge it yourself, or ask for changes. After a push of your own, press Check the merge to have it reviewed.' : '';
+  return `Not checked, so a person merges: ${named.length > 0 ? named.join('; ') : 'the newest acceptance review leaves something to a part that cannot take it'}.${next}`.slice(0, 1500);
 }
 
 /** A kept claim as a plain code for the driver event: a part's key holds no `_`, so `-` can be written as one. */

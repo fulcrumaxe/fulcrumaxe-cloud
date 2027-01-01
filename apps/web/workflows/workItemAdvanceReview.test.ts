@@ -101,6 +101,8 @@ interface World {
   /** `runner_local`: the repository's agents run on a runner; `recorded` is what its run's `done` recorded (null: nothing). */
   mode?: "runner_local" | "runner_verified" | "sandbox";
   recorded?: { number: number; branch: string } | null;
+  /** A held part started again because what it waited for has merged, and the worker's answers to the closing check, in order (the last one repeats). */
+  partLook?: Array<"updated" | "look" | "none" | "review" | "held" | "unsynced" | "unanswered">;
   /** D#598 P7c: the worker's answer to "is this head only a merge of the base branch?", per call (the last one repeats). Default: a full review. */
   mergeOnly?: Array<{ decision: string; reason?: string; ciReasons?: string[]; ciMissing?: string[] }>;
   /** D#6 R5b-2a: the worker's answer to "may the reviewers start?", per call (1-based). It may change the world (a push, a mode change) as the real check's wait would. */
@@ -157,7 +159,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     advanceLoadItem: vi.fn(async () => item),
     advanceLoadReview: vi.fn(async () =>
       w.loadReview.ok
-        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, acceptanceFiles: w.acceptanceFiles, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}), ...(w.baseFix ? { baseFixPending: true } : {}) } }
+        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, acceptanceFiles: w.acceptanceFiles, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}), ...(w.baseFix ? { baseFixPending: true } : {}), ...(w.partLook ? { child: true as const, partLookPending: true } : {}) } }
         : { ok: false as const, reason: w.loadReview.reason ?? "no_spec" },
     ),
     advanceLoadSpecText: vi.fn(async (_who: unknown, v: number) => (v === w.pinned ? { version: v, body: "SPEC BODY: the footer shows the year." } : null)),
@@ -183,6 +185,12 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     advanceRecordMergeOnly: vi.fn(async (_who: unknown, _input: { headSha: string; prNumber: number; baseRef: string; requiredRoles: string[] }) => {
       const list = w.mergeOnly ?? [{ decision: "full_review", reason: "no_prior_review" }];
       return list.length > 1 ? list.shift()! : list[0]!;
+    }),
+    advanceClosingCheck: vi.fn(async () => {
+      const list = w.partLook ?? ["none"];
+      const out = list.length > 1 ? list.shift()! : list[0]!;
+      if (out === "updated") w.head = H2;
+      return out;
     }),
     advanceStartFix: vi.fn(async (_who: unknown, req: AdvanceFixRequest) => {
       if (!w.fix.ok) return { ok: false as const, reason: w.fix.reason ?? "already_running" };
@@ -659,6 +667,66 @@ describe("D#6 R5b-2a: a cloud-verified pull request is reviewed after its quiet 
     const other = setup(verified({ verifiedGate: () => ({ state: "refused", reason: "target_not_found" }) }));
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "target_not_found" });
     expect(other.started).toEqual([]);
+  });
+});
+
+describe("a held part started again once what it waited for has merged", () => {
+  const owed = (over: Partial<World> = {}) => fresh({ partLook: ["updated", "look", "none"], mergeOnly: [{ decision: "all_passed" }, { decision: "full_review", reason: "code_changed" }], ...over });
+
+  it("merges the base in first, starts one acceptance review of that head and no other, records no round for a pass, and goes to the gate", async () => {
+    const t = setup(owed());
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+    expect(t.started.map((s) => [s.role, s.headSha])).toEqual([["acceptance-tester", H2]]);
+    // Nothing was reviewed or re-checked on the head that was about to go.
+    expect(t.worker.advanceRecordMergeOnly.mock.calls.map((c) => c[1].headSha)).toEqual([H2]);
+    expect(t.worker.advanceRecordRound).not.toHaveBeenCalled();
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
+    expect(logs.find((l) => l.event === "advance.reviewed" && l.decision === "look_passed")).toMatchObject({ head: H2.slice(0, 12) });
+  });
+
+  it.each(["unsynced", "held"] as const)("reviews nothing on the old head where the base cannot be had there (%s): the gate answers", async (answer) => {
+    // The old head would be reviewed in full if the run went on to it.
+    const t = setup(owed({ partLook: [answer], mergeOnly: [{ decision: "full_review", reason: "code_changed" }] }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.started).toEqual([]);
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again after a pause where GitHub could not be asked, and goes on with the answer", async () => {
+    const t = setup(owed({ partLook: ["unanswered", "none"], mergeOnly: [{ decision: "all_passed" }] }));
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+    // The second answer is had after one pause; a later point of the run asks once more before the gate.
+    expect(t.worker.advanceClosingCheck.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(world.sleeps).toBe(1);
+    expect(t.started).toEqual([]);
+  });
+
+  it("leaves it to the gate only after GitHub has been asked three times", async () => {
+    const t = setup(owed({ partLook: ["unanswered"], mergeOnly: [{ decision: "full_review", reason: "code_changed" }] }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.worker.advanceClosingCheck).toHaveBeenCalledTimes(3);
+    expect(t.started).toEqual([]);
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
+  });
+
+  it("reviews a head nobody has reviewed in full (a person pushed it)", async () => {
+    const t = setup(owed({ partLook: ["review", "none"], mergeOnly: [{ decision: "full_review", reason: "code_changed" }] }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.started.map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer"]);
+  });
+
+  it("what the look finds goes to the normal repair round, and the repaired head is reviewed by everyone", async () => {
+    const w = owed({
+      fixPushes: H3,
+      rounds: [{ decision: "fix", round: 0 }, { decision: "all_passed", round: 1 }],
+      verdict: (role, head) => ({ status: "succeeded", envelope: { verdict: role === "acceptance-tester" && head === H2 ? "needs-fix" : "pass", findings: [], summary: "seen" } }),
+    });
+    const t = setup(w);
+    expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+    expect(t.worker.advanceRecordRound.mock.calls[0]![1].requiredRoles).toEqual(["acceptance-tester"]);
+    expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+    expect(t.started.filter((s) => s.headSha === H2).map((s) => s.role)).toEqual(["acceptance-tester"]);
+    expect(t.started.filter((s) => s.headSha === H3).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer"]);
   });
 });
 

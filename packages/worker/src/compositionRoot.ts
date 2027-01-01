@@ -198,6 +198,8 @@ export interface WorkerPorts {
   retargetToDefault?: FixRoundHeadPorts["retargetToDefault"];
   /** Restack: whether the private default branch holds a merged parent's work. Absent: no restack is planned. */
   holdsParent?: FixRoundHeadPorts["holdsParent"];
+  /** Parts of a planned change: whether a head holds the merged parts' merge commits. Absent: the base is merged in to find out. */
+  holdsPulls?: FixRoundHeadPorts["holdsPulls"];
 }
 
 export interface CreateWorkerOptions {
@@ -387,7 +389,7 @@ export interface BuildWorkerOptions extends CreateWorkerOptions {
  * FIXROUND-REFRESH-HEAD: the reads a fix round makes before it starts, from ports the worker already has: the private branch head through the continuation
  * base read (the issuer's own port), and the paired public branch head through the hosted publish reads (a `plane_push` token minted and revoked per read).
  */
-export function fixRoundHeadPorts(ports: Pick<WorkerPorts, "continuationBase" | "planePublish" | "branchSync" | "retargetToDefault" | "holdsParent">): FixRoundHeadPorts {
+export function fixRoundHeadPorts(ports: Pick<WorkerPorts, "continuationBase" | "planePublish" | "branchSync" | "retargetToDefault" | "holdsParent" | "holdsPulls">): FixRoundHeadPorts {
   const base = ports.continuationBase;
   const hosted = ports.planePublish?.hosted;
   return {
@@ -397,6 +399,7 @@ export function fixRoundHeadPorts(ports: Pick<WorkerPorts, "continuationBase" | 
     ...(ports.planePublish?.stackBase ? { stackBase: ports.planePublish.stackBase } : {}),
     ...(ports.retargetToDefault ? { retargetToDefault: ports.retargetToDefault } : {}),
     ...(ports.holdsParent ? { holdsParent: ports.holdsParent } : {}),
+    ...(ports.holdsPulls ? { holdsPulls: ports.holdsPulls } : {}),
   };
 }
 
@@ -660,7 +663,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
         if (openArm) await disarmAll(await withTenant(pools.runnerPool, input.accountId, async (c) => {
           const paired = input.wake.closed === true ? await c.query<{ repo_id: string }>("SELECT repo_id FROM repo_pairing WHERE account_id = $1 AND lower(code_repo) = lower($2) AND repo_id <> $3", [input.accountId, input.wake.repoFullName, input.repoId]) : { rows: [] };
           const arms = [];
-          for (const repoId of [input.repoId, ...paired.rows.map((r) => r.repo_id)]) arms.push(...(await heldArms(c, input.accountId, repoId)));
+          for (const repoId of [input.repoId, ...paired.rows.map((r) => r.repo_id)]) arms.push(...(await heldArms(c, input.accountId, repoId, { pauseUnanswered: true })));
           return arms;
         }));
       } catch {

@@ -44,6 +44,8 @@ export type DisarmOutcome = "no_hold" | "nothing_armed" | "taken_back" | "person
 
 /** A take-back that keeps failing to answer is given up after this long, so it stops being looked at. */
 export const RETRY_FOR_MS = 60 * 60_000;
+/** How long the look a delivery starts leaves an item alone after GitHub did not answer about it. */
+export const UNANSWERED_PAUSE_S = 60;
 
 /**
  * The items of one account (or one of its repositories) whose recorded arm may still stand under a hold: halted, in a held stage, or in a repository whose
@@ -54,7 +56,10 @@ export const RETRY_FOR_MS = 60 * 60_000;
 /** How many armed items nothing else holds are read at once; every page is asked, so a run of healthy older ones never hides a held one. */
 export const HELD_ARMS_PAGE = 200;
 
-export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, repoId: string | null = null): Promise<Array<{ accountId: string; workItemId: string; dialOff: boolean }>> {
+export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, repoId: string | null = null, o: { pauseUnanswered?: boolean } = {}): Promise<Array<{ accountId: string; workItemId: string; dialOff: boolean }>> {
+  // For the look a delivery starts: an item whose last try got no answer a moment ago is left to a later one, so that deliveries (anyone can cause some on a
+  // public repository) do not ask an unanswering GitHub over and over. The sweep asks regardless, and a press of Stop or a label does not come this way.
+  const paused = o.pauseUnanswered === true ? `AND NOT (seen.code IS NOT DISTINCT FROM '${HOLD_SEEN.retrying}' AND seen.created_at > now() - interval '${UNANSWERED_PAUSE_S} seconds')` : "";
   const read = async (held: string, limit: number, params: unknown[]) =>
     (
       await c.query<{ id: string; dial_off: boolean; arm_seq: string; repo_id: string; arm_head: string | null }>(
@@ -69,6 +74,7 @@ export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, 
             AND ${held}
             AND NOT EXISTS (SELECT 1 FROM work_item_driver_events f WHERE f.account_id = w.account_id AND f.work_item_id = w.id AND f.seq > arm.seq AND f.kind = 'merged_via_queue')
             AND (seen.code IS NULL OR seen.code = ANY($6) OR (w.halted_at IS NOT NULL AND seen.created_at < w.halted_at))
+            ${paused}
           ORDER BY arm.seq LIMIT ${limit}`,
         [accountId, repoId, ARM_WINDOW_DAYS, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE, [HOLD_SEEN.retrying, HOLD_SEEN.queuedAgain, HOLD_SEEN.stillArmed], ...params],
       )
@@ -229,20 +235,26 @@ async function owners(github: DisarmPort, arm: Arm | null, reading: ArmReading):
 
 type Found = { code: string; reasons?: string[] };
 
+/** A repeat of an unanswered try: it only restarts the pause, and is not counted as something newly found. */
+const ASKED_AGAIN = "asked_again";
+
 /** Records what this read found, unless it is what the last one found. `code` null: taken back. */
 async function record(c: PoolClient, accountId: string, workItemId: string, held: Held, found: Found, extra: { queueEntryId?: string; headSha?: string } = {}): Promise<void> {
   const { hold, arm } = held;
   const takenBack = found.code === PLATFORM_HOLD_CODE;
   const last = (
-    await c.query<{ seq: string; code: string; key: string; reasons: string[]; stale: boolean }>(
-      `SELECT e.seq::text AS seq, e.code, e.dedupe_key AS key, e.reasons, e.seq < $5::bigint OR (w.halted_at IS NOT NULL AND e.created_at < w.halted_at) AS stale
+    await c.query<{ seq: string; code: string; key: string; reasons: string[]; stale: boolean; waited: boolean }>(
+      `SELECT e.seq::text AS seq, e.code, e.dedupe_key AS key, e.reasons, e.seq < $5::bigint OR (w.halted_at IS NOT NULL AND e.created_at < w.halted_at) AS stale,
+              e.created_at <= now() - interval '${UNANSWERED_PAUSE_S} seconds' AS waited
          FROM work_item_driver_events e JOIN work_items w ON w.id = e.work_item_id AND w.account_id = e.account_id
         WHERE e.account_id = $1 AND e.work_item_id = $2 AND ((e.kind = 'platform_check' AND e.code = ANY($3)) OR (e.kind = 'merge_dequeued' AND e.code = $4)) ORDER BY e.seq DESC LIMIT 1`,
       [accountId, workItemId, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE, arm?.seq ?? "0"],
     )
   ).rows[0];
-  const reasons = [`hold_${hold.kind}`, ...(found.reasons ?? [])];
-  if (last !== undefined && !last.stale && !takenBack) {
+  // A later unanswered try of the same hold is written again once the pause has passed: the pause (`heldArms`) counts from the newest row.
+  const again = last !== undefined && found.code === HOLD_SEEN.retrying && last.code === found.code && last.waited && last.key.startsWith(`hold:${hold.key}:`);
+  const reasons = [`hold_${hold.kind}`, ...(found.reasons ?? []), ...(again ? [ASKED_AGAIN] : [])];
+  if (last !== undefined && !last.stale && !takenBack && !again) {
     // Taken back stays the last word: finding nothing armed afterwards says nothing new.
     if (last.code === PLATFORM_HOLD_CODE && found.code === HOLD_SEEN.nothingArmed) return;
     // An unanswered take-back is counted per hold, so a new hold writes its own first row.
@@ -271,8 +283,8 @@ async function askLater(c: PoolClient, accountId: string, workItemId: string, he
   // whoever made it, and everything a take-back found. So a second, real removal makes a new record, and a repeat of the same attempt or delivery does not.
   const { rows } = await c.query<{ n: string }>(
     `SELECT count(*) AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND seq > $3
-        AND (kind = 'merge_dequeued' OR (kind = 'platform_check' AND code = ANY($4::text[])))`,
-    [accountId, workItemId, held.arm.seq, Object.values(HOLD_SEEN)],
+        AND (kind = 'merge_dequeued' OR (kind = 'platform_check' AND code = ANY($4::text[]) AND NOT ($5 = ANY(reasons))))`,
+    [accountId, workItemId, held.arm.seq, Object.values(HOLD_SEEN), ASKED_AGAIN],
   );
   const found = Number(rows[0]?.n ?? 0);
   const armKey = found === 0 ? held.arm.seq : `${held.arm.seq}:${found}`;

@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
+import { PART_LOOK_CODE, readLookDue } from "@fx/core/src/work-items/partContext.js";
 import { recordHeldStart, SIBLING_ASK_HELD } from "@fx/core/src/work-items/heldStarts.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -89,8 +90,31 @@ export async function findSiblingCandidates(pool: Pool, target: { accountId: str
   });
 }
 
+/**
+ * The repository's planned parts that passed review and whose last look is due: everything each left a point to has merged. A part of a paired repository is left to
+ * a person: the merged work is in the public repository, and neither the private branch nor its public pull request takes it in from here.
+ */
+export async function findDueParts(pool: Pool, target: { accountId: string; repoId: string }): Promise<SiblingCandidate[]> {
+  return withTenant(pool, target.accountId, async (client) => {
+    const { rows } = await client.query<{ id: string; pr: number }>(
+      `SELECT w.id, g.pr_number AS pr
+         FROM work_items w
+         JOIN LATERAL (SELECT e.pr_number FROM work_item_driver_events e
+                        WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_gate' AND e.pr_number IS NOT NULL
+                        ORDER BY e.seq DESC LIMIT 1) g ON true
+        WHERE w.account_id = $1 AND w.repo_id = $2 AND w.parent_id IS NOT NULL AND w.stage = 'review_passed' AND w.halted_at IS NULL AND w.provenance = 'internal'
+          AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.account_id = w.account_id AND p.repo_id = w.repo_id)
+        ORDER BY w.created_at, w.id`,
+      [target.accountId, target.repoId],
+    );
+    const due: SiblingCandidate[] = [];
+    for (const r of rows) if (await readLookDue(client, target.accountId, r.id)) due.push({ workItemId: r.id, prNumber: r.pr });
+    return due;
+  });
+}
+
 /** Asks one item's review workflow to run again because `merged` merged. Skips unless the item has its approval, no live run and no request in flight; claims once per merge. */
-export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; prNumber: number; merged: MergedSibling }): Promise<SiblingWakeOutcome> {
+export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; prNumber: number; merged: MergedSibling; partLook?: boolean }): Promise<SiblingWakeOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): SiblingWakeOutcome => {
@@ -141,10 +165,11 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
       workItemId,
       kind: "stage_waiting",
       stage: "review",
-      code: SIBLING_WAKE_CODE,
+      code: input.partLook === true ? PART_LOOK_CODE : SIBLING_WAKE_CODE,
       attempt: 0,
       reasons: [afterPrReason(input.merged.prNumber)],
-      dedupeKey: `sibling:${input.merged.repoFullName.toLowerCase()}#${input.merged.prNumber}`,
+      // The look is once per reviewed head, however many deliveries report the merge.
+      dedupeKey: input.partLook === true ? `part_look:${head ?? "none"}` : `sibling:${input.merged.repoFullName.toLowerCase()}#${input.merged.prNumber}`,
       prNumber: input.prNumber,
       ...(head !== null ? { headSha: head } : {}),
     });
@@ -177,7 +202,12 @@ export interface SiblingWakeInput {
 /** The worker's facade for the webhook. Answers how many workflows it started. */
 export function createSiblingConflictWake(runnerPool: Pool, deps: GateReaskDeps) {
   async function wakeConflictingSiblings(input: SiblingWakeInput): Promise<number> {
-    const candidates = await findSiblingCandidates(runnerPool, input, input.merged);
+    // First the parts that waited for what has now merged: they go on by themselves, however many other pull requests are open. No read of GitHub is needed: one
+    // that conflicts ends at the gate, whose conflict round leads to a full review anyway.
+    const due = await findDueParts(runnerPool, input);
+    let looks = 0;
+    for (const part of due) if ((await requestSiblingAdvance(runnerPool, deps, { accountId: input.accountId, workItemId: part.workItemId, prNumber: part.prNumber, merged: input.merged, partLook: true })).started) looks += 1;
+    const candidates = (await findSiblingCandidates(runnerPool, input, input.merged)).filter((c) => !due.some((p) => p.workItemId === c.workItemId));
     const results = await Promise.all(
       candidates.map(async (c): Promise<number> => {
         let conflicting: boolean | null;
@@ -192,7 +222,7 @@ export function createSiblingConflictWake(runnerPool: Pool, deps: GateReaskDeps)
         return (await requestSiblingAdvance(runnerPool, deps, { accountId: input.accountId, workItemId: c.workItemId, prNumber: c.prNumber, merged: input.merged })).started ? 1 : 0;
       }),
     );
-    return results.reduce((a, b) => a + b, 0);
+    return results.reduce((a, b) => a + b, looks);
   }
   return { wakeConflictingSiblings };
 }
