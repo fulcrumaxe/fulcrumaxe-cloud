@@ -8,6 +8,7 @@ import type Stripe from 'stripe';
 import { stripeKeyIsLive, stripeSecretKeyFromEnv } from '../env.js';
 import { withPlatformOps } from '../pg.js';
 import type { StripeLike } from '../stripeClient.js';
+import { KEY_CASE, closeCase, nowKnown, readAfterAll, stillUnknown } from './cases.js';
 import { fulfilMachineCheckout, lockPayment } from './fulfil.js';
 
 /** `unreachable`: the provider did not answer. `unclear`: it did, and it can't be told whether money moved. */
@@ -23,8 +24,10 @@ export function within<T>(ms: number, call: () => Promise<T>): Promise<T> {
   return Promise.race([call(), limit]).finally(() => clearTimeout(timer));
 }
 
-export const endSession = (pool: Pool, sessionId: string, as: 'expired' | 'payment_failed') =>
-  pool.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1 AND licence_id IS NULL AND ended_as IS NULL', [sessionId, as]);
+export async function endSession(pool: Pool, sessionId: string, as: 'expired' | 'payment_failed'): Promise<void> {
+  await pool.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1 AND licence_id IS NULL AND ended_as IS NULL', [sessionId, as]);
+  await nowKnown(pool, 'machine_checkouts', sessionId);
+}
 
 /** The sessions that have not ended. The regular check asks about all of them. */
 export const NOT_ENDED = 'c.licence_id IS NULL AND c.ended_as IS NULL';
@@ -33,22 +36,15 @@ export const NOT_ENDED = 'c.licence_id IS NULL AND c.ended_as IS NULL';
 export const IN_THE_WAY = `${NOT_ENDED} AND (c.payment_pending_at IS NOT NULL
   OR NOT EXISTS (SELECT 1 FROM machine_payment_problems p WHERE p.session_id = c.session_id AND p.resolved_at IS NOT NULL))`;
 
-/** How long every read of a session has to fail before it is the operator's case. One server error or time-out is not. */
-export const UNREADABLE_AFTER_HOURS = 24;
-
 /** A bank payment is on its way: remembered, so that it blocks whatever is resolved later. */
-export const markPending = (pool: Pool, sessionId: string) =>
-  pool.query('UPDATE machine_checkouts SET payment_pending_at = now() WHERE session_id = $1 AND payment_pending_at IS NULL', [sessionId]);
-
-/** The state is known again: the run of failures is over, and an `unreadable` case closes itself. */
-export async function readAgain(db: Pick<Pool, 'query'>, sessionId: string): Promise<void> {
-  await db.query('UPDATE machine_checkouts SET unreadable_since = NULL WHERE session_id = $1 AND unreadable_since IS NOT NULL', [sessionId]);
-  await db.query("DELETE FROM machine_payment_problems WHERE session_id = $1 AND reason = 'unreadable'", [sessionId]);
+export async function markPending(pool: Pool, sessionId: string): Promise<void> {
+  await pool.query('UPDATE machine_checkouts SET payment_pending_at = now() WHERE session_id = $1 AND payment_pending_at IS NULL', [sessionId]);
+  await readAfterAll(pool, sessionId);
 }
 
 /**
- * The read failed. A test-mode session under a live key can't have taken money, so it is over. Any other that has failed every time for `UNREADABLE_AFTER_HOURS` is put before the operator and stays in
- * the way: it can't be told whether it was paid. (A refused key and a rate limit say nothing about the session.)
+ * The read failed. A test-mode session under a live key can't have taken money, so it is over. Any other that has failed every time for a day is put before the operator (cases.ts) and stays in the
+ * way: it can't be told whether it was paid. A rate limit says nothing; a refused key that lasts is one case for all sessions.
  */
 async function unreadable(pool: Pool, sessionId: string, err: unknown): Promise<SessionState> {
   const { statusCode, code } = (err ?? {}) as { statusCode?: number; code?: string };
@@ -56,14 +52,7 @@ async function unreadable(pool: Pool, sessionId: string, err: unknown): Promise<
     await endSession(pool, sessionId, 'expired');
     return 'expired';
   }
-  if (statusCode === undefined || ![401, 403, 429].includes(statusCode)) {
-    await pool.query('UPDATE machine_checkouts SET unreadable_since = now() WHERE session_id = $1 AND unreadable_since IS NULL', [sessionId]);
-    await pool.query(
-      `INSERT INTO machine_payment_problems (session_id, account_id, reason)
-         SELECT session_id, account_id, 'unreadable' FROM machine_checkouts WHERE session_id = $1 AND unreadable_since <= now() - make_interval(hours => $2::int) ON CONFLICT DO NOTHING`,
-      [sessionId, UNREADABLE_AFTER_HOURS],
-    );
-  }
+  if (statusCode !== 429) await stillUnknown(pool, 'machine_checkouts', sessionId, statusCode === 401 || statusCode === 403);
   return 'unreachable';
 }
 
@@ -95,7 +84,15 @@ export async function settleSession(pool: Pool, stripe: StripeLike, sessionId: s
     reportError(err, { stage: 'billing.machine.settle' });
     return unreadable(pool, sessionId, err);
   }
-  await readAgain(pool, sessionId);
+  await closeCase(pool, KEY_CASE, 'key_refused');
+  const state = await writeDown(pool, stripe, session, sessionId, timeout);
+  // A read that works and still leaves the state open (a state we don't know, a dispute list the key may not read) is as unknown as a failed one.
+  if (state === 'unclear') await stillUnknown(pool, 'machine_checkouts', sessionId);
+  else await nowKnown(pool, 'machine_checkouts', sessionId);
+  return state;
+}
+
+async function writeDown(pool: Pool, stripe: StripeLike, session: Stripe.Checkout.Session, sessionId: string, timeout: number): Promise<SessionState> {
   if (session.status === 'open') return 'open';
   if (session.status === 'expired') {
     await endSession(pool, sessionId, 'expired');

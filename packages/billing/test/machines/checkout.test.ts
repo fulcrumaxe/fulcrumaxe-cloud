@@ -9,6 +9,7 @@ import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/spend';
 import { createPool as createBillingPool } from '../../src/pg.js';
 import { checkMachineCheckouts } from '../../src/machines/check.js';
+import { stillUnknown } from '../../src/machines/cases.js';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
 import { createMachineLicenceCheckout } from '../../src/machines/checkout.js';
 import { machineLicenceOffer, type MachineLicenceKind } from '../../src/machines/settings.js';
@@ -283,8 +284,127 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
       await check();
       expect(await problems(who)).toEqual([expect.objectContaining({ reason: 'unreadable' })]);
       server.world.sessionStates.set(id, kept);
+      told.length = 0;
+      await check();
       await check();
       expect(await problems(who)).toEqual([]);
+      expect(told).toEqual([expect.stringContaining(`closed by itself, there is nothing to do about it. Account ${who.accountId}, checkout session ${id}.`)]);
+    });
+
+    it('makes a case of a state that stays open although reading works, as with a key that may not read disputes', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      pay(id);
+      state(id).disputes = [{ id: `dp_${randomUUID()}`, status: 'needs_response' }];
+      await due(who);
+      const noDisputes = { ...stripe, checkout: stripe.checkout, disputes: { list: async () => Promise.reject(Object.assign(new Error('refused'), { statusCode: 403 })) } } as unknown as StripeLike;
+      const run = () => checkMachineCheckouts({ pool: opsPool, stripe: noDisputes, tell: async (text) => void told.push(text), msLeft: () => 60_000 });
+      told.length = 0;
+      await run();
+      expect(told).toEqual([]);
+      await failingFor(id, 25);
+      await run();
+      await run();
+      expect(await problems(who)).toEqual([{ session_id: id, reason: 'unreadable', told: true }]);
+      expect(told.length).toBe(1);
+      expect(await held(who)).toEqual([]);
+    });
+
+    it('tells of a key refused for a day once for all sessions, and that it is accepted again', async () => {
+      const [first, second] = [await seed(), await seed()];
+      const ids = [await bought(first), await bought(second)];
+      await due(first);
+      await admin.query("UPDATE machine_checkouts SET ended_as = NULL, created_at = now() - interval '26 hours' WHERE session_id = $1", [ids[1]]);
+      const keyCases = async () => (await admin.query("SELECT account_id, reason FROM machine_payment_problems WHERE session_id = 'stripe_key'")).rows;
+      told.length = 0;
+      server.world.failNext.push(401, 401);
+      await check();
+      expect(await keyCases()).toEqual([]);
+      for (const id of ids) await admin.query("UPDATE machine_checkouts SET refused_since = now() - interval '25 hours' WHERE session_id = $1", [id]);
+      server.world.failNext.push(401, 401);
+      await check();
+      server.world.failNext.push(401, 401);
+      await check();
+      expect(await keyCases()).toEqual([{ account_id: null, reason: 'key_refused' }]);
+      expect(told).toEqual([expect.stringContaining('refused the key for a day')]);
+      told.length = 0;
+      await check();
+      await check();
+      expect(await keyCases()).toEqual([]);
+      expect(told).toEqual([expect.stringContaining('closed by itself, there is nothing to do about it. The Stripe key.')]);
+    });
+
+    /** An unreadable session whose case the operator was told of, as it was before it went unreadable. */
+    async function unreadableCase() {
+      const who = await seed();
+      const id = await bought(who);
+      await due(who);
+      const kept = state(id);
+      server.world.sessionStates.delete(id);
+      await failingFor(id, 25);
+      told.length = 0;
+      await check();
+      const resolvedFor = (hours: number) => admin.query('UPDATE machine_payment_problems SET resolved_at = now() - make_interval(hours => $2::int) WHERE session_id = $1', [id, hours]);
+      return { who, id, kept, resolvedFor };
+    }
+
+    it('only tells again of a resolved case that is unchanged a day later, and once a day: the resolution stands and blocks nothing', async () => {
+      const { who, id, resolvedFor } = await unreadableCase();
+      await resolvedFor(23);
+      await check();
+      expect(told.length).toBe(1);
+      await resolvedFor(25);
+      await check();
+      await check();
+      expect(told.length).toBe(2);
+      expect(told[1]).toContain('Your resolution stands; these reminders end');
+      expect(told[1]).not.toContain('blocked');
+      expect((await press(who)).ok).toBe(true);
+      await admin.query("UPDATE machine_payment_problems SET reminded_at = now() - interval '25 hours' WHERE session_id = $1", [id]);
+      await admin.query('UPDATE machine_payment_problems SET resolved_at = now() - interval \'49 hours\' WHERE session_id = $1', [id]);
+      await check();
+      expect(told.length).toBe(3);
+      // And no more once the limit has passed.
+      await admin.query("UPDATE machine_payment_problems SET resolved_at = now() - interval '181 days', reminded_at = now() - interval '25 hours' WHERE session_id = $1", [id]);
+      await check();
+      expect(told.length).toBe(3);
+    });
+
+    it.each([['unpaid', 'payment_pending'], ['paid', null]] as const)('tells of a resolved session that turns out %s, and a payment on its way blocks again', async (paid, refusal) => {
+      const { who, id, kept, resolvedFor } = await unreadableCase();
+      await resolvedFor(1);
+      server.world.sessionStates.set(id, kept);
+      pay(id, paid);
+      told.length = 0;
+      await check();
+      await check();
+      expect(told).toEqual([expect.stringContaining(`can be read after all, and it is paid or its payment is on its way: check that the account has not paid twice. Account ${who.accountId}, checkout session ${id}.`)]);
+      expect(await problems(who)).toEqual([]);
+      if (refusal) expect(await press(who)).toEqual({ ok: false, reason: refusal });
+      else expect((await held(who)).length).toBe(1);
+    });
+
+    it('closes the case of an unreadable session that a new press could close', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      await due(who);
+      await failingFor(id, 25);
+      server.world.failNext.push(500);
+      told.length = 0;
+      await check();
+      server.world.failNext.push(500);
+      expect((await press(who)).ok).toBe(true);
+      await check();
+      expect(await problems(who)).toEqual([]);
+      expect(told.at(-1)).toContain('closed by itself');
+    });
+
+    it('lets the server role delete only cases that close by themselves', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      await admin.query("INSERT INTO machine_payment_problems (session_id, account_id, reason) VALUES ($1, $2, 'reversed')", [id, who.accountId]);
+      expect((await opsPool.query('DELETE FROM machine_payment_problems WHERE session_id = $1', [id])).rowCount).toBe(0);
+      expect((await problems(who)).length).toBe(1);
     });
 
     it('puts a payment that made no licence in the place of an unreadable case, even a resolved one, and tells it again', async () => {
@@ -364,7 +484,7 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
       await check();
       // Trying again would not help: only a person can lift it, and the answer says as much.
       expect(await press(who)).toEqual({ ok: false, reason: 'payment_held' });
-      expect(told).toEqual([`Stripe does not tell the state of a licence checkout, and the account cannot buy until the case is resolved. Account ${who.accountId}, checkout session ${id}.`]);
+      expect(told).toEqual([`The state of a licence checkout cannot be told, and the account cannot buy another until it is known or the case is resolved (a bank payment known to be on its way keeps that so even then). Account ${who.accountId}, checkout session ${id}.`]);
       await admin.query('UPDATE machine_payment_problems SET resolved_at = now() WHERE session_id = $1', [id]);
       expect((await press(who)).ok).toBe(true);
       server.world.sessionStates.set(id, kept);
@@ -417,6 +537,156 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
     });
   });
 
+  describe('money that arrives when there is no checkout row any more', () => {
+    const told: string[] = [];
+    const check = () => checkMachineCheckouts({ pool: opsPool, stripe, tell: async (text) => void told.push(text), msLeft: () => 60_000 });
+    const problemsOf = async (id: string) =>
+      (await admin.query('SELECT account_id, payment_intent_id, reason, amount, currency FROM machine_payment_problems WHERE session_id = $1', [id])).rows;
+    const leftBehind = async (id: string) => (await admin.query('SELECT session_id, account_id FROM machine_purged_sessions WHERE session_id = $1', [id])).rows;
+    /** Nothing of another test is due or untold. */
+    async function quiet(except: string): Promise<void> {
+      await admin.query("UPDATE machine_checkouts SET ended_as = 'expired' WHERE licence_id IS NULL AND ended_as IS NULL AND session_id <> $1", [except]);
+      await admin.query('DELETE FROM machine_purged_sessions WHERE session_id <> $1', [except]);
+      await admin.query('UPDATE machine_payment_problems SET told_at = now() WHERE told_at IS NULL');
+      told.length = 0;
+    }
+    /** A bank payment on its way, and then the account really purged. */
+    async function purged() {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id, 'unpaid');
+      await completed(id);
+      await admin.query("UPDATE accounts SET deletion_requested_at = now() - interval '20 days', deletion_due_at = now() - interval '6 days' WHERE id = $1", [who.accountId]);
+      await opsPool.query('SELECT account_purge($1::uuid)', [who.accountId]);
+      expect(await checkouts(who)).toEqual([]);
+      expect(await leftBehind(id)).toEqual([{ session_id: id, account_id: who.accountId }]);
+      await quiet(id);
+      return { who, id, intent };
+    }
+    async function nothingBroughtBack(who: SeededTenant): Promise<void> {
+      expect(await licences(who)).toEqual([]);
+      expect(await checkouts(who)).toEqual([]);
+      expect((await admin.query('SELECT purged_at IS NOT NULL AS purged FROM accounts WHERE id = $1', [who.accountId])).rows).toEqual([{ purged: true }]);
+    }
+
+    it.each(['the payment event', 'the regular check'])('tells of a payment on a purged account once, when %s finds it', async (finder) => {
+      const { who, id, intent } = await purged();
+      pay(id);
+      if (finder === 'the payment event') {
+        await completed(id, 'checkout.session.async_payment_succeeded');
+        await completed(id, 'checkout.session.async_payment_succeeded');
+      }
+      await check();
+      await check();
+      expect(await problemsOf(id)).toEqual([{ account_id: who.accountId, payment_intent_id: intent, reason: 'account_closed', amount: null, currency: null }]);
+      expect(told).toEqual([expect.stringContaining(`payment ${intent}`)]);
+      expect(await leftBehind(id)).toEqual([]);
+      await nothingBroughtBack(who);
+    });
+
+    it.each(['the failure event', 'the regular check'])('says nothing of a payment that failed, when %s finds it', async (finder) => {
+      const { who, id } = await purged();
+      state(id).intent_status = 'requires_payment_method';
+      if (finder === 'the failure event') await send('checkout.session.async_payment_failed', { id, object: 'checkout.session' });
+      else await check();
+      await check();
+      expect(await problemsOf(id)).toEqual([]);
+      expect(told).toEqual([]);
+      expect(await leftBehind(id)).toEqual([]);
+      await nothingBroughtBack(who);
+    });
+
+    it('gives up on a purged account’s session that cannot be settled for 180 days, says so once, and keeps nothing', async () => {
+      const { who, id } = await purged();
+      server.world.sessionStates.delete(id);
+      const purgedFor = (days: number) => admin.query('UPDATE machine_purged_sessions SET purged_at = now() - make_interval(days => $2::int) WHERE session_id = $1', [id, days]);
+      await purgedFor(179);
+      await check();
+      expect((await leftBehind(id)).length).toBe(1);
+      await purgedFor(181);
+      await check();
+      await check();
+      expect(told).toEqual([expect.stringContaining(`is no longer asked about: this is the last word on it, check it at Stripe. Account ${who.accountId}, checkout session ${id}.`)]);
+      expect(await leftBehind(id)).toEqual([]);
+      expect(await problemsOf(id)).toEqual([]);
+    });
+
+    it('still tells of a payment that replaces a case while its message is being sent', async () => {
+      const { who, id, intent } = await purged();
+      await admin.query("INSERT INTO machine_payment_problems (session_id, account_id, reason) VALUES ($1, $2, 'unreadable')", [id, who.accountId]);
+      await admin.query('DELETE FROM machine_purged_sessions WHERE session_id = $1', [id]);
+      const sent: string[] = [];
+      const run = () =>
+        checkMachineCheckouts({
+          pool: opsPool, stripe, msLeft: () => 60_000,
+          tell: async (text) => {
+            if (sent.push(text) === 1) await admin.query("UPDATE machine_payment_problems SET reason = 'account_closed', payment_intent_id = $2, told_at = NULL WHERE session_id = $1", [id, intent]);
+          },
+        });
+      await run();
+      await run();
+      await run();
+      expect(sent).toEqual([expect.stringContaining('cannot be told'), expect.stringContaining(`payment ${intent}`)]);
+    });
+
+    it('counts a refused key and a failing read apart, so one of either kind raises nothing early', async () => {
+      const first = await purged();
+      const second = await purged();
+      // A day goes by for whatever clock is running.
+      const dayPasses = (id: string) =>
+        admin.query("UPDATE machine_purged_sessions SET unreadable_since = unreadable_since - interval '25 hours', refused_since = refused_since - interval '25 hours' WHERE session_id = $1", [id]);
+      // A day of refused key, then one failing read.
+      await stillUnknown(opsPool, 'machine_purged_sessions', first.id, true);
+      await dayPasses(first.id);
+      await stillUnknown(opsPool, 'machine_purged_sessions', first.id);
+      // A day of failing reads, then one refusal.
+      await stillUnknown(opsPool, 'machine_purged_sessions', second.id);
+      await dayPasses(second.id);
+      await stillUnknown(opsPool, 'machine_purged_sessions', second.id, true);
+      expect(await problemsOf(first.id)).toEqual([]);
+      expect((await admin.query("SELECT 1 FROM machine_payment_problems WHERE session_id IN ($1, $2, 'stripe_key')", [first.id, second.id])).rowCount).toBe(0);
+    });
+
+    it('says of a purged account only that its checkout is asked about again, not that it cannot buy', async () => {
+      const { who, id } = await purged();
+      server.world.sessionStates.delete(id);
+      await admin.query("UPDATE machine_purged_sessions SET unreadable_since = now() - interval '25 hours' WHERE session_id = $1", [id]);
+      await check();
+      expect(told).toEqual([expect.stringContaining(`cannot be told; it is asked about again for up to 180 days after the purge. Account ${who.accountId}`)]);
+      expect(told.join()).not.toContain('cannot buy');
+    });
+
+    it('does not let the server role turn a case about money into one it may delete', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      await admin.query("INSERT INTO machine_payment_problems (session_id, account_id, reason) VALUES ($1, $2, 'account_closed')", [id, who.accountId]);
+      for (const reason of ['closed', 'unreadable', 'read_after_all', 'given_up', 'key_refused']) {
+        await expect(opsPool.query('UPDATE machine_payment_problems SET reason = $2 WHERE session_id = $1', [id, reason])).rejects.toThrow('a case about money keeps such a reason');
+      }
+    });
+
+    it('puts a payment for a licence price it has no record of before the operator, with ids and amount only, and leaves other prices alone', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      await admin.query('DELETE FROM machine_checkouts WHERE session_id = $1', [id]);
+      await quiet('none');
+      const intent = pay(id);
+      const event = () => send('checkout.session.completed', { id, object: 'checkout.session', mode: 'payment', payment_status: 'paid', payment_intent: intent, amount_total: 1234, currency: 'usd' });
+      state(id).params['line_items[0][price]'] = 'price_something_else';
+      await event();
+      expect(await problemsOf(id)).toEqual([]);
+      // One that is no longer sold is still ours.
+      state(id).params['line_items[0][price]'] = 'price_old';
+      await event();
+      await event();
+      await check();
+      await check();
+      expect(await problemsOf(id)).toEqual([{ account_id: null, payment_intent_id: intent, reason: 'unknown_session', amount: '1234', currency: 'usd' }]);
+      expect(told).toEqual([expect.stringContaining(`No account, checkout session ${id}, payment ${intent}, amount 1234 usd.`)]);
+      expect(await licences(who)).toEqual([]);
+    });
+  });
+
   describe('many presses', () => {
     it('asks about an expired session once, and never inside a database transaction', async () => {
       const who = await seed();
@@ -432,9 +702,23 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
 
     it('lets one request of an account run at a time', async () => {
       const who = await seed();
-      const answers = await Promise.all([press(who), press(who)]);
-      expect(answers.filter((a) => a.ok).length).toBe(1);
-      expect(answers.find((a) => !a.ok)).toEqual({ ok: false, reason: 'checkout_in_progress' });
+      // The first is held inside the provider call, so the others certainly arrive while it runs. (Two presses merely started together can also run one after the other, which is allowed.)
+      let entered!: () => void;
+      let release!: () => void;
+      const inside = new Promise<void>((resolve) => (entered = resolve));
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const sessions = Object.create(stripe.checkout.sessions) as Record<string, unknown>;
+      sessions.create = async (...args: unknown[]) => {
+        entered();
+        await held;
+        return (stripe.checkout.sessions.create as (...a: unknown[]) => unknown).apply(stripe.checkout.sessions, args);
+      };
+      const slow = { ...stripe, checkout: { sessions } } as unknown as StripeLike;
+      const first = createMachineLicenceCheckout({ pool: opsPool, principal: { accountId: who.accountId, userId: who.userId } }, { kind: 'personal', successPath: '/ok', cancelPath: '/no', stripe: slow, appPool });
+      await inside;
+      for (const other of await Promise.all([press(who), press(who)])) expect(other).toEqual({ ok: false, reason: 'checkout_in_progress' });
+      release();
+      expect((await first).ok).toBe(true);
     });
 
     it('stops an account after twenty in an hour', async () => {

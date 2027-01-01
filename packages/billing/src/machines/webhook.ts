@@ -11,8 +11,11 @@ import type { PoolClient } from 'pg';
 import type Stripe from 'stripe';
 import { withPlatformOps } from '../pg.js';
 import type { StripeWebhookDeps, WebhookResponse } from '../webhook.js';
+import { nowKnown } from './cases.js';
 import { markPending } from './settle.js';
-import { MACHINE_CHECKOUT_COLUMNS, fulfilMachineCheckout, lockPayment, noteOnce, type MachineCheckoutRow } from './fulfil.js';
+import { forgetPurged, paidAfterPurge, purgedSession } from './purged.js';
+import { machinePriceIds } from './settings.js';
+import { MACHINE_CHECKOUT_COLUMNS, fulfilMachineCheckout, lockPayment, noteOnce, recordPayment, type MachineCheckoutRow } from './fulfil.js';
 
 type LineItemsStripe = { checkout: { sessions: Pick<Stripe.Checkout.SessionsResource, 'listLineItems'> } };
 
@@ -35,7 +38,9 @@ export async function handleMachineLicenceEvent(event: Stripe.Event, deps: Strip
         "UPDATE machine_checkouts SET ended_as = CASE WHEN licence_id IS NULL AND ended_as IS NULL THEN 'payment_failed' ELSE ended_as END WHERE session_id = $1",
         [id],
       );
-      return rowCount ? handled() : null;
+      if (rowCount) await nowKnown(deps.platformOpsPool, 'machine_checkouts', id);
+      // Of a purged account there is nothing left to mark: the session is forgotten.
+      return rowCount || (await forgetPurged(deps.platformOpsPool, id)) ? handled() : null;
     }
     case 'charge.refunded': {
       const charge = event.data.object as Stripe.Charge;
@@ -67,7 +72,7 @@ async function paid(session: Stripe.Checkout.Session, deps: StripeWebhookDeps): 
   if (typeof session?.id !== 'string') return null;
   const { rows } = await deps.platformOpsPool.query<MachineCheckoutRow>(`SELECT ${MACHINE_CHECKOUT_COLUMNS} FROM machine_checkouts WHERE session_id = $1`, [session.id]);
   const row = rows[0];
-  if (!row) return null; // not a licence purchase
+  if (!row) return paidUnknown(session, deps);
   if (session.payment_status !== 'paid') {
     await markPending(deps.platformOpsPool, session.id);
     return unhandled('payment_not_confirmed');
@@ -91,7 +96,33 @@ async function paid(session: Stripe.Checkout.Session, deps: StripeWebhookDeps): 
   return outcome === 'made' ? handled() : unhandled(outcome);
 }
 
-const byIntent = async (client: PoolClient, intent: string) =>
+/**
+ * A checkout we hold no row for. One left behind by a purged account is known by its session; any other is ours if it was paid for a licence price, and then the money is put before the operator with no
+ * account. Everything else is not a licence purchase (null).
+ */
+async function paidUnknown(session: Stripe.Checkout.Session, deps: StripeWebhookDeps): Promise<WebhookResponse | null> {
+  const gone = await purgedSession(deps.platformOpsPool, session.id);
+  const intent = idOf(session.payment_intent);
+  if (gone) {
+    if (session.payment_status !== 'paid' || !intent) return unhandled('payment_not_confirmed');
+    await paidAfterPurge(deps.platformOpsPool, gone, intent);
+    return unhandled('account_closed');
+  }
+  const ours = machinePriceIds();
+  if (ours.length === 0 || session.mode !== 'payment' || session.payment_status !== 'paid') return null;
+  let sold: Stripe.LineItem[];
+  try {
+    sold = (await (deps.stripe as unknown as LineItemsStripe).checkout.sessions.listLineItems(session.id, { limit: 100 })).data;
+  } catch (err) {
+    reportError(err, { stage: 'billing.machine.line_items', route: '/api/stripe/webhook' });
+    return respond(503, { error: 'stripe_unavailable' });
+  }
+  if (!sold.some((item) => item.price && ours.includes(item.price.id))) return null;
+  await recordPayment(deps.platformOpsPool, { sessionId: session.id, accountId: null, paymentIntentId: intent, reason: 'unknown_session', amount: session.amount_total, currency: session.currency });
+  return unhandled('unknown_session');
+}
+
+const byIntent = async(client: PoolClient, intent: string) =>
   (await client.query<MachineCheckoutRow>(`SELECT ${MACHINE_CHECKOUT_COLUMNS} FROM machine_checkouts WHERE payment_intent_id = $1`, [intent])).rows[0];
 
 const REVERSAL_REASON = { refund: 'the payment was refunded', dispute: 'the payment was disputed' } as const;

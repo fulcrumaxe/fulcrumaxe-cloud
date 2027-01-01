@@ -1230,7 +1230,10 @@ check_account_purger_shape() {
         'column users.id SELECT', 'column account_members.user_id SELECT', 'column partner_members.user_id SELECT',
         'column audit_log.account_id SELECT', 'column audit_log.actor SELECT', 'column audit_log.action SELECT', 'column audit_log.payload SELECT',
         'column audit_log.actor UPDATE', 'column audit_log.payload UPDATE',
-        'column audit_log.account_id INSERT', 'column audit_log.actor INSERT', 'column audit_log.action INSERT', 'column audit_log.payload INSERT'])),
+        'column audit_log.account_id INSERT', 'column audit_log.actor INSERT', 'column audit_log.action INSERT', 'column audit_log.payload INSERT'])
+      -- 1284: the trigger that runs inside the purge adds, for each unfinished checkout it deletes, the session and account id to a kept table. Insert of those two only.
+      UNION ALL SELECT x FROM unnest(ARRAY['column machine_purged_sessions.session_id INSERT', 'column machine_purged_sessions.account_id INSERT']) x
+        WHERE to_regclass('public.machine_purged_sessions') IS NOT NULL),
     missing AS (SELECT x FROM expected EXCEPT SELECT x FROM held),
     extra AS (SELECT x FROM held EXCEPT SELECT x FROM expected)
     SELECT concat_ws('; ',

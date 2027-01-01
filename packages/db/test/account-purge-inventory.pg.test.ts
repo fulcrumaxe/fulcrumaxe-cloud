@@ -14,7 +14,7 @@ import { seedAccount } from './helpers/seed.js';
  * stripe_webhook_events are the platform's own append-only security records (who at the platform looked at the account): the purge gets no DELETE on them and
  * no policy, and whether they are later erased or pseudonymised is a privacy-review call for the retention job.
  */
-const KEPT = ['accounts', 'audit_log', 'ledger', 'stripe_webhook_events', 'platform_audit', 'staff_audit_log', 'support_access_log', 'support_grants', 'machine_payment_problems'];
+const KEPT = ['accounts', 'audit_log', 'ledger', 'stripe_webhook_events', 'platform_audit', 'staff_audit_log', 'support_access_log', 'support_grants', 'machine_payment_problems', 'machine_purged_sessions'];
 const SECURITY_RECORDS = ['platform_audit', 'staff_audit_log', 'support_access_log', 'support_grants'];
 /** Append-only claim evidence that a kept ledger row points at. The purge refuses an account that holds any of it (a decision for the privacy review). */
 const REFUSED = ['claim_attestations', 'claim_fundings', 'task_claims'];
@@ -38,6 +38,8 @@ const DELETE_TRIGGERS = [
   'account_members.runner_provisioning_tokens_minter_removed',
   'account_members.runner_revoke_on_member_removed',
   'engine_bridge_repos.engine_bridge_repos_operate_queue_del',
+  // D#6 (1284): never refuses. It copies the session and account id of an unfinished checkout into a kept table, so that money arriving later is still told of.
+  'machine_checkouts.machine_checkout_keep_open',
   'proposals.proposals_delete_guard',
   'repo_local_review_optins.repo_local_review_optins_platform_ops_guard',
   'run_action_requests.run_action_requests_write_guard',
