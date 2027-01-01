@@ -2401,6 +2401,11 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
   describe("standard-tier engine sessions", () => {
     const uid = process.getuid!();
     const runtimeDir = ["", "run", "user", String(uid)].join("/");
+    // The hello's sandbox probe looks for bwrap and socat on the process's own PATH, not the run's: the made-up ones go first there too, so that a machine
+    // without bubblewrap (CI's dev shell) gives the same answer as one with it.
+    beforeEach(() => {
+      vi.stubEnv("PATH", `${toolbin}${path.delimiter}${process.env.PATH ?? ""}`);
+    });
     const scopeTools = (): string => {
       const dir = path.join(root, "scopebin");
       mkdirSync(dir, { recursive: true });
