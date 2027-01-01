@@ -3,6 +3,7 @@ import { PLANE_MERGE_CAPABILITY, PLANE_MERGE_LEASE_SECONDS, PLANE_MERGE_MAX_ATTE
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { pairingDigest } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { lockMergeDecision } from "@fx/core/src/work-items/personObjection.js";
 import { requireUuid } from "./runActions.js";
 
 /**
@@ -417,9 +418,14 @@ export function createRunnerPlaneMergeStore(pool: Pool, deps: RunnerPlaneMergeDe
       requireUuid(lease.runnerId);
       return withTenant(pool, lease.accountId, async (client): Promise<AuthorizeResult> => {
         const at = clock();
+        // A person's Stop takes the item's merge lock too (runActions.ts): the grant is before it, or sees its marker and is refused.
+        const item = (await lockOrderRead(client, lease.accountId, lease.orderId))?.workItemId;
+        if (item !== undefined) await lockMergeDecision(client, lease.accountId, item);
         const fenced = check(await lockOrder(client, lease.accountId, lease.orderId), lease, at);
         if (fenced.kind !== "ok") return fenced;
         if (fenced.order.state !== "claimed" || fenced.order.writeTokenIssuedAt !== null) return { kind: "already_issued" };
+        const halted = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND halted_at IS NOT NULL", [lease.accountId, fenced.order.workItemId]);
+        if (halted.rows.length > 0) return { kind: "fenced", reason: "order_terminal" };
         const { rows } = await client.query<Row>(
           `UPDATE plane_merge_orders o SET state = 'authorized', write_token_issued_at = $3, ordered_verdict = $4
             WHERE o.account_id = $1 AND o.id = $2 AND o.state = 'claimed' AND o.write_token_issued_at IS NULL RETURNING ${COLUMNS}`,

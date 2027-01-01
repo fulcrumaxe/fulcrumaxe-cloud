@@ -22,6 +22,7 @@ import { wakeVerifyStage } from '../verify/wake.js';
 import { readRetryCommit } from '../repos/planePushRecord.js';
 import { openVerifyAgainRow } from '../verify/rows.js';
 import { recordStage } from './recordStage.js';
+import { betweenMergeCalls, MERGE_CALL_OUT, readMergedNow, readMergeOrderOut, readRunnerQueued, recordObjectedVersion } from './personObjection.js';
 import { IllegalStageTransitionError } from './stages.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, operatorVerdict, readOperatorFacts, type OperatorAction, type OperatorVerdict } from './operatorActions.js';
 
@@ -36,6 +37,30 @@ export class OperatorRefusedError extends Error {
 }
 
 /** The stage moved between the read and the write (the row is locked, so only a webhook could). */
+/** Request changes came after the change had been merged: nothing is written. */
+export class AlreadyMergedError extends Error {
+  constructor() {
+    super('already merged');
+    this.name = 'AlreadyMergedError';
+  }
+}
+
+/** Request changes came while a runner holds an order to merge: it cannot be taken into account yet, so nothing is written. */
+export class MergeUnderWayError extends Error {
+  constructor() {
+    super('merge under way');
+    this.name = 'MergeUnderWayError';
+  }
+}
+
+/** Request changes came while a runner's own entry in GitHub's merge queue holds the version: the app takes nothing out for such a repository. */
+export class QueuedByRunnerError extends Error {
+  constructor() {
+    super('queued by the runner');
+    this.name = 'QueuedByRunnerError';
+  }
+}
+
 export class OperatorMovedOnError extends Error {
   constructor() {
     super('work item moved on');
@@ -256,8 +281,12 @@ export async function requestChanges(ctx: OperatorMoveCtx, workItemId: string, n
   if (Array.from(text).length > REQUEST_CHANGES_NOTE_MAX) throw new RequestChangesNoteError(`a note is at most ${REQUEST_CHANGES_NOTE_MAX} characters`);
   if (text.includes('\u0000')) throw new RequestChangesNoteError('the note holds a character that cannot be stored');
   const { accountId, userId } = ctx.principal;
-  return withTenant(ctx.pool, accountId, userId, async (client) => {
+  // A merge call being made for the item is waited for, so this press is before it or is told about it (personObjection.ts).
+  const done = await betweenMergeCalls(accountId, workItemId, (work) => withTenant(ctx.pool, accountId, userId, work), async (client) => {
+    if (await readMergedNow(client, accountId, workItemId)) throw new AlreadyMergedError();
     const facts = await allowed(client, ctx, workItemId, 'request_changes');
+    if (await readMergeOrderOut(client, accountId, workItemId)) throw new MergeUnderWayError();
+    if (await readRunnerQueued(client, accountId, workItemId)) throw new QueuedByRunnerError();
     const created = await client.query<{ id: string }>("SELECT work_item_correction_create($1::uuid, 'person', 'run_note', $2::text) AS id", [workItemId, text]);
     const correctionId = created.rows[0]!.id;
     await client.query("SELECT work_item_correction_decide($1::uuid, 'accepted', 'workspace')", [correctionId]);
@@ -267,6 +296,9 @@ export async function requestChanges(ctx: OperatorMoveCtx, workItemId: string, n
       if (err instanceof IllegalStageTransitionError) throw new OperatorMovedOnError();
       throw err;
     }
+    await recordObjectedVersion(client, accountId, workItemId, correctionId);
     return { correctionId, fromStage: facts.stage };
   });
+  if (done === MERGE_CALL_OUT) throw new MergeUnderWayError();
+  return done;
 }

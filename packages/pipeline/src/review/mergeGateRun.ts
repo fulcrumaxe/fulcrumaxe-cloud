@@ -2,6 +2,9 @@ import { SPEC_JUDGED_CODE } from "@fx/core/src/work-items/specApproval.js";
 import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart, STATUS_ASK_KEY, STATUS_WRITE_TRIES } from "@fx/core/src/work-items/heldStarts.js";
 import { landedInDefaultBranch } from "@fx/core/src/repos/planePushRecord.js";
 import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
+import { endMergeCall, isLockTimeout, lockMergeDecision, readStageAgainstMerge, readStandingObjection, startMergeCall } from "@fx/core/src/work-items/personObjection.js";
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
@@ -577,6 +580,19 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   };
   const removed = await removalHold();
   if (removed !== null) extraBlockReasons.push(removed);
+  // A person's Request changes against this version, and a stage the item is not merged from (core personObjection.ts). For a paired item `headSha` is the private
+  // head and the public one is merged.
+  const objectedOn = async (client: PoolClient, head: string): Promise<MergeBlockReason | null> => {
+    const objection = await readStandingObjection(client, accountId, workItemId, head);
+    if (objection !== null) return objection === "not_taken" ? "change_request_not_taken" : "changes_requested_by_person";
+    return (await readStageAgainstMerge(client, accountId, workItemId)) ? "item_sent_back" : null;
+  };
+  const objected = async (): Promise<MergeBlockReason | null> => {
+    const head = publicPr === null ? headSha : (await port.getPullRequest(pr)).headSha;
+    return withTenant(pool, accountId, (client) => objectedOn(client, head));
+  };
+  const objection = await objected();
+  if (objection !== null) extraBlockReasons.push(objection);
 
   // 4. The gate. It merges (bound to the head's sha) or marks the PR for a person.
   // The merge dial as the gate read it (D#7 DW-R4); what the receipt names. No row: the catalogue default at version 0.
@@ -644,9 +660,44 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         // Read again here: a person may take it out of the queue while the checks above run.
         const removedSince = await removalHold();
         if (removedSince !== null) return removedSince;
+        const objectedSince = await objected();
+        if (objectedSince !== null) return objectedSince;
         const hold = await withTenant(pool, accountId, (client) => readMergeStartHold(client, accountId, workItemId));
         if (hold !== null) return mergeHoldReason(hold) as MergeBlockReason;
         return publicPr !== null && (await port.getPullRequest(pr)).labelHeld === true ? "label_hold" : null;
+      },
+      // A person's presses take the same lock (core operatorMoves.ts, worker runActions.ts): each is before this read or waits for the call's answer. One short
+      // transaction on one connection, and nothing is held while GitHub is called: a lock holder never waits for the pool.
+      claimMerge: async (head) => {
+        const token = randomUUID();
+        try {
+          const refused = await withTenant(pool, accountId, async (client) => {
+            await lockMergeDecision(client, accountId, workItemId);
+            const objection = await objectedOn(client, head);
+            if (objection !== null) return objection;
+            const start = await readMergeStartHold(client, accountId, workItemId);
+            if (start !== null) return mergeHoldReason(start) as MergeBlockReason;
+            await startMergeCall(client, accountId, workItemId, token);
+            return null;
+          });
+          if (refused !== null) return { reason: refused };
+        } catch (err) {
+          if (!isLockTimeout(err)) throw err;
+          return { reason: "item_busy" as const };
+        }
+        return {
+          done: async (merged) => {
+            try {
+              await withTenant(pool, accountId, async (client) => {
+                await lockMergeDecision(client, accountId, workItemId);
+                await endMergeCall(client, accountId, workItemId, token, merged ? head : null);
+              });
+            } catch (err) {
+              // fx-swallow-ok: the call's answer stands; a call with no end written is over by itself (MERGE_CALL_LASTS), and step 5 records the merge
+              reportError(err, { stage: "merge_gate.merge_call_end" });
+            }
+          },
+        };
       },
       // D#483 S5-j2a1: the repository's merge lease, taken before the gate reads anything and freed on every exit. The queue tick holds the slot instead and takes none.
       ...(input.underQueueSlot === true

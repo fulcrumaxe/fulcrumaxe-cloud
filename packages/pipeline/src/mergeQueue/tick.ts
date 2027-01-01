@@ -130,7 +130,8 @@ export async function runQueueTick(deps: QueueTickDeps, input: { accountId: stri
     for (const id of waitingForHost) facts.delete(id);
     const step = await takeAndRun(deps, input, facts);
     out.steps.push(step);
-    if (step.step === "released" && step.why === "ordered_resource_waiting") waitingForHost.add(step.entryId);
+    // A busy item is passed over for the rest of this call, like one the host's queue is waited for: the next tick, or the sweep's ask, takes it again.
+    if (step.step === "released" && (step.why === "ordered_resource_waiting" || step.why === "item_busy")) waitingForHost.add(step.entryId);
     if (step.step === "released" && step.why === "label_hold" && !labelled.has(step.entryId)) {
       labelled.add(step.entryId);
       pass -= 1;
@@ -434,10 +435,11 @@ async function park(deps: QueueTickDeps, accountId: string, entry: MergeQueueEnt
 /** The gate refused for a reason. CI regressing under it waits again; a behind or conflicting branch goes back through the refresh; the rest needs a person. */
 async function afterRefusal(deps: QueueTickDeps, accountId: string, entry: MergeQueueEntry, holder: string, reasons: readonly string[], liveHead: string | undefined): Promise<TickStep> {
   const has = (r: MergeBlockReason) => reasons.includes(r);
-  // A label set after the recheck: the entry waits in its place, it is not stopped.
-  if (has("label_hold")) {
+  // A label set after the recheck, or the item's merge lock not got in time: the entry waits in its place, it is not stopped.
+  const waits = (["label_hold", "item_busy"] as const).find(has);
+  if (waits) {
     await deps.inTenant(accountId, (c) => releaseToQueue(c, { accountId, entryId: entry.id, holder }));
-    return { step: "released", entryId: entry.id, why: "label_hold" };
+    return { step: "released", entryId: entry.id, why: waits };
   }
   if (has("ci_not_green")) {
     await park(deps, accountId, entry, holder);

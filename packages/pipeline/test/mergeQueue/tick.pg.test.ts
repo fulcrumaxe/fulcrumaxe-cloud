@@ -216,6 +216,24 @@ describe("D#519 MQ3-b queue tick [pg]", () => {
     });
   });
 
+  describe("the item's merge lock is not got in time", () => {
+    it("the entry goes back to its place, is not stopped, and merges at the next tick", async () => {
+      const r = await start();
+      await r.addItem(7, { approvedAt: T0 });
+      const deps = r.deps();
+      let busy = 1;
+      const once = {
+        ...deps,
+        gate: async (args: Parameters<typeof deps.gate>[0]) => (busy-- > 0 ? { outcome: "ready_human_merges" as const, headSha: args.headSha, reasons: ["item_busy" as const] } : deps.gate(args)),
+      };
+      const first = await runQueueTick(once, r);
+      expect(first.steps.map((s) => (s.step === "released" ? s.why : s.step))).toEqual(["item_busy", "idle"]);
+      expect((await r.entry(7)).state).toBe("queued");
+      await runQueueTick(once, r);
+      expect(r.mergeCalls()).toEqual([7]);
+    });
+  });
+
   describe("a person's label holds an entry", () => {
     const two = async (world: NonNullable<Parameters<QueueRepo["addItem"]>[1]>["world"] = {}) => {
       const r = await start();

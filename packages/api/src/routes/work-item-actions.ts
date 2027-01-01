@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { requestRunAction } from "@fx/core/src/runActions/index.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { CloseReasonError, OperatorMovedOnError, OperatorRefusedError, RequestChangesNoteError, checkRespec, closeWorkItem, reopenWorkItem, requestChanges, requestPublicChangeAction, sendBackToDiscussion, treatAsFeature, verifyAgainWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
+import { AlreadyMergedError, CloseReasonError, MergeUnderWayError, OperatorMovedOnError, OperatorRefusedError, QueuedByRunnerError, RequestChangesNoteError, checkRespec, closeWorkItem, reopenWorkItem, requestChanges, requestPublicChangeAction, sendBackToDiscussion, treatAsFeature, verifyAgainWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
 import { CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX } from "@fx/core/src/work-items/operatorActions.js";
 import type { OperatorVerdict } from "@fx/core/src/work-items/operatorActions.js";
 import { PERSON_ANSWERS, PERSON_NOTE_MAX } from "@fx/core/src/verify/personAnswers.js";
@@ -59,6 +59,9 @@ async function guarded<T>(write: () => Promise<T>): Promise<T> {
     return await write();
   } catch (err) {
     if (err instanceof OperatorRefusedError) refuse(err.verdict);
+    if (err instanceof AlreadyMergedError) throw new ActionNotAvailableError("this change is already merged, so there is nothing left to change");
+    if (err instanceof MergeUnderWayError) throw new ActionNotAvailableError("this version is being merged right now; try again in a moment, or once your runner has reported back");
+    if (err instanceof QueuedByRunnerError) throw new ActionNotAvailableError("this version is already in GitHub's merge queue, put there by your runner, and the app cannot take it out; remove it from the queue on the pull request, then press Request changes again");
     if (err instanceof OperatorMovedOnError) throw new ActionNotAvailableError("work item moved on; open it again");
     throw err;
   }

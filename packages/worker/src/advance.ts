@@ -269,6 +269,11 @@ export interface AmendSpecItem {
 }
 
 export interface AdvanceModuleDeps {
+  /**
+   * Takes back a merge already handed to GitHub for an item something now holds (holdDisarm.ts): a person's press that sends the item back must not wait for the
+   * next sweep. Reads rows only for an item nothing holds.
+   */
+  takeBackArm?: (accountId: string, workItemId: string) => Promise<unknown>;
   starter: RunStarter | null;
   /** The starter's follower, for the runs this module starts or resumes without the starter (a continuation, a check fix that resumes): read in slices and followed. */
   follow?: RunFollower | null;
@@ -1016,6 +1021,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // Fail closed, as the intake gate does: only the exact literal "internal" is internal.
     if (item.provenance !== "internal") return refused("external_requires_human");
     if (item.repo_id === null) return refused("no_repo");
+    // Best effort: a take-back that fails stays due and the sweep tries it again; it never decides the press.
+    await deps.takeBackArm?.(accountId, workItemId).catch(() => console.warn(JSON.stringify({ event: "hold.disarm_failed", account_id: accountId, work_item_id: workItemId })));
     // S4-e: an item approved from a proposal with no issue (a Discussion, a task, a docs/code/interview source) has no number; the proposal is its input.
     if (item.issue_number === null && read.proposalOwner === null && !item.unnumbered_part) return refused("no_issue_link");
     const verdict = advanceActionFor({ ...item, ...(item.child ? { child: true } : {}) });

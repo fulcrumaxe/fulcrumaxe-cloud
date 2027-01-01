@@ -212,7 +212,10 @@ describe("no route reaches the merge call without the hold", () => {
   });
   it("in the gate, each of the two calls follows the hold", () => {
     const source = readFileSync(path.join(root, GATE), "utf8");
-    expect(source.match(/const held = await heldNow\(deps, headSha\);\n {2}if \(held !== null\) return held;\n {2}const (outcome|out) = await deps\.github\.(mergePullRequest|enqueuePullRequest)\(/g)).toHaveLength(2);
+    // Both calls are made through `send`, and `send` reads the hold, then claims the item's merge, then calls.
+    expect(source.match(/await send\(deps, headSha, \(\) => (deps\.github\.mergePullRequest|enqueue)\(/g)).toHaveLength(2);
+    expect(source.match(/deps\.github\.(mergePullRequest|enqueuePullRequest)\b/g)).toHaveLength(2 + 1);
+    expect(source).toMatch(/async function send<T>\([^\n]*\n {2}const held = await heldNow\(deps, headSha\);\n {2}if \(held !== null\) return \{ held \};\n {2}const claim = await deps\.claimMerge\?\.\(headSha\);\n {2}if \(claim !== undefined && "reason" in claim\) return [^\n]*\n[\s\S]{0,60}try \{\n {4}const out = await call\(\);/);
   });
   it("the gate is run by one caller, which wires the hold; the only other merge is a plan write-back's, which has no work item", () => {
     expect(callers(/(?<!function )\brunMergeGate\(/)).toEqual(["packages/pipeline/src/review/mergeGateRun.ts"]);

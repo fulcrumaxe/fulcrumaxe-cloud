@@ -98,6 +98,8 @@ const MERGE_QUEUE_WAIT_POLL_MS = 2 * 60_000;
 const MERGE_QUEUE_WAIT_MAX_MS = 24 * 60 * 60_000;
 /** D#483 S5-j2a1: how often, and for how long, the direct merge gate is asked again while another merge holds the repository. */
 const MERGE_REPO_BUSY_POLL_MS = 30_000;
+/** The answers that mean "asked too early, ask again": another merge holds the repository, or the item's own merge lock was not got in time. */
+const isMergeBusy = (code: string | null | undefined): boolean => code === "merge_repo_busy" || code === "item_busy";
 const MERGE_REPO_BUSY_WAIT_MS = 60 * 60_000;
 /** The pauses before GitHub is asked again whether a held part's head holds the other parts' work, after it could not be asked. */
 const CLOSING_ASK_PAUSES_MS = [60_000, 5 * 60_000];
@@ -2173,10 +2175,10 @@ async function waitForMergeOrder(args: AdvanceStartArgs, pr: { number: number; h
     }
     // D#483 S5-j2e-RUNNER: the direct gate waits on a busy repository and asks again after an unreadable resource; so does this path, bounded the same way (the busy wait's hour, one more ask
     // for an unreadable resource). The new ask places a new order. Past the bound the block is today's stop.
-    if (order.state === "blocked" && ((order.code === "merge_repo_busy" && asks.busy < MERGE_REPO_BUSY_WAIT_MS / MERGE_REPO_BUSY_POLL_MS) || (order.code === "ordered_resource_unreadable" && asks.unreadable < 1))) {
+    if (order.state === "blocked" && ((isMergeBusy(order.code) && asks.busy < MERGE_REPO_BUSY_WAIT_MS / MERGE_REPO_BUSY_POLL_MS) || (order.code === "ordered_resource_unreadable" && asks.unreadable < 1))) {
       await advanceLogStep("advance.merge_order", { work_item_id: workItemId, pr: pr.number, state: "reask", code: order.code });
       await sleep(MERGE_REPO_BUSY_POLL_MS);
-      const again = await reenter(args, pr, afterConflict, reentries, order.code === "merge_repo_busy" ? { ...asks, busy: asks.busy + 1 } : { ...asks, unreadable: asks.unreadable + 1 });
+      const again = await reenter(args, pr, afterConflict, reentries, isMergeBusy(order.code) ? { ...asks, busy: asks.busy + 1 } : { ...asks, unreadable: asks.unreadable + 1 });
       return again === null ? { next: "continue" } : { next: "end", result: again };
     }
     // D#483 S5-j2e-RUNNER: a block for an overlap starts the round from the facts the runner sent (the step checks the gate's reasons); anything else about it is today's stop.
@@ -2233,7 +2235,7 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
   const askGate = () => (afterConflict ? advanceConflictGateStep(accountId, userId, workItemId, args.haltEpoch, pr.number) : advanceMergeGateStep(accountId, userId, workItemId, args.haltEpoch, pr.number));
   let gate = await askGate();
   // D#483 S5-j2a1: another merge on this repository (a direct merge, or the queue's slot) holds it. A wait, not a stop: ask again a short while later, for a bounded time.
-  const busy = () => gate.outcome === "ready_human_merges" && gate.reasons.length === 1 && gate.reasons[0] === "merge_repo_busy";
+  const busy = () => gate.outcome === "ready_human_merges" && gate.reasons.length === 1 && isMergeBusy(gate.reasons[0]);
   for (let waited = 0; busy() && waited < MERGE_REPO_BUSY_WAIT_MS; waited += MERGE_REPO_BUSY_POLL_MS) {
     await sleep(MERGE_REPO_BUSY_POLL_MS);
     gate = await askGate();

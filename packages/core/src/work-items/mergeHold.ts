@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { HOLD_SEEN, LABEL_OFF_REASON, NO_DEQUEUE_REASON, PLATFORM_HOLD_CODE } from './driverEvents.js';
 import { readMergeStartHold } from './heldStarts.js';
+import { readRequestLeftOut } from './personObjection.js';
 import { closingTakesBack, readClosingState } from './partContext.js';
 import { readPrivateOnlyNeeds } from './privateNeeds.js';
 import { readPersonRemovalHold, readUnconfirmedRemoval } from './queueRemovalHold.js';
@@ -36,6 +37,7 @@ export const MERGE_HOLD_SENTENCE = {
   removedUnconfirmed: "We could not confirm that we took this out of GitHub's merge queue, so it stays out. Press Queue again to put it back in once nothing else holds it.",
   removedByPerson: "A person took this out of GitHub's merge queue, so it stays out. Press Queue again to put it back in once nothing else holds it.",
   alreadyMerged: 'GitHub had already merged this.',
+  mergedWithoutRequest: 'Merged, and your request was not included: this was merged before the change you asked for was made. Use the revert on the receipt to reverse it.',
 } as const;
 
 /** Sentences that a person's removal replaces: they say the merge check decides again, or say nothing of the person's own hold. */
@@ -110,6 +112,7 @@ async function readTakeBackSentence(client: Pick<PoolClient, 'query'>, accountId
     )
   ).rows[0];
   if (!item) return null;
+  if (item.stage === 'merged' && (await readRequestLeftOut(client as PoolClient, accountId, workItemId))) return MERGE_HOLD_SENTENCE.mergedWithoutRequest;
   const facts = (
     await client.query<{ kind: string; code: string | null; reasons: string[] | null; at: Date }>(
       `SELECT kind, code, reasons, created_at AS at FROM work_item_driver_events
