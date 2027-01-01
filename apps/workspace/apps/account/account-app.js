@@ -13,6 +13,7 @@
 //     never touched, so the installations come back as links to GitHub's own page, named by owner and App kind.
 import { h } from "../_lib/dom.js";
 import { api, ApiFailure, retryWords, waitSeconds } from "../_lib/api.js";
+import { licenceWarning } from "./licences-go.js";
 
 const GENERIC = "That didn't work. Try again.";
 const SENTENCES = {
@@ -104,6 +105,7 @@ export function mountAccount(host) {
   let role = "member";
   let dueAt = null;
   let deleting = false;
+  let licenceNote = "";
   const root = h("div", { class: "ac-app", "data-testid": "ac-app", "data-no-preview": "" },
     banner,
     h("h2", { class: "ac-heading" }, "Your data"),
@@ -170,6 +172,7 @@ export function mountAccount(host) {
         : h("div", {},
             h("p", { class: "ac-text" }, "Asks to delete the account. For 14 days nothing is deleted: the account is paused, the stored model key, Vercel token and Hetzner token are removed, and your subscription ends with the period you have paid for. Cancel any time in those 14 days to carry on (the removed keys must be connected again). Only an owner can ask. You must have signed in within the last 15 minutes."),
             h("p", { class: "ac-warning", role: "note", "data-testid": "ac-delete-warning" }, DISCONNECT_WARNING),
+            role === "owner" && licenceNote ? h("p", { class: "ac-warning", role: "note", "data-testid": "ac-delete-licences" }, licenceNote) : null,
             role !== "owner" ? h("p", { class: "ac-muted" }, "Only an owner can ask to delete the account.") : confirmText === "" ? null : h("div", {}, deleteLabel, deleteInput, deleteButton),
             deleteNotice, deleteSignIn),
       deleteResults,
@@ -185,6 +188,9 @@ export function mountAccount(host) {
       confirmText = typeof (a && a.deletion_confirm_text) === "string" ? a.deletion_confirm_text : "";
       dueAt = typeof (a && a.deletion_due_at) === "string" ? a.deletion_due_at : null;
       role = a && (a.your_role === "owner" || a.your_role === "admin") ? a.your_role : "member";
+      // Asked before the confirmation is drawn, so that nobody can confirm without having been told.
+      if (role === "owner") licenceNote = await licenceWarning((url) => api("GET", url, undefined, abort.signal));
+      if (destroyed) return;
       renderDelete();
     } catch {
       if (!destroyed) sayIn(deleteNotice, "Couldn't load the account. Close this window and open it again.", true);

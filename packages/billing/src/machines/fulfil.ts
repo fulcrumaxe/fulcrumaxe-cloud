@@ -32,6 +32,9 @@ export async function noteOnce(client: PoolClient, accountId: string, key: strin
   if (rows.length > 0) await client.query(`SELECT audit_write_system($1, 'stripe_webhook', $2, $3::jsonb)`, [accountId, action, JSON.stringify(payload)]);
 }
 
+/** With a session id: the key of the note that its licence was paid for while the account was to be deleted. */
+export const PAID_LEAVING_KEY = 'machine_paid_leaving:';
+
 /** Money that made no licence: the session has ended, and the case is kept (also past the account) until a person has dealt with it. */
 async function problem(client: PoolClient, row: MachineCheckoutRow, paymentIntentId: string, reason: 'reversed' | 'account_closed'): Promise<void> {
   await client.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1', [row.session_id, reason]);
@@ -43,7 +46,7 @@ export interface PaymentProblem {
   /** Null only where neither the account nor the session is known; then the amount says what was taken. */
   accountId: string | null;
   paymentIntentId: string | null;
-  reason: 'reversed' | 'account_closed' | 'unknown_session' | 'paid_leaving';
+  reason: 'reversed' | 'account_closed' | 'unknown_session' | 'paid_leaving' | 'paid_earlier';
   amount?: number | null;
   currency?: string | null;
 }
@@ -88,6 +91,10 @@ export async function fulfilMachineCheckout(client: PoolClient, sessionId: strin
   await closeCase(client, sessionId);
   await closeCase(client, sessionId, 'left_open');
   // The licence is given: a cancelled deletion keeps it. If the deletion goes on, the purge takes it, so the operator is told of the money now.
-  if (account.rows[0]!.leaving) await recordPayment(client, { sessionId, accountId: row.account_id, paymentIntentId, reason: 'paid_leaving' });
+  if (account.rows[0]!.leaving) {
+    // Kept so that a later deletion request, after a cancel, raises the case again (leaving.ts).
+    await noteOnce(client, row.account_id, `${PAID_LEAVING_KEY}${sessionId}`, 'licence.paid_while_leaving', { session_id: sessionId });
+    await recordPayment(client, { sessionId, accountId: row.account_id, paymentIntentId, reason: 'paid_leaving' });
+  }
   return 'made';
 }

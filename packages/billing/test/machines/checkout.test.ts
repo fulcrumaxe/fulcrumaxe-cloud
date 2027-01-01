@@ -840,6 +840,98 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
       expect(toldOf(who)).toHaveLength(2);
     });
 
+    it.each([['refunded'], ['disputed']])('closes the case and stops reminding once the payment is %s, also after the purge', async (how) => {
+      for (const purged of [false, true]) {
+        const who = await seed();
+        const id = await bought(who);
+        const intent = pay(id);
+        await askToDelete(who);
+        await check();
+        if (purged) await purge(who);
+        await (how === 'refunded' ? refunded(intent) : disputed(intent));
+        await check();
+        await admin.query("UPDATE machine_payment_problems SET told_at = now() - interval '25 hours' WHERE session_id = $1", [id]);
+        await check();
+        expect((await casesOf(who)).filter((c) => c.reason === 'paid_leaving')).toEqual([]);
+        expect(toldOf(who).filter((text) => text.startsWith('Still unresolved. A licence was paid for'))).toEqual([]);
+      }
+    });
+
+    it('raises the case again when deletion is asked for again, once per request, and not for money that went back', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      await askToDelete(who);
+      await check();
+      for (const round of [2, 3]) {
+        await keep(who);
+        await check();
+        expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+        await askToDelete(who);
+        await check();
+        await check();
+        // The licence may have been in use since, so nothing tells the operator to refund it.
+        expect(await casesOf(who)).toEqual([{ session_id: id, reason: 'paid_earlier', payment_intent_id: intent }]);
+        const told = toldOf(who).filter((text) => text.startsWith('Look at this'));
+        expect(told).toHaveLength(round - 1);
+        expect(told[0]).toContain('do not refund it without looking');
+        expect(toldOf(who).filter((text) => text.startsWith('A licence was paid for'))).toHaveLength(1);
+      }
+      // A dispute during this request, then won: still something to look at, not to refund.
+      const dispute = `dp_${randomUUID()}`;
+      await disputed(intent, dispute);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+      await closed(intent, dispute, 'won');
+      expect(await casesOf(who)).toEqual([expect.objectContaining({ reason: 'paid_earlier' })]);
+      await refunded(intent);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+      await keep(who);
+      await askToDelete(who);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+    });
+
+    it.each([['before the purge', false], ['after the purge', true]])('raises the case again when a dispute is won, %s', async (_name, purged) => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      const dispute = `dp_${randomUUID()}`;
+      await askToDelete(who);
+      await check();
+      if (purged) await purge(who);
+      await disputed(intent, dispute);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_leaving')).toEqual([]);
+      await closed(intent, dispute, 'won');
+      await closed(intent, dispute, 'won');
+      await check();
+      await check();
+      expect(await casesOf(who)).toEqual([expect.objectContaining({ session_id: id, reason: 'paid_leaving', payment_intent_id: intent })]);
+      expect(toldOf(who).filter((text) => text.startsWith('A licence was paid for'))).toHaveLength(2);
+    });
+
+    it('raises nothing for a won dispute once the deletion is cancelled, or while a second one is open', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      const [first, second] = [`dp_${randomUUID()}`, `dp_${randomUUID()}`];
+      await askToDelete(who);
+      await disputed(intent, first);
+      await disputed(intent, second);
+      await closed(intent, first, 'won');
+      expect(await casesOf(who)).toEqual([]);
+      await keep(who);
+      await closed(intent, second, 'won');
+      expect(await casesOf(who)).toEqual([]);
+    });
+
+    it('raises nothing on a deletion request for a licence that was paid for before any was pending', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      pay(id);
+      await completed(id);
+      await askToDelete(who);
+      expect(await casesOf(who)).toEqual([]);
+    });
+
     it('lets a person who cancels the deletion keep what they paid for', async () => {
       const who = await seed();
       const id = await bought(who);

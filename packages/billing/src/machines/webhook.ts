@@ -15,7 +15,7 @@ import { closeCase, nowKnown } from './cases.js';
 import { markPending } from './settle.js';
 import { forgetPurged, paidAfterPurge, purgedSession } from './purged.js';
 import { machinePriceIds } from './settings.js';
-import { MACHINE_CHECKOUT_COLUMNS, fulfilMachineCheckout, lockPayment, noteOnce, recordPayment, type MachineCheckoutRow } from './fulfil.js';
+import { MACHINE_CHECKOUT_COLUMNS, PAID_LEAVING_KEY, fulfilMachineCheckout, lockPayment, noteOnce, recordPayment, type MachineCheckoutRow } from './fulfil.js';
 
 type LineItemsStripe = { checkout: { sessions: Pick<Stripe.Checkout.SessionsResource, 'listLineItems'> } };
 
@@ -62,7 +62,8 @@ export async function handleMachineLicenceEvent(event: Stripe.Event, deps: Strip
       if (status.startsWith('warning_')) return note(deps, intent, `machine_inquiry:${dispute.id}`, 'licence.payment_inquiry');
       if (status === 'won') {
         await deps.platformOpsPool.query(UPSERT_DISPUTE, [dispute.id, intent, 'won']);
-        return note(deps, intent, `machine_dispute_won:${dispute.id}`, 'licence.dispute_won');
+        const kept = await keptAfterAll(deps, intent);
+        return (await note(deps, intent, `machine_dispute_won:${dispute.id}`, 'licence.dispute_won')) ?? (kept ? handled() : null);
       }
       return takeBack(deps, intent, 'dispute', { id: dispute.id, status: status === 'lost' || event.type === 'charge.dispute.closed' ? 'lost' : 'open' });
     }
@@ -128,6 +129,9 @@ async function paidUnknown(session: Stripe.Checkout.Session, deps: StripeWebhook
 const byIntent = async(client: PoolClient, intent: string) =>
   (await client.query<MachineCheckoutRow>(`SELECT ${MACHINE_CHECKOUT_COLUMNS} FROM machine_checkouts WHERE payment_intent_id = $1`, [intent])).rows[0];
 
+/** With a session id after it: the key of the note that a payment of a leaving account was disputed. */
+const disputedLeavingKey = (intent: string): string => `machine_leaving_disputed:${intent}:`;
+
 const REVERSAL_REASON = { refund: 'the payment was refunded', dispute: 'the payment was disputed' } as const;
 
 const UPSERT_DISPUTE = `INSERT INTO machine_payment_disputes (dispute_id, payment_intent_id, status) VALUES ($1, $2, $3)
@@ -144,13 +148,47 @@ async function takeBack(deps: StripeWebhookDeps, intent: string, cause: 'refund'
       await client.query(UPSERT_DISPUTE, [dispute.id, intent, dispute.status]);
     }
     await client.query('INSERT INTO machine_payment_reversals (payment_intent_id, cause) VALUES ($1, $2) ON CONFLICT DO NOTHING', [intent, cause]);
+    // A dispute may still be won and the money kept: note which purchases of a leaving account this one is about. The note outlives the purge, which the checkout does not.
+    if (dispute) {
+      const about = await client.query<{ session_id: string; account_id: string }>(
+        `SELECT session_id, account_id FROM machine_payment_problems WHERE payment_intent_id = $1 AND reason IN ('paid_leaving', 'paid_earlier')
+         UNION SELECT c.session_id, c.account_id FROM machine_checkouts c JOIN stripe_webhook_events e ON e.stripe_event_id = $2 || c.session_id WHERE c.payment_intent_id = $1`,
+        [intent, PAID_LEAVING_KEY],
+      );
+      for (const { session_id: id, account_id: account } of about.rows) await noteOnce(client, account, `${disputedLeavingKey(intent)}${id}`, 'licence.leaving_payment_disputed', { session_id: id });
+    }
+    // The money of a leaving account is on its way back: nothing is left for the operator to refund. Asked of the case itself, which is kept past the purge.
+    const leaving = await client.query<{ session_id: string; reason: 'paid_leaving' | 'paid_earlier' }>(
+      "SELECT session_id, reason FROM machine_payment_problems WHERE payment_intent_id = $1 AND reason IN ('paid_leaving', 'paid_earlier')",
+      [intent],
+    );
+    for (const row of leaving.rows) await closeCase(client, row.session_id, row.reason);
     const row = await byIntent(client, intent);
-    if (!row) return false;
+    if (!row) return leaving.rows.length > 0;
     // With it, the function takes back a licence given in its place after an earlier dispute.
     if (row.licence_id) await client.query("SELECT machine_licence_revoke($1, $2, 'checkout', $3)", [row.licence_id, cause, REVERSAL_REASON[cause]]);
     return true;
   });
   return ours ? handled() : null;
+}
+
+/** A dispute was won, so the money stays with us: where the account is to be deleted, or is gone, the operator is told again. True when there was such a purchase. */
+async function keptAfterAll(deps: StripeWebhookDeps, intent: string): Promise<boolean> {
+  return withPlatformOps(deps.platformOpsPool, async (client) => {
+    await lockPayment(client, intent);
+    // Paid before the request now pending: it may have been used, so the case says to look (leaving.ts, askAgain).
+    const { rows } = await client.query<{ session_id: string; account_id: string; reason: 'paid_leaving' | 'paid_earlier' }>(
+      `SELECT substr(e.stripe_event_id, length($1) + 1) AS session_id, e.account_id, CASE WHEN p.created_at < a.deletion_requested_at THEN 'paid_earlier' ELSE 'paid_leaving' END AS reason
+         FROM stripe_webhook_events e JOIN accounts a ON a.id = e.account_id
+         LEFT JOIN stripe_webhook_events p ON p.stripe_event_id = $3 || substr(e.stripe_event_id, length($1) + 1)
+        WHERE starts_with(e.stripe_event_id, $1) AND (a.deletion_requested_at IS NOT NULL OR a.deleted_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM machine_payment_reversals r WHERE r.payment_intent_id = $2 AND r.cause = 'refund')
+          AND NOT EXISTS (SELECT 1 FROM machine_payment_disputes d WHERE d.payment_intent_id = $2 AND d.status <> 'won')`,
+      [disputedLeavingKey(intent), intent, PAID_LEAVING_KEY],
+    );
+    for (const row of rows) await recordPayment(client, { sessionId: row.session_id, accountId: row.account_id, paymentIntentId: intent, reason: row.reason });
+    return rows.length > 0;
+  });
 }
 
 async function note(deps: StripeWebhookDeps, intent: string, key: string, action: string): Promise<WebhookResponse | null> {

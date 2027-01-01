@@ -27,6 +27,7 @@ const REASON = {
   read_after_all: 'A licence checkout you had resolved can be read after all, and it is paid or its payment is on its way: check that the account has not paid twice',
   left_open: 'A licence checkout of an account that is to be deleted could not be closed: it may still be paid, or its payment is on its way. Check it at Stripe and close or refund it',
   paid_leaving: 'A licence was paid for on an account that is to be deleted, and the licence goes with the account: refund the payment unless the deletion is cancelled',
+  paid_earlier: 'Look at this: a licence on an account that is to be deleted was paid for while an earlier deletion request was pending, and may have been used since: do not refund it without looking',
 } as const;
 
 export interface MachineCheckInput {

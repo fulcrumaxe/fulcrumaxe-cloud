@@ -2,7 +2,7 @@ import { reportError } from '@fx/telemetry';
 import type { PoolClient } from 'pg';
 import { withPlatformOps } from './pg.js';
 import { recordAccountAction } from './audit.js';
-import { accountStays, closeCheckoutsOfLeaving } from './machines/leaving.js';
+import { accountStays, askAgain, closeCheckoutsOfLeaving } from './machines/leaving.js';
 import { STRIPE_UNAVAILABLE_RESULT, type StripeLike } from './stripeClient.js';
 import type { BillingCtx } from './types.js';
 
@@ -122,6 +122,8 @@ export async function requestAccountDeletion(
     );
     // The pause carries the request's own instant (copied inside the database, microseconds and all), so a cancel can tell it from a pause the owner chose earlier (which is left as it was).
     await client.query('UPDATE accounts SET owner_paused_at = deletion_requested_at WHERE id = $1 AND owner_paused_at IS NULL', [accountId]);
+    // A licence paid for during an earlier, cancelled request is money to settle again.
+    await askAgain(client, accountId);
     await recordAccountAction(client, {
       accountId,
       userId,

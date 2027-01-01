@@ -58,7 +58,7 @@ export async function stillUnknown(db: Db, table: SessionTable, sessionId: strin
 }
 
 /** A case of that kind has nothing left to do: one the operator was told of is kept until they have been told that too, any other goes. */
-export async function closeCase(db: Db, sessionId: string, reason: 'unreadable' | 'key_refused' | 'left_open' | 'paid_leaving' = 'unreadable'): Promise<void> {
+export async function closeCase(db: Db, sessionId: string, reason: 'unreadable' | 'key_refused' | 'left_open' | 'paid_leaving' | 'paid_earlier' = 'unreadable'): Promise<void> {
   await db.query("UPDATE machine_payment_problems SET reason = 'closed', told_at = NULL WHERE session_id = $1 AND reason = $2 AND told_at IS NOT NULL AND resolved_at IS NULL", [sessionId, reason]);
   await db.query('DELETE FROM machine_payment_problems WHERE session_id = $1 AND reason = $2', [sessionId, reason]);
 }

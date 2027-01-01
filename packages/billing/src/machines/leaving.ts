@@ -7,6 +7,7 @@ import { reportError } from '@fx/telemetry';
 import type { Pool, PoolClient } from 'pg';
 import type { StripeLike } from '../stripeClient.js';
 import { closeCase } from './cases.js';
+import { PAID_LEAVING_KEY, recordPayment } from './fulfil.js';
 import { NOT_ENDED, STRIPE_CALL_TIMEOUT_MS, endSession, settleSession, within } from './settle.js';
 
 /** Sessions that can't be paid any more, or whose money has been dealt with. */
@@ -56,10 +57,26 @@ export async function closeCheckoutsOfLeaving(pool: Pool, stripe: () => StripeLi
   for (const { session_id: id } of rows) await closeLeavingSession(pool, stripe, id);
 }
 
+/**
+ * A deletion asked for again, after a cancel: a licence that was paid for while an earlier one was pending, and is still paid for, goes with the account after all. It may have been used in between, and
+ * that can't be told from what is stored, so the operator is asked to look (`paid_earlier`), not to refund. A refunded payment, and one under a dispute that isn't won, is no longer money to settle.
+ * Call it in the transaction that stamps the request.
+ */
+export async function askAgain(client: PoolClient, accountId: string): Promise<void> {
+  const { rows } = await client.query<{ session_id: string; payment_intent_id: string }>(
+    `SELECT c.session_id, c.payment_intent_id FROM machine_checkouts c JOIN stripe_webhook_events e ON e.stripe_event_id = $2 || c.session_id
+      WHERE c.account_id = $1
+        AND NOT EXISTS (SELECT 1 FROM machine_payment_reversals r WHERE r.payment_intent_id = c.payment_intent_id AND r.cause = 'refund')
+        AND NOT EXISTS (SELECT 1 FROM machine_payment_disputes d WHERE d.payment_intent_id = c.payment_intent_id AND d.status <> 'won')`,
+    [accountId, PAID_LEAVING_KEY],
+  );
+  for (const row of rows) await recordPayment(client, { sessionId: row.session_id, accountId, paymentIntentId: row.payment_intent_id, reason: 'paid_earlier' });
+}
+
 /** The deletion was cancelled: there is nothing left for the operator to do about these. */
 export async function accountStays(client: PoolClient, accountId: string): Promise<void> {
-  const { rows } = await client.query<{ session_id: string; reason: 'left_open' | 'paid_leaving' }>(
-    "SELECT session_id, reason FROM machine_payment_problems WHERE account_id = $1 AND reason IN ('left_open', 'paid_leaving')",
+  const { rows } = await client.query<{ session_id: string; reason: 'left_open' | 'paid_leaving' | 'paid_earlier' }>(
+    "SELECT session_id, reason FROM machine_payment_problems WHERE account_id = $1 AND reason IN ('left_open', 'paid_leaving', 'paid_earlier')",
     [accountId],
   );
   for (const row of rows) await closeCase(client, row.session_id, row.reason);
