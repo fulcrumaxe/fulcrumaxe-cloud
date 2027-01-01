@@ -1178,6 +1178,11 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
           if (mapped.toStage === 'merged') await recordQueueMerge(client, ctx.accountId, workItemId, mapped);
           return { applied: 'transitioned', workItemId, recorded: false };
         }
+        // A paired item merges by its public pull request, and the platform then closes the private one: that close, from the private repository, is nothing new.
+        if (err instanceof IllegalStageTransitionError && mapped.toStage === 'closed_unmerged' && err.from === 'merged') {
+          const { rowCount } = await client.query(`SELECT 1 FROM plane_pushes WHERE account_id = $1 AND work_item_id = $2 AND state = 'pr_merged' AND lower(code_repo) <> lower($3)`, [ctx.accountId, workItemId, ctx.repo.fullName]);
+          if (rowCount) return { applied: 'transitioned', workItemId, recorded: false };
+        }
         throw err;
       }
 
