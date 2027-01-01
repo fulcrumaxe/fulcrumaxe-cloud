@@ -489,7 +489,8 @@ export async function runPanel(deps: PanelDeps, input: { workItemId: string }): 
     const closed2 = await gate(2, present);
     if (closed2 !== null) return closed2;
     round2Ran = true;
-    const prior = r1.outputs.filter((o) => present.includes(o.role)).map((o) => ({ role: o.role, comment: o.output.comment }));
+    // In seat order: `outputs` fills as seats finish, and the same answers must make the same prompt.
+    const prior = present.flatMap((role) => r1.outputs.filter((o) => o.role === role).map((o) => ({ role, comment: o.output.comment })));
     round2 = (await runRound(2, present, prior)).seats;
     const paused2 = pausedBy(2, round2);
     if (paused2 !== null) return paused2;

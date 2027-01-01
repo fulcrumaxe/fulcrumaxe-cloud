@@ -94,6 +94,13 @@ const recorded: Recording = process.env.FX_REHEARSAL_RECORDING
       ],
     };
 
+/**
+ * How an item may be left when bug 192 stops it: merged, or reviewed and waiting for one of the reasons seen in these cases. Which one
+ * varies from run to run. A refused publish may only be `base_diverged`.
+ */
+const WAITS_AS_BUG_192 =
+  /^ITEM-[A-E]: (?:merged\b|review_passed \| recorded: (?:base_overlap_review \(after_pr_\d+\)|ready_human_merges \((?:public_pr_not_open|overlap_unreviewed|ordered_resource_out_of_order)\)))(?!.*\| publish: (?!base_diverged\b))/;
+
 const CASES: Case[] = [
   { name: "a small item goes through", scenario: { items: [one] }, happens: opened },
   // An item whose Spec a person approves, because only such an item asks the platform's own setting before it repairs anything.
@@ -108,7 +115,7 @@ const CASES: Case[] = [
   { name: "webhooks come twice, and one late", scenario: { items: [one], badDelivery: true } },
   { name: "CI takes a while and mergeability is unknown at first", scenario: { items: [one], slowCi: true }, happens: [...opened, "CI finishes"] },
   // No race at all: the second item is built after the first one's change is on the public main only.
-  { name: "a second item changes a file the first one already merged (known: bug 192)", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1 }, bug: 192 },
+  { name: "known bug 192: a second item changes a file the first one already merged",scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1 }, bug: 192 },
   { name: "private main follows the first merge late", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1, privateFollows: "late" } },
   {
     name: "an item whose agents are replayed from a recording",
@@ -119,10 +126,10 @@ const CASES: Case[] = [
   },
   // The way a round runs: five at once on one pair, every public pull request open before CI lets any of them merge. B and C change one file (cleanly); D and E each
   // bring a migration with the same number.
-  { name: "five items at once (known: bug 192)", scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true }, bug: 192 },
+  { name: "known bug 192: five items at once",scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true }, bug: 192 },
   { name: "five items at once, private main kept in step", scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true, privateSynced: true } },
   // The limits a new account has (two builds per repository), and CI that answers at once: a later item publishes after a sibling has already merged.
-  { name: "five items, two at a time (known: bug 192)", scenario: { items: FIVE }, bug: 192 },
+  { name: "known bug 192: five items, two at a time",scenario: { items: FIVE }, bug: 192 },
   { name: "five items, two at a time, private main kept in step", scenario: { items: FIVE, privateSynced: true } },
 ];
 
@@ -293,7 +300,10 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     if (bug !== undefined) {
       // Only the known way of not finishing passes: every item merged, or reviewed and left waiting (which of the waiting states varies from run to run). A failed job does not.
       expect(out.done, `every item merged: bug ${bug} no longer shows, so take the mark off this case`).toBe(false);
-      for (const line of out.lines) expect(line, out.at).toMatch(/^ITEM-[A-E]: (?:merged |review_passed \| recorded: (?!job_failed))/);
+      // One line for each item of the scenario: one that was closed, or never created, is not a way of waiting.
+      expect(out.lines.map((line) => line.split(":")[0]).sort(), out.at).toEqual(scenario.items.map((item) => `ITEM-${item.key}`).sort());
+      expect(out.lines.filter((line) => line.includes(": review_passed ")), out.at).not.toEqual([]);
+      for (const line of out.lines) expect(line, out.at).toMatch(WAITS_AS_BUG_192);
       return;
     }
     expect(out.done, out.at).toBe(true);
