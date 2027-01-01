@@ -12,6 +12,9 @@ import { checkFixRound, maxFixRounds } from "@fx/spend";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { escalate } from "../build/fixLoop.js";
 import type { CiGate, CiWaitReason } from "./ciWait.js";
+import type { WorkItemStage } from "@fx/core/src/work-items/stages.js";
+import { endedStage, recordEndedNotes } from "./endedItem.js";
+import { recordRunFollowUps } from "./followUps.js";
 import { recordVerdictsInOrder, type GatheredVerdict, type RecordedVerdict, type VerdictRole } from "./verdicts.js";
 
 /**
@@ -44,7 +47,7 @@ import { recordVerdictsInOrder, type GatheredVerdict, type RecordedVerdict, type
  * count is therefore not used here (`recordReviewVerdict` runs in its `deferred` mode).
  */
 
-export type RoundDecision = "all_passed" | "fix" | "escalated" | "reviewer_fail" | "reviewer_no_verdict" | "incomplete" | "ci_pending" | "head_moved" | "environment_failure" | "unverifiable" | "fix_running";
+export type RoundDecision = "all_passed" | "fix" | "escalated" | "reviewer_fail" | "reviewer_no_verdict" | "incomplete" | "ci_pending" | "head_moved" | "environment_failure" | "unverifiable" | "fix_running" | "item_ended";
 
 export interface RoundInput {
   accountId: string;
@@ -63,6 +66,8 @@ export interface RoundResult {
   /** Fix rounds already started when this decision was made. */
   round: number;
   recorded: RecordedVerdict[];
+  /** `item_ended` only: how the item had already ended. The verdicts and follow-ups are kept; nothing else moves. */
+  ended?: WorkItemStage;
   /** The fix round this decision would start (1-based). Set for `fix`. */
   nextRound?: number;
   /** Why CI is not finished (fixed words). Set for `ci_pending` only. */
@@ -149,6 +154,19 @@ async function incompleteRuns(pool: Pool, accountId: string, verdicts: RoundInpu
  */
 export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry, input: RoundInput, ci: CiGate, behaviour?: BehaviourSource): Promise<RoundResult> {
   const round = input.round ?? (await fixRoundsStarted(pool, input.accountId, input.workItemId));
+  const asGiven = input; // `input` is rewritten below; the notes read what the reviewers themselves said.
+  // Asked again at the moment of each write: a person can merge or close while this step runs. The note goes first, so the run's own follow-ups cannot crowd it out.
+  const writeFollowUps = async (p: Pool, accountId: string, runId: string): Promise<void> => {
+    const stage = await endedStage(p, accountId, asGiven.workItemId);
+    if (stage !== null) await recordEndedNotes(p, asGiven, stage, runId);
+    await recordRunFollowUps(p, accountId, runId);
+  };
+  const before = await endedStage(pool, input.accountId, input.workItemId);
+  if (before !== null) {
+    // No wait for the checks: nothing is decided any more.
+    const { recorded } = await recordVerdictsInOrder(pool, registry, { accountId: input.accountId, workItemId: input.workItemId, headSha: input.headSha, prNumber: input.prNumber, round, verdicts: input.verdicts }, writeFollowUps);
+    return { decision: "item_ended", ended: before, round, recorded };
+  }
   const wait = await ci.read({ accountId: input.accountId, workItemId: input.workItemId, prNumber: input.prNumber, headSha: input.headSha });
   if (wait.state === "head_moved") return { decision: "head_moved", round, recorded: [] };
   if (wait.state === "pending") return { decision: "ci_pending", round, recorded: [], ciReasons: wait.reasons, ...(wait.missing ? { ciMissing: wait.missing } : {}), ...(wait.running ? { ciRunning: wait.running } : {}), ...(wait.cancelled ? { ciCancelled: wait.cancelled } : {}), ...(wait.replaced ? { ciReplaced: wait.replaced } : {}) };
@@ -261,7 +279,14 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
             },
           },
         }),
-  });
+  }, writeFollowUps);
+
+  const after = await endedStage(pool, input.accountId, input.workItemId);
+  if (after !== null) {
+    // Merged or closed during the writes: whatever was decided, no fix round, no escalation, nothing paid.
+    for (const v of asGiven.verdicts.filter((g) => g.role !== "debater")) await recordEndedNotes(pool, asGiven, after, v.runId);
+    return { decision: "item_ended", ended: after, round, recorded };
+  }
 
   if (decision === "escalated") {
     const runId = (input.verdicts.find((v) => v.verdict !== "pass" && v.unverifiable !== true) ?? input.verdicts.find((v) => v.verdict !== "pass")!).runId;

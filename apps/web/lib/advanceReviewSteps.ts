@@ -413,6 +413,8 @@ export interface RoundOut {
   partClaimsRejected?: string;
   /** `refused` or `halted`: the worker's fixed word for why nothing was recorded. */
   reason?: string;
+  /** `item_ended`: the item had already merged or closed; the verdicts are kept and nothing else moves. */
+  ended?: string;
 }
 
 export interface GatheredInput {
@@ -434,7 +436,7 @@ export async function recordRoundBody(worker: ReviewWorker | null, who: StepWho,
   // A halt is its own answer, so the workflow can record one stop and end instead of treating it as a failed round.
   if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [], ...("reason" in out && typeof out.reason === "string" ? { reason: out.reason } : {}) };
   const done = out as Exclude<typeof out, { decision: "refused"; reason: string }>;
-  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.behaviourGaps ? { behaviourGaps: done.behaviourGaps } : {}), ...(done.partClaimsRejected ? { partClaimsRejected: done.partClaimsRejected } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
+  return { decision: done.decision, ...(done.ended ? { ended: done.ended } : {}), round: done.round,nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.behaviourGaps ? { behaviourGaps: done.behaviourGaps } : {}), ...(done.partClaimsRejected ? { partClaimsRejected: done.partClaimsRejected } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
 }
 
 /** D#598 P7c: `all_passed` (a merge-only head, carried forward and recorded), `full_review` (run the reviewers), `ci_pending`, `halted` or `refused`. */

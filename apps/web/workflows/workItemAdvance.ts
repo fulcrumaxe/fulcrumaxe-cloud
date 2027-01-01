@@ -2512,6 +2512,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: round.decision, recorded: round.recorded.join(","), ...(round.reason ? { why: round.reason } : {}) });
 
     if (round.decision === "halted") return haltedEnd(args, "review");
+    // A person merged or closed it while the review ran: the verdicts are kept, and there is nothing left to do or to tell.
+    if (round.decision === "item_ended") return { status: round.ended === "merged" ? "merged" : "closed" };
     // D#598 P7b: the head moved while the round waited for CI (a push to the pull request): nothing was recorded; review the new head.
     if (round.decision === "head_moved") continue;
     if (round.decision === "all_passed") {
