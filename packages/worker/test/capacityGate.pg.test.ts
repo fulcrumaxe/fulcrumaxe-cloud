@@ -271,4 +271,35 @@ describe("the capacity gate [pg]", { timeout: 90_000 }, () => {
     expect((await admin.query("SELECT stage FROM work_items WHERE id = $1", [t.w])).rows[0].stage).toBe("in_progress");
     expect((await keysOf(t.w)).map((k) => k.endsWith(":p1"))).toEqual([false, true]);
   });
+
+  it.each([
+    ["at the same moment", true],
+    ["one after the other", false],
+  ])("two workflows that ask for the same build %s give one build and one reservation", async (_label, together) => {
+    const t = await setup();
+    await admin.query("UPDATE work_items SET stage = 'spec_ready' WHERE id = $1", [t.w]);
+    const d = randomUUID();
+    await admin.query("INSERT INTO discussions (id, account_id, number, kind, title, root_work_item_id, provenance, created_by_kind) VALUES ($1, $2, $3, 'feature', 't', $4, 'internal', 'user')", [d, t.a.accountId, nextNumber++, t.w]);
+    await admin.query("UPDATE work_items SET discussion_id = $1 WHERE id = $2", [d, t.w]);
+    await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), 'system')", [t.a.accountId, t.w]);
+    const total = (await inUse()) + 10;
+    const { m } = build(() => total, () => seat(), { build: startBuildForItem, fixHeads: upToDateHeads("a".repeat(40)) });
+    const who = { accountId: t.a.accountId, userId: t.a.userId, workItemId: t.w, haltEpoch: 0 };
+    const approval = randomUUID();
+    // One start reserves once for each thing it pays for, so what is counted is: every reservation is the one run's, and a second ask adds none.
+    const reservations = async () => (await admin.query("SELECT run_id FROM spend_reservations WHERE account_id = $1 ORDER BY created_at, id", [t.a.accountId])).rows as Array<{ run_id: string }>;
+    const before = (await reservations()).length;
+    const ask = () => m.advanceBuild(who, approval, 1);
+    const answers = together ? await Promise.all([ask(), ask()]) : [await ask()];
+    expect(answers.map((a) => a.status)).toContain("started");
+    const [only] = await runsOf(t.w);
+    const first = (await reservations()).length - before;
+    if (!together) await ask();
+    expect(await runsOf(t.w)).toHaveLength(1);
+    expect(await keysOf(t.w)).toHaveLength(1);
+    expect((await reservations()).length - before).toBe(first);
+    expect(first).toBeGreaterThan(0);
+    const mine = (await reservations()).slice(before);
+    expect([...new Set(mine.map((r) => r.run_id))]).toEqual([only!.id]);
+  });
 });

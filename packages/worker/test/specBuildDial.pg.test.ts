@@ -138,6 +138,30 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(out.nextDueAt).not.toBeNull();
     });
 
+    it.each([
+      ["a build that waited for a slot", true],
+      ["a build with no wait on record", false],
+    ])("%s: a second sweep a pass later, before the run exists, starts no second workflow", async (_label, waited) => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await parked(a, { specAfter: false });
+      await admin.query("UPDATE spec_versions SET created_at = now() - interval '4 hours' WHERE work_item_id = $1", [w.id]);
+      if (waited) {
+        // The fact's clock trigger writes "now" over any time given, so it is off for this one insert.
+        await admin.query("ALTER TABLE work_item_driver_events DISABLE TRIGGER USER");
+        await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, stage, code, attempt, dedupe_key, created_at) VALUES ($1, $2, 'stage_waiting', 'build', 'waiting_for_build_slot_account', 0, 'wait:dead', now() - interval '3 hours')", [a.accountId, w.id]);
+        await admin.query("ALTER TABLE work_item_driver_events ENABLE TRIGGER USER");
+      }
+      const started: AdvanceStartArgs[] = [];
+      // The two passes are two seconds apart and fall in different pass windows, so the claim's window does not cover the second one.
+      const boundary = Math.floor(Date.now() / 900_000) * 900_000;
+      const sweep = (at: number) =>
+        createStageResume(writerPool, { resolveRunSeat: async () => { throw new Error("no seat is asked"); }, startAdvance: async (args) => void started.push(args), buildWaitReason: async () => null, log: () => undefined, now: () => at }).sweepParkedStages([entry]);
+      await sweep(boundary - 1000);
+      await sweep(boundary + 1000);
+      expect(mine(started, a).map((s) => s.workItemId)).toEqual([w.id]);
+    });
+
     it("the pass runs inside the parked-stage sweep itself (the cron and the dial-change wake call this one)", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");

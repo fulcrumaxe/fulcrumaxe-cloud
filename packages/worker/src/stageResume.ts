@@ -540,6 +540,9 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
           (await recordDriverEvent(client, c.account_id, { workItemId: c.work_item_id, kind: "spec_build_by_dial", code: "dial_act", dedupeKey: `specbuild:v${plan.specVersion ?? 0}:${plan.actionId}:${plan.attempt}:${bucket}` })).recorded,
         );
         if (!claimed) continue;
+        // No run shows for the start yet. The wait says a workflow was just sent for this item, so neither this pass nor the slot wake sends another beside it;
+        // it is a slot wait, so the slot wake still takes the item up if that workflow never gets anywhere.
+        await fact(entry, c.account_id, c.work_item_id, SLOT_WAIT_REASONS[1]!, plan.attempt, `specbuildwait:${plan.actionId}:${plan.attempt}:${bucket}`);
         await deps.startAdvance({
           accountId: c.account_id,
           userId: plan.userId,
