@@ -49,6 +49,8 @@ export interface StepRequest {
   argv: readonly string[];
   /** The commit the run's working copy is on. */
   checkout: string;
+  /** The git directory that commit is in. */
+  repo: string;
 }
 
 export type StepResult = Pick<Step, "exit" | "answer" | "patch"> & Partial<Step>;
@@ -119,6 +121,10 @@ export function loadRecording(file: string): Recording {
   const recording = JSON.parse(readFileSync(file, "utf8")) as Recording;
   // The base goes to git: a full commit id and nothing else.
   if (recording.base !== undefined && !/^[0-9a-f]{40}$/.test(String(recording.base))) throw new Error(`the recording's base is not a full 40-digit commit id`);
+  // An edited file: commit messages go to git and to the scan as text.
+  for (const step of Array.isArray(recording.steps) ? recording.steps : []) {
+    if (step.commits !== undefined && !(Array.isArray(step.commits) && step.commits.every((message) => typeof message === "string"))) throw new Error(`the recording's commit messages are not a list of texts`);
+  }
   return recording;
 }
 

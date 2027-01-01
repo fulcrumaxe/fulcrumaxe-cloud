@@ -94,6 +94,15 @@ export interface Scenario {
   privateSynced?: boolean;
   /** The same program, caught behind: it copies nothing until a publish has been refused for a public main that is ahead, and follows a few ticks after that. */
   privateFollows?: "late";
+  /** A real tree both repositories start from, instead of the two-file toy. */
+  tree?: { repo: string; commit: string };
+  /** How long one step of the product may stay busy: a real agent takes many minutes. */
+  patienceMs?: number;
+  /** The account's own role settings and rows of the routing table, as a real account has them; left out, the product's defaults choose. */
+  settings?: {
+    roles?: ReadonlyArray<{ role: string; mode: "off" | "weekly" | "feature_critical" | "always"; model?: string }>;
+    routing?: ReadonlyArray<{ role: string; size: "Small" | "Feature" | "Critical"; model: string }>;
+  };
   /** Who answers for the agents instead of the script (recording.ts): a replay, or the step that starts a real one. */
   agentSteps?: StepRunner;
 }
@@ -136,8 +145,14 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
   const ciRunning = (): boolean =>
     (scenario.ciWaitsForAll === true && (github.repos.get(publicName)?.pulls.length ?? 0) < scenario.items.length) || (scenario.slowCi === true && (publicSince === undefined || ticks - publicSince < SLOW_CI_TICKS));
   const github = createFakeGithub({ redCi: scenario.redCi ?? 0, ciRunning, unknownReads: scenario.slowCi ? 2 : 0 });
-  github.addRepo(owner, "widgets", privateId, true, { ...seed, "docs/ops/notes.md": "private\n" });
-  github.addRepo(owner, "widgets-public", publicId, false, seed);
+  if (scenario.tree) {
+    github.addRepo(owner, "widgets-public", publicId, false, {}, scenario.tree);
+    const privateRepo = github.addRepo(owner, "widgets", privateId, true, {}, scenario.tree);
+    github.commit(privateRepo, "main", { "docs/ops/notes.md": "private\n" }, "the private files");
+  } else {
+    github.addRepo(owner, "widgets", privateId, true, { ...seed, "docs/ops/notes.md": "private\n" });
+    github.addRepo(owner, "widgets-public", publicId, false, seed);
+  }
   const own = github.repos.get(privateName)!;
   const code = github.repos.get(publicName)!;
   const server = await serveRepos(github.repos);
@@ -148,6 +163,11 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
   await admin.query("INSERT INTO repos (account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) SELECT account_id, installation_id, $2, 'team', $3, 'widgets-public' FROM repos WHERE id = $1", [a.repoId, publicId, owner]);
   await admin.query("UPDATE model_connections SET status = 'ok' WHERE account_id = $1", [a.accountId]);
   await admin.query("UPDATE accounts SET model_budget_usd_month = 5000, hosted_plan_paid = true WHERE id = $1", [a.accountId]);
+  for (const r of scenario.settings?.roles ?? []) await admin.query("INSERT INTO role_settings (account_id, repo_id, role, mode, model) VALUES ($1, $2, $3, $4, $5)", [a.accountId, a.repoId, r.role, r.mode, r.model ?? null]);
+  for (const r of scenario.settings?.routing ?? []) {
+    const changed = await admin.query("UPDATE routing_rows SET model = $3 WHERE role = $1 AND size = $2 AND table_version = (SELECT version FROM routing_tables WHERE status = 'live')", [r.role, r.size, r.model]);
+    if (changed.rowCount !== 1) throw new Error(`the routing table has no row for ${r.role}, ${r.size}`);
+  }
   await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, $3, $4)", [a.repoId, a.accountId, publicName, ["docs/ops/"]]);
 
   /** An item with its own words carries no marker; such an item is the only one of its run. */
@@ -210,7 +230,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
           const round = seen.size + 1;
           const answered = (async () => {
             if (!call.promptFile) throw new Error(`${role}, round ${round}: the product fed the agent no prompt file`);
-            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, checkout: checkoutOf(call) });
+            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, checkout: checkoutOf(call), repo: own.dir });
             if (step.exit !== "answer") throw new Error(`${role}, round ${round} ended as "${step.exit}"`);
             if (branch && item) await build(item, branch, prompt, step.patch, step.commits);
             return step.answer;
@@ -447,7 +467,7 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
       const settled = async () => {
         do {
           await Promise.allSettled([...working]);
-          await scheduler.settle();
+          await scheduler.settle(scenario.patienceMs);
         } while (working.size > 0);
       };
       await settled();
@@ -486,7 +506,8 @@ export async function rehearse(db: Database, n: number, scenario: Scenario) {
       last = now;
       if (done || quiet >= QUIET_TICKS || tick >= MAX_TICKS) {
         const show = (file: string) => github.git(code.dir, "show", `main:${file}`);
-        const files = Object.fromEntries(github.git(code.dir, "ls-tree", "-r", "--name-only", "main").split("\n").map((f) => [f, show(f)]));
+        // A real tree has thousands of files: only their names are kept.
+        const files = Object.fromEntries(github.git(code.dir, "ls-tree", "-r", "--name-only", "main").split("\n").map((f) => [f, scenario.tree ? "" : show(f)]));
         return { done, state, did, lines: lines(state), at, files };
       }
     }

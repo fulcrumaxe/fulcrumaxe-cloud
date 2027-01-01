@@ -9,7 +9,7 @@ const step = (over: Partial<Step> & Pick<Step, "role" | "answer">): Step => ({
   round: 1, promptHash: "", exit: "answer", patch: "", model: "hand-written", cli: "none", ms: 0, turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...over,
 });
 const recording = (steps: Step[]): Recording => ({ item: { title: "Memory page", body: "Show when the list was last loaded." }, steps });
-const ask = (role: string, round = 1, prompt = "p") => ({ role, round, prompt, argv: [], checkout: "0".repeat(40) });
+const ask = (role: string, round = 1, prompt = "p") => ({ role, round, prompt, argv: [], checkout: "0".repeat(40), repo: "" });
 
 describe("a recording", () => {
   it("plays a step by role and round, says what the recording does not show, and stops at a changed prompt", async () => {
