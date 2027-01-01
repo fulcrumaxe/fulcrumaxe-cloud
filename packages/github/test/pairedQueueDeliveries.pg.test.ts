@@ -123,6 +123,38 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
     expect(await events(other.workItemId, 'merged_via_queue')).toEqual([]);
   });
 
+  /** The close of the item's private pull request, delivered by the private repository: the platform closes it once the public copy is merged. */
+  async function closePrivate(workItemId: string) {
+    const issue = 1 + Math.floor(Math.random() * 1_000_000);
+    await admin.query('UPDATE work_items SET gh_number = $2 WHERE id = $1', [workItemId, issue]);
+    const real = loadFixture<Record<string, unknown>>('pull_request.closed.unmerged.json');
+    const pr = real.pull_request as { head: { repo: object }; base: { repo: object } };
+    const repository = { ...(real.repository as object), id: 9002, full_name: 'acme/widgets' };
+    const payload = {
+      ...real,
+      installation: { id: refs.ghInstallationId },
+      repository,
+      pull_request: { ...pr, number: 3, body: `Closes #${issue}`, head: { ...pr.head, ref: `fx/issue-${issue}`, repo: { ...pr.head.repo, id: 9002 } }, base: { ...pr.base, repo: { ...pr.base.repo, id: 9002 } } },
+    };
+    return handleGithubWebhookEventForApp({ appUserPool, platformOpsPool, hooks: {} }, 'pull_request', payload as unknown as GithubWebhookPayload, `d-${randomUUID()}`, 'team');
+  }
+
+  it("the private pull request's close after the public merge is nothing new; the item stays merged", async () => {
+    const item = await pairedItem();
+    await deliver(item, 'closed', { merged: true });
+    expect(await closePrivate(item.workItemId)).toMatchObject({ handled: true, result: { applied: 'transitioned', recorded: false } });
+    expect(await stageOf(item.workItemId)).toBe('merged');
+  });
+
+  it('any other move out of merged still fails: a close from the public repository, and a private close when no public merge is on record', async () => {
+    const item = await pairedItem();
+    await deliver(item, 'closed', { merged: true });
+    await expect(deliver(item, 'closed')).rejects.toThrow(/merged/);
+    const unrecorded = await pairedItem();
+    await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [unrecorded.workItemId]);
+    await expect(closePrivate(unrecorded.workItemId)).rejects.toThrow(/merged/);
+  });
+
   const PRIVATE_HEAD = 'a'.repeat(40);
   /** What the merge gate writes for a paired item: `head_sha` is the private head the reviewers judged, and the key names the public head it sent to the queue. */
   async function gateSent(key = `enqueued:${HEAD}`, privateNumber = 3): Promise<Awaited<ReturnType<typeof pairedItem>>> {
