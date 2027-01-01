@@ -23,7 +23,7 @@ export const machinePriceIds = (env: NodeJS.ProcessEnv = process.env): string[] 
   Object.values(STRIPE_PRICE_ID_MACHINE_ENV_VAR).flatMap((name) => (env[name] ?? '').split(',').map((id) => id.trim()).filter(Boolean));
 
 export function machineLicenceOffer(kind: MachineLicenceKind, env: NodeJS.ProcessEnv = process.env): MachineLicenceOffer | null {
-  if (!env.STRIPE_SECRET_KEY || !env.STRIPE_WEBHOOK_SECRET || !env.APP_ORIGIN) return null;
+  if (!env.STRIPE_SECRET_KEY?.trim() || !env.STRIPE_WEBHOOK_SECRET?.trim() || !env.APP_ORIGIN?.trim()) return null;
   // A comma-separated list like the other price settings: the first is the one sold.
   const priceId = (env[STRIPE_PRICE_ID_MACHINE_ENV_VAR[kind]] ?? '').split(',')[0]!.trim();
   if (!/^price_[A-Za-z0-9]+$/.test(priceId)) return null;

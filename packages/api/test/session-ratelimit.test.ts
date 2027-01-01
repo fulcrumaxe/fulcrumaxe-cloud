@@ -405,6 +405,7 @@ describe('session rate limits', () => {
         createCheckoutSession: 'stripe',
         setEngineQuantity: 'stripe',
         createSiteSetupCheckout: 'stripe',
+        createMachineLicenceCheckout: 'stripe',
         createSiteSyncCheckout: 'stripe',
         cancelSiteSync: 'stripe',
         testWebhookEndpoint: 'webhook-test',

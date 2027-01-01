@@ -14,6 +14,8 @@ export interface StripeWebhookDeps {
   platformOpsPool: Pool;
   /** D#69 B3: whether the configured Stripe key is live-mode (`stripeKeyIsLive`). An event of the other mode is refused. */
   livemode: boolean;
+  /** D#6: a deployment that sells only machine licences (the machines profile). Every other event is answered 200 and nothing of the hosted product runs. */
+  licencesOnly?: boolean;
   /** Price id -> plan. Tests inject one; production builds it from `STRIPE_PRICE_ID_*` per event. */
   priceMap?: PriceMap;
   /** D#845 ON-22a: the engine price ids. Tests inject them; production reads `STRIPE_PRICE_ID_ENGINE` per event. */
@@ -77,6 +79,7 @@ export async function handleStripeWebhookRequest(
   // D#6: a machine licence purchase, and a refund or dispute of one, by its own handler (never writes `accounts`).
   const machine = await handleMachineLicenceEvent(event, deps);
   if (machine) return machine;
+  if (deps.licencesOnly) return { status: 200, body: { received: true, handled: false, reason: 'not_served_here' } };
   // D#3 K09a: a site-kit event is recorded by its own handler, which never writes `accounts`.
   const sitekit = await handleSitekitEvent(event, deps);
   if (sitekit) return sitekit;

@@ -20,6 +20,7 @@ import { modelConnectionRoutes } from "./model-connection.js";
 import { vercelConnectionRoutes } from "./vercel-connection.js";
 import { machineCredentialRoutes } from "./machine-credential.js";
 import { machineCredentialScalewayRoutes } from "./machine-credential-scaleway.js";
+import { machineLicenceRoutes } from "./machine-licences.js";
 import { machineServerRoutes } from "./machine-servers.js";
 import { machineSshKeyRoutes } from "./machine-ssh-keys.js";
 import { appRoutes } from "./apps.js";
@@ -128,6 +129,7 @@ export const ROUTES: RouteEntry[] = [
   ...vercelConnectionRoutes,
   ...machineCredentialRoutes,
   ...machineCredentialScalewayRoutes,
+  ...machineLicenceRoutes,
   ...machineServerRoutes,
   ...machineSshKeyRoutes,
   ...appRoutes,

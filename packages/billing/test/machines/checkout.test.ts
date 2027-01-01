@@ -111,6 +111,7 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
     const before = server.world.checkoutSessions.length;
     for (const [name, value, kind] of [
       ['STRIPE_SECRET_KEY', '', 'personal'], ['STRIPE_WEBHOOK_SECRET', '', 'personal'], ['APP_ORIGIN', '', 'personal'],
+      ['STRIPE_SECRET_KEY', '  ', 'personal'], ['STRIPE_WEBHOOK_SECRET', ' \n', 'personal'], ['APP_ORIGIN', '  ', 'personal'],
       ['STRIPE_PRICE_ID_MACHINE_PERSONAL', '', 'personal'], ['STRIPE_PRICE_ID_MACHINE_PERSONAL', 'prod_x', 'personal'], ['STRIPE_PRICE_ID_MACHINE_BUSINESS', '', 'business'],
       ['MACHINE_LICENCE_BUSINESS_PEOPLE', '', 'business'], ['MACHINE_LICENCE_BUSINESS_PEOPLE', '0', 'business'], ['MACHINE_LICENCE_BUSINESS_PEOPLE', '101', 'business'], ['MACHINE_LICENCE_BUSINESS_PEOPLE', 'ten', 'business'],
     ] as const) {
@@ -209,6 +210,15 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
       expect((await Promise.all(both)).map((a) => a.status)).toEqual([200, 200]);
       expect(await held(who), `round ${round}`).toEqual([]);
     }
+  });
+
+  it('on a deployment that sells only licences, answers every other event and leaves it alone', async () => {
+    const who = await seed();
+    const before = (await admin.query('SELECT * FROM accounts WHERE id = $1', [who.accountId])).rows[0];
+    const body = JSON.stringify({ id: `evt_${randomUUID()}`, object: 'event', type: 'customer.subscription.updated', livemode: false, created: 1, data: { object: { id: 'sub_x', object: 'subscription', customer: `cus_test_${who.accountId}`, status: 'canceled' } } });
+    const answer = await handleStripeWebhookRequest(body, signTestPayload(body, SECRET), { stripe, webhookSecret: SECRET, platformOpsPool: opsPool, livemode: false, licencesOnly: true });
+    expect(answer).toEqual({ status: 200, body: { received: true, handled: false, reason: 'not_served_here' } });
+    expect((await admin.query('SELECT * FROM accounts WHERE id = $1', [who.accountId])).rows[0]).toEqual(before);
   });
 
   describe('the regular check', () => {

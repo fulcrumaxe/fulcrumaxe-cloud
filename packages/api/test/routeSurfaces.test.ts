@@ -52,6 +52,8 @@ const ADDED_APP_OPERATIONS = [
   "retryServerPublicAddress",
   "startVercelSignIn",
   "uninstallApp",
+  "listMachineLicences",
+  "createMachineLicenceCheckout",
 ];
 const TOTAL_OPERATION_COUNT = EXPECTED_OPERATION_COUNT + ADDED_APP_OPERATIONS.length;
 

@@ -29,6 +29,9 @@ export const MACHINES_OPERATIONS: readonly AllowedOperation[] = [
   op("dismissAccountNotice", "POST", "/account/notices/{id}/dismiss"),
   // the account's event stream: the screen reads again when something changes
   op("listEvents", "GET", "/events"),
+  // the licence a new server needs: what the account has, and buying one
+  op("listMachineLicences", "GET", "/machine-licences"),
+  op("createMachineLicenceCheckout", "POST", "/machine-licences/checkout"),
   // the Hetzner connection, its SSH keys and its servers
   op("getHetznerCredential", "GET", "/machine-credentials/hetzner"),
   op("connectHetznerCredential", "POST", "/machine-credentials/hetzner"),
@@ -87,6 +90,8 @@ export const MACHINES_PATHS: readonly AllowedPath[] = [
   post("/api/rum", "page timing"),
   // a rented server's first start
   get("/install.sh", "the installer a new server downloads"),
+  // a licence is given and taken back by Stripe's signed events; every other event is answered and left alone here
+  post("/api/stripe/webhook", "licence payments, refunds and disputes"),
   post("/api/machine-boot/report", "a new server says how its first start went"),
   post("/api/runner/register", "a new server registers"),
   post("/api/runner/hello", "a server says what it is"),

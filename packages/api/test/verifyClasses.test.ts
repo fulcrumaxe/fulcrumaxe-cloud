@@ -181,7 +181,7 @@ const ALLOWED_READ_OPERATIONS = [
   "getRepoVerifySettings getRun getRunAction getRunContext getRunInsight getRunnerConcurrency getSetupRequest getSitePreview getSitePreviewRender",
   "getSiteVersionReview getWallpaperImage getWorkItem getWorkItemActivity getWorkItemContextBudget getWorkItemTimeline getWorkItemVerifyAttempt listAccountNotices listApps",
   "listComments listContextRules listCorrections listDecisionAsks listDiscussions listEngineAgents listEngineAsks listEngineCommands listEngineGates listEngineLanes listEngineLog",
-  "listEngineRepos listEngineTimeline listEvents listHetznerServers listInterviewManifests listInterviewSessions listMemory listMemoryRuns listMergeReady listProposals listRepoTwinIssues",
+  "listEngineRepos listEngineTimeline listEvents listHetznerServers listInterviewManifests listInterviewSessions listMachineLicences listMemory listMemoryRuns listMergeReady listProposals listRepoTwinIssues",
   "listRepos listRoles listRunEvents listRuns listSetupRequests listSiteVersions listSites listStalledItems listVerifySignInNeeds listWallpapers listWorkItemFollowUps listWorkItemReceipts",
   "listWorkItems",
 ].flatMap((line) => line.split(" "));

@@ -109,6 +109,9 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   cancelHetznerServerPark: "machines",
   parkHetznerServer: "machines",
   retryHetznerServerPark: "machines",
+  // machine-licences (machines)
+  createMachineLicenceCheckout: "machines",
+  listMachineLicences: "machines",
   // machine-servers (machines)
   cancelParkedHetznerServerStart: "machines",
   createHetznerServer: "machines",

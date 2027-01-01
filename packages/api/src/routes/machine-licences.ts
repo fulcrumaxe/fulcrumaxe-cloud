@@ -1,0 +1,138 @@
+/**
+ * D#6 (M4): an account's machine licences, and buying one. Session only. The list is open to members; a purchase is owner or admin. The licence itself is made by the signed Stripe webhook, never by a
+ * route here, so the page a buyer comes back to only reads the list. No price and no provider id leaves either route.
+ */
+import { z } from "zod";
+import { createMachineLicenceCheckout, machineLicenceOffer } from "@fx/billing";
+import { licencePlacesUsedSql } from "@fx/billing/machinePlaces";
+import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { ApiError, DeletionPendingError } from "../errors.js";
+import type { RouteEntry } from "../registry.js";
+import { SESSION_LIMITS } from "../ratelimit/session.js";
+import { billingLinkDeps } from "./billing.js";
+
+const checkoutBodySchema = z.object({ kind: z.enum(["personal", "business"]), success_path: z.string(), cancel_path: z.string() }).strict();
+const checkoutResponseSchema = z.object({ url: z.string().url() });
+const listResponseSchema = z.object({
+  /** Which kinds can be bought on this deployment. With none, there is nothing to offer. */
+  for_sale: z.object({ personal: z.boolean(), business: z.boolean() }),
+  data: z.array(
+    z.object({
+      id: z.string().uuid(),
+      kind: z.enum(["personal", "business"]),
+      people: z.number().int(),
+      servers: z.number().int(),
+      servers_used: z.number().int(),
+      granted_at: z.string(),
+      expires_at: z.string().nullable(),
+      /** Taken back: no new server is made under it. Servers that exist are not touched. */
+      taken_back: z.boolean(),
+    }),
+  ),
+});
+
+interface LicenceRow {
+  id: string;
+  kind: "personal" | "business";
+  people: number;
+  servers: number;
+  used: number;
+  granted_at: Date;
+  expires_at: Date | null;
+  taken_back: boolean;
+}
+
+const UNCERTAIN = "An earlier payment could not be checked, so no new checkout was started. It is noted in the account's audit log; try again later or ask support.";
+
+/** Every message is fixed text: nothing from Stripe or the caller is forwarded. */
+function checkoutError(reason: string): ApiError {
+  switch (reason) {
+    case "account_not_found":
+      return new ApiError(404, "not_found", "not found");
+    case "billing_not_configured":
+      return new ApiError(503, "billing_not_configured", "billing is not configured");
+    case "deletion_pending":
+      return new DeletionPendingError();
+    case "invalid_return_url":
+      return new ApiError(422, "invalid_return_url", "a return path was not accepted");
+    case "too_many_attempts":
+      return new ApiError(429, "rate_limited", "Too many checkouts were started in the last hour. Try again later.");
+    case "checkout_in_progress":
+      return new ApiError(409, "checkout_in_progress", "A checkout is already being set up. Try again in a moment.");
+    case "licence_free_place":
+      return new ApiError(409, "licence_free_place", "This account already has a licence of this kind with a server left to make.");
+    case "licence_bought":
+      return new ApiError(409, "licence_bought", "Your earlier payment arrived and the account has its licence. Nothing was charged again.");
+    case "payment_pending":
+      return new ApiError(409, "payment_pending", "An earlier payment is still on its way. The licence appears when it arrives.");
+    case "payment_uncertain":
+      return new ApiError(409, "payment_uncertain", UNCERTAIN);
+    case "payment_held":
+      return new ApiError(409, "payment_held", "An earlier checkout of yours can't be read at Stripe, so we can't tell whether it was paid. It is recorded and needs support to clear it.");
+    case "tax_unavailable":
+      return new ApiError(503, "tax_unavailable", "tax could not be calculated for this purchase, so nothing was charged");
+    default:
+      return new ApiError(502, "internal_error", "the billing provider is unavailable");
+  }
+}
+
+export const machineLicenceRoutes: RouteEntry[] = [
+  {
+    method: "GET",
+    path: "/api/v1/machine-licences",
+    operationId: "listMachineLicences",
+    summary: "The account's licences for machine servers, and which can be bought",
+    description: "Session only. Newest first. `servers_used` counts the servers that take a place of the licence.",
+    principals: ["session"],
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    responseSchema: listResponseSchema,
+    async handler(ctx) {
+      const rows = await withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (client) =>
+        (await client.query<LicenceRow>(
+          `SELECT l.id, l.kind, l.people_included AS people, l.servers_included AS servers, ${licencePlacesUsedSql("l")} AS used, l.granted_at, l.expires_at, l.revoked_at IS NOT NULL AS taken_back
+             FROM machine_licences l WHERE l.account_id = $1 ORDER BY l.granted_at DESC, l.id LIMIT 100`,
+          [ctx.principal.accountId],
+        )).rows);
+      return {
+        for_sale: { personal: machineLicenceOffer("personal") !== null, business: machineLicenceOffer("business") !== null },
+        data: rows.map((r) => ({
+          id: r.id, kind: r.kind, people: r.people, servers: r.servers, servers_used: r.used,
+          granted_at: r.granted_at.toISOString(), expires_at: r.expires_at?.toISOString() ?? null, taken_back: r.taken_back,
+        })),
+      };
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/machine-licences/checkout",
+    operationId: "createMachineLicenceCheckout",
+    summary: "A Stripe Checkout link to buy a licence",
+    description: "Session only, owner or admin. Returns only the checkout `url`. `success_path` and `cancel_path` are plain absolute paths on this app.",
+    // principals omitted -> session-only: a token never opens a billing link.
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "write",
+    sessionLimit: SESSION_LIMITS.stripe,
+    bodySchema: checkoutBodySchema,
+    responseSchema: checkoutResponseSchema,
+    extraResponses: {
+      "409": "`licence_free_place` (a licence of this kind still has a server left), `licence_bought` (an earlier payment has arrived), `payment_pending`, `payment_uncertain` (an earlier payment could not be checked), `payment_held` (an earlier checkout can't be read and only the operator can clear it), `deletion_pending` (the account is waiting to be deleted) or `checkout_in_progress`.",
+      "422": "`invalid_return_url` (a path that is not a plain absolute path on this app).",
+      "502": "`internal_error`: the billing provider could not be reached. No detail is returned.",
+      "503": "`billing_not_configured`: licences are not for sale on this deployment, or `tax_unavailable`.",
+    },
+    async handler(ctx, input) {
+      const body = input.body as z.infer<typeof checkoutBodySchema>;
+      // Asked first: without settings there is no Stripe client to make.
+      if (!machineLicenceOffer(body.kind)) throw checkoutError("billing_not_configured");
+      const result = await createMachineLicenceCheckout(
+        { pool: billingLinkDeps.getPlatformOpsPool(), principal: { accountId: ctx.principal.accountId, userId: ctx.principal.userId } },
+        { kind: body.kind, successPath: body.success_path, cancelPath: body.cancel_path, stripe: billingLinkDeps.getStripe(), appPool: ctx.pool },
+      );
+      if (!result.ok) throw checkoutError(result.reason);
+      return { url: result.url };
+    },
+  },
+];

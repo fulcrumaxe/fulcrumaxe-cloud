@@ -120,6 +120,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   repoTwins: eng,
   "machine-credential": machines,
   "machine-credential-scaleway": machines,
+  "machine-licences": machines,
   "machine-servers": machines,
   "machine-ssh-keys": machines,
   apps: { surface: "apps" },
