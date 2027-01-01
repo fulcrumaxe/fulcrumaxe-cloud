@@ -25,8 +25,8 @@ import {
  * boot-report secret. The text also stays in the server's cloud-init data, readable by root and from Hetzner's side: that is why the Tailscale key must be one-off, and why the run token is good for this
  * server's own tunnel only and dies with it. The first-owner code is never here: only its SHA-256, made in the person's browser.
  *
- * FOR THE KIT BUILDER, the answers file of a `tunnel` server: {"origin", "filesOrigin", "editorOrigin" (https://<n>.<domain>, https://files.<n>.<domain>, https://editor.<n>.<domain>), "people", "proxy": "public", "agree": "yes",
- * "ownerCodeFingerprint"}. The three lead to 127.0.0.1:4300, 4301 and 4302. A kit that takes `proxy: "public"` must require a second sign-in step; only such a kit is ever listed for public
+ * FOR THE KIT BUILDER, the answers file of a `tunnel` server: {"origin", "filesOrigin", "previewOrigin" (https://<n>.<domain>, https://files.<n>.<domain>, https://preview.<n>.<domain>), "people", "proxy": "public", "agree": "yes",
+ * "ownerCodeFingerprint"}, as a kit from release 45 on reads it. The three lead to 127.0.0.1:4300, 4301 and 4303. A kit that takes `proxy: "public"` must require a second sign-in step; only such a kit is ever listed for public
  * addresses (PUBLIC_ADDRESS_KITS).
  *
  * Every value written into the shell is checked first and sits in single quotes. No value may hold a single quote.
@@ -73,7 +73,7 @@ export interface WorkspacesUserDataInput {
   node: { version: string; sha256: string };
   network:
     | { kind: "tailscale"; authKey: string }
-    | { kind: "tunnel"; runToken: string; names: { app: string; files: string; editor: string } };
+    | { kind: "tunnel"; runToken: string; names: { app: string; files: string; preview: string } };
   /** The server's name, and its name in the tailnet. */
   hostname: string;
   ownerCodeSha256: string;
@@ -122,11 +122,11 @@ function script(input: WorkspacesUserDataInput, bypass: boolean): string {
       ]
     : [
         `s_network() { fetch '${CLOUDFLARED_APT}/cloudflare-main.gpg' /usr/share/keyrings/cloudflare-main.gpg && echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] ${CLOUDFLARED_APT}/cloudflared any main' >/etc/apt/sources.list.d/cloudflared.list && apt-get update -y && apt-get install -y cloudflared; }`,
-        `s_setup() { ( umask 077 && printf '{"origin":"https://${net.names.app}","filesOrigin":"https://${net.names.files}","editorOrigin":"https://${net.names.editor}",${tail}' >${WORKSPACES_ANSWERS_FILE} ) && ${runSetup}; }`,
+        `s_setup() { ( umask 077 && printf '{"origin":"https://${net.names.app}","filesOrigin":"https://${net.names.files}","previewOrigin":"https://${net.names.preview}",${tail}' >${WORKSPACES_ANSWERS_FILE} ) && ${runSetup}; }`,
         // The tunnel is opened only after setup, so nothing is reachable before the sign-in stands in front of it.
         // Before setup, so that the sign-in code's time does not run out while we wait: the certificate is ordered once the server exists, and all three names are looked for together. Any answer over
         // TLS counts, so nothing has to listen yet; the tunnel stays closed until setup is done.
-        `names_answer() { local h p ok=0 pids=(); for h in ${[net.names.app, net.names.files, net.names.editor].map((n) => `'${n}'`).join(" ")}; do curl -sS -m 10 -o /dev/null "https://$h/" & pids+=($!); done; for p in "\${pids[@]}"; do wait "$p" || ok=1; done; return $ok; }`,
+        `names_answer() { local h p ok=0 pids=(); for h in ${[net.names.app, net.names.files, net.names.preview].map((n) => `'${n}'`).join(" ")}; do curl -sS -m 10 -o /dev/null "https://$h/" & pids+=($!); done; for p in "\${pids[@]}"; do wait "$p" || ok=1; done; return $ok; }`,
         `s_address() { local end=$((SECONDS + ${ADDRESS_WAIT_SECONDS})); until names_answer; do [ $SECONDS -lt $end ] || return 1; sleep 30; done; }`,
         `s_check() { systemctl daemon-reload && systemctl enable --now fx-tunnel.service && ${runCheck(`https://${net.names.app}`)}; }`,
       ];

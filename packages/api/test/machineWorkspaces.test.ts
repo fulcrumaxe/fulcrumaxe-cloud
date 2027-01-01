@@ -1274,12 +1274,12 @@ describe('machine servers that get Workspaces', () => {
     it('keeps the names on the row, and is ready only when all three answer', async () => {
       const { who, id, sha } = await madePublic();
       const host = `${netName(id)}.ws.example.test`;
-      expect((await row(id)).net_hosts).toEqual([host, `files.${host}`, `editor.${host}`]);
-      let editor = 525;
-      machineServerDeps.publicFetch = (async (url: string) => new Response(null, { status: String(url).startsWith('https://editor.') ? editor : 200 })) as unknown as typeof fetch;
+      expect((await row(id)).net_hosts).toEqual([host, `files.${host}`, `preview.${host}`]);
+      let preview = 525;
+      machineServerDeps.publicFetch = (async (url: string) => new Response(null, { status: String(url).startsWith('https://preview.') ? preview : 200 })) as unknown as typeof fetch;
       await report(sha, 'ws-done');
       expect((await advanceServer(ctx(who), id)).final).toBe(false);
-      editor = 404;
+      preview = 404;
       expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'ready' });
     });
 

@@ -36,8 +36,8 @@ function run(fail = "", over: Partial<WorkspacesUserDataInput> = {}, editScript:
       chmodSync(path.join(root, "bin", name), 0o755);
     };
     for (const name of ["apt-get", "systemctl", "sha256sum", "tar", "sleep"]) stub(name, "");
-    // `editor-late`: the third name has no certificate the first two times it is asked.
-    stub("curl", `for a in "$@"; do case "$a" in '{"stage"'*) echo "$a" >>'${root}/reports';; https://editor.*) [ '${fail}' = editor-never ] && exit 35; if [ '${fail}' = editor-late ]; then echo x >>'${root}/tries'; [ $(wc -l <'${root}/tries') -le 2 ] && exit 35; fi;; esac; done`);
+    // `preview-late`: the third name has no certificate the first two times it is asked.
+    stub("curl", `for a in "$@"; do case "$a" in '{"stage"'*) echo "$a" >>'${root}/reports';; https://preview.*) [ '${fail}' = preview-never ] && exit 35; if [ '${fail}' = preview-late ]; then echo x >>'${root}/tries'; [ $(wc -l <'${root}/tries') -le 2 ] && exit 35; fi;; esac; done`);
     stub("tailscale", `[ "$1" = status ] && echo '{"BackendState":"Running","Self":{"DNSName":"fx-0a1b2c3d.tail1234.ts.net."}}'`);
     // `node` is the kit's program here, and the real one for the one-liner that reads the tailnet name.
     stub("node", `case "$1" in -e) exec '${process.execPath}' "$@";; --version) echo v24.1.2;; host/*) [ "$3" = --answers ] && echo 'setup done' >'${root}/root/workspaces-setup-progress'; [ '${fail}' = "kit-$3" ] && exit 1;; esac`);
@@ -97,8 +97,8 @@ describe("the first-start script of a Workspaces server", () => {
     ["Node version", { node: { version: "", sha256: "b".repeat(64) } }],
     ["Node checksum", { node: { version: "24.1.2", sha256: "" } }],
     ["key", { network: { kind: "tailscale", authKey: "tskey-auth-$(reboot)xxxxxxxx" } }],
-    ["tunnel token", { network: { kind: "tunnel", runToken: "tok'; reboot; '", names: { app: "a.example.test", files: "f.example.test", editor: "e.example.test" } } }],
-    ["public name", { network: { kind: "tunnel", runToken: "invented-run-token", names: { app: "a.example.test", files: "f.example.test'; reboot; '", editor: "e.example.test" } } }],
+    ["tunnel token", { network: { kind: "tunnel", runToken: "tok'; reboot; '", names: { app: "a.example.test", files: "f.example.test", preview: "p.example.test" } } }],
+    ["public name", { network: { kind: "tunnel", runToken: "invented-run-token", names: { app: "a.example.test", files: "f.example.test'; reboot; '", preview: "p.example.test" } } }],
     ["server name", { hostname: "a b" }],
     ["fingerprint of nothing", { ownerCodeSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }],
     ["people", { people: 0 }],
@@ -114,16 +114,16 @@ describe("the first-start script of a Workspaces server", () => {
   });
 
   describe("with a public address", () => {
-    const network = { kind: "tunnel", runToken: "invented-run-token-for-tests", names: { app: "w1.example.test", files: "files.w1.example.test", editor: "editor.w1.example.test" } } as const;
+    const network = { kind: "tunnel", runToken: "invented-run-token-for-tests", names: { app: "w1.example.test", files: "files.w1.example.test", preview: "preview.w1.example.test" } } as const;
 
     it("installs the tunnel, opens it only after setup, and tells the kit the three addresses", () => {
       const out = run("", { network });
       expect(out.code, out.calls).toBe(0);
       expect(out.reports).toEqual(WORKSPACES_STAGE_NAMES.map((s) => `${s} started`));
-      expect(JSON.parse(out.answers!)).toEqual({ origin: "https://w1.example.test", filesOrigin: "https://files.w1.example.test", editorOrigin: "https://editor.w1.example.test", people: 3, proxy: "public", agree: "yes", ownerCodeFingerprint: "c".repeat(64) });
+      expect(JSON.parse(out.answers!)).toEqual({ origin: "https://w1.example.test", filesOrigin: "https://files.w1.example.test", previewOrigin: "https://preview.w1.example.test", people: 3, proxy: "public", agree: "yes", ownerCodeFingerprint: "c".repeat(64) });
       // The certificate is new, so every name is looked for before setup starts the sign-in code's time.
       const at = (part: string) => out.calls.indexOf(part);
-      for (const host of ["w1.example.test", "files.w1.example.test", "editor.w1.example.test"]) {
+      for (const host of ["w1.example.test", "files.w1.example.test", "preview.w1.example.test"]) {
         expect(at(`-o /dev/null https://${host}/`), host).toBeGreaterThan(-1);
         expect(at(`-o /dev/null https://${host}/`), host).toBeLessThan(at("setup --answers"));
       }
@@ -133,7 +133,7 @@ describe("the first-start script of a Workspaces server", () => {
     });
 
     it("goes on looking until all three names answer, and only then sets Workspaces up", () => {
-      const out = run("editor-late", { network });
+      const out = run("preview-late", { network });
       expect(out.code, out.calls).toBe(0);
       expect(out.calls.split("\n").filter((l) => l.startsWith("sleep 30"))).toHaveLength(2);
       expect(out.reports.at(-1)).toBe("ws-done started");
@@ -143,7 +143,7 @@ describe("the first-start script of a Workspaces server", () => {
       const c = config({ network });
       expect(scriptOf(c)).toContain("SECONDS + 259200");
       // The day is shortened to nothing; everything else is the script as made.
-      const out = run("editor-never", { network }, (t) => t.replace("SECONDS + 259200", "SECONDS + 0"));
+      const out = run("preview-never", { network }, (t) => t.replace("SECONDS + 259200", "SECONDS + 0"));
       expect(out.code, out.calls).toBe(1);
       expect(out.reports.at(-1)).toBe("ws-address failed");
       expect(out.calls).not.toContain("setup --answers");
