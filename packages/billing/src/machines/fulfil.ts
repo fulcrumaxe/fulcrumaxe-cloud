@@ -32,6 +32,9 @@ export async function noteOnce(client: PoolClient, accountId: string, key: strin
   if (rows.length > 0) await client.query(`SELECT audit_write_system($1, 'stripe_webhook', $2, $3::jsonb)`, [accountId, action, JSON.stringify(payload)]);
 }
 
+/** With a session id: the key of the note that its licence was paid for while the account was to be deleted. */
+export const PAID_LEAVING_KEY = 'machine_paid_leaving:';
+
 /** Money that made no licence: the session has ended, and the case is kept (also past the account) until a person has dealt with it. */
 async function problem(client: PoolClient, row: MachineCheckoutRow, paymentIntentId: string, reason: 'reversed' | 'account_closed'): Promise<void> {
   await client.query('UPDATE machine_checkouts SET ended_as = $2 WHERE session_id = $1', [row.session_id, reason]);
@@ -43,7 +46,7 @@ export interface PaymentProblem {
   /** Null only where neither the account nor the session is known; then the amount says what was taken. */
   accountId: string | null;
   paymentIntentId: string | null;
-  reason: 'reversed' | 'account_closed' | 'unknown_session';
+  reason: 'reversed' | 'account_closed' | 'unknown_session' | 'paid_leaving' | 'paid_earlier';
   amount?: number | null;
   currency?: string | null;
 }
@@ -64,7 +67,8 @@ export async function fulfilMachineCheckout(client: PoolClient, sessionId: strin
   const row = rows[0];
   if (!row) return 'gone';
   if (row.licence_id) return 'made';
-  const account = await client.query('SELECT 1 FROM accounts WHERE id = $1 AND deleted_at IS NULL', [row.account_id]);
+  // FOR SHARE: a deletion request or its cancel happens before this or after it, never in between.
+  const account = await client.query<{ leaving: boolean }>('SELECT deletion_requested_at IS NOT NULL AS leaving FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR SHARE', [row.account_id]);
   if (account.rows.length === 0) {
     // Money and no account to give the licence to: noted for a person, once.
     await noteOnce(client, row.account_id, `machine_unfulfilled:${sessionId}`, 'licence.payment_unfulfilled', { session_id: sessionId, reason: 'the account is closed', resolution: 'manual_refund_needed' });
@@ -85,5 +89,12 @@ export async function fulfilMachineCheckout(client: PoolClient, sessionId: strin
   await client.query('UPDATE machine_checkouts SET payment_intent_id = $2, licence_id = $3, ended_as = NULL WHERE session_id = $1', [sessionId, paymentIntentId, granted.rows[0]!.id]);
   await readAfterAll(client, sessionId);
   await closeCase(client, sessionId);
+  await closeCase(client, sessionId, 'left_open');
+  // The licence is given: a cancelled deletion keeps it. If the deletion goes on, the purge takes it, so the operator is told of the money now.
+  if (account.rows[0]!.leaving) {
+    // Kept so that a later deletion request, after a cancel, raises the case again (leaving.ts).
+    await noteOnce(client, row.account_id, `${PAID_LEAVING_KEY}${sessionId}`, 'licence.paid_while_leaving', { session_id: sessionId });
+    await recordPayment(client, { sessionId, accountId: row.account_id, paymentIntentId, reason: 'paid_leaving' });
+  }
   return 'made';
 }

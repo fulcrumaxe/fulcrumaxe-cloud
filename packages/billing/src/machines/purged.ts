@@ -23,7 +23,10 @@ export const purgedSession = async (pool: Pool, sessionId: string) =>
 /** The session is over: forgotten, along with an `unreadable` case about it. True when there was one. */
 export async function forgetPurged(db: Pick<Pool, 'query'>, sessionId: string): Promise<boolean> {
   const { rowCount } = await db.query('DELETE FROM machine_purged_sessions WHERE session_id = $1', [sessionId]);
-  if (rowCount) await closeCase(db, sessionId);
+  if (rowCount) {
+    await closeCase(db, sessionId);
+    await closeCase(db, sessionId, 'left_open');
+  }
   return !!rowCount;
 }
 

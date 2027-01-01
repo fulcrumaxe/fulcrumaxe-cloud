@@ -18,6 +18,7 @@ import { STRIPE_UNAVAILABLE_RESULT, privacyUrlFromEnv, termsUrlFromEnv, type Str
 import { TAX_UNAVAILABLE_RESULT, checkoutTaxParams, isTaxUnavailableError } from '../tax.js';
 import type { BillingCtx } from '../types.js';
 import { noteOnce } from './fulfil.js';
+import { closeLeavingSession } from './leaving.js';
 import { licencePlacesUsedSql } from './places.js';
 import { IN_THE_WAY, STRIPE_CALL_TIMEOUT_MS, endSession, settleSession, within } from './settle.js';
 import { machineLicenceOffer, type MachineLicenceKind } from './settings.js';
@@ -104,6 +105,12 @@ export async function createMachineLicenceCheckout(ctx: BillingCtx, input: Machi
     await ctx.pool.query('INSERT INTO machine_checkouts (session_id, account_id, kind, price_id, people_included) VALUES ($1, $2, $3, $4, $5)', [
       session.id, accountId, input.kind, offer.priceId, offer.people,
     ]);
+    // A deletion asked for while this session was being made did not see its row: closed here instead. One of the two always sees the other.
+    const meanwhile = await ctx.pool.query('SELECT 1 FROM accounts WHERE id = $1 AND deletion_requested_at IS NOT NULL', [accountId]);
+    if (meanwhile.rowCount) {
+      await closeLeavingSession(ctx.pool, () => input.stripe, session.id, timeout);
+      return { ok: false, reason: 'deletion_pending' };
+    }
     return { ok: true, url: session.url };
   } finally {
     await ctx.pool.query('UPDATE machine_checkout_accounts SET lease = NULL, lease_until = NULL WHERE account_id = $1 AND lease = $2', [accountId, lease]);

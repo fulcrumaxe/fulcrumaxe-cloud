@@ -8,14 +8,14 @@ import { ApiError } from "../errors.js";
 export const LICENCE_GATED_OPERATIONS: readonly string[] = ["createHetznerServer"];
 export const LICENCE_FREE_OPERATIONS: readonly string[] = [
   "getAccount", "requestAccountDeletion", "cancelAccountDeletion", "disconnectAllAccount", "exportAccountData", "listAccountNotices", "dismissAccountNotice", "listEvents",
-  "listMachineLicences", "createMachineLicenceCheckout",
+  "listMachineLicences", "createMachineLicenceCheckout", "createMachineLicenceInstallation",
   "getHetznerCredential", "connectHetznerCredential", "removeHetznerCredential", "listHetznerSshKeys", "addHetznerSshKey", "deleteHetznerSshKey",
   "listHetznerServers", "getHetznerCatalog", "quoteHetznerServer", "getHetznerServer", "deleteHetznerServer", "rebootHetznerServer", "keepOrphanedServer", "retryServerPublicAddress", "deleteOrphanedServer",
 ];
 
 export const LICENCE_NEEDED_MESSAGE = "This account has no licence for a new server. Servers you already have keep working, and you can delete them.";
 export const licencePeopleMessage = (most: number): string => `This account's licence includes up to ${most} ${most === 1 ? "person" : "people"}. Choose a number up to that.`;
-export const LICENCE_SERVERS_MESSAGE = "Every server this account's licence includes is in use. Delete a server to make another.";
+export const LICENCE_SERVERS_MESSAGE = "Every server this account's licence includes is taken, by servers made here or ones you set up yourself. Delete one made here to make another.";
 
 /**
  * The licence a new server for `people` is made under, or the refusal. A place is taken by each server made under the licence until it is deleted. One whose create failed and left nothing at Hetzner

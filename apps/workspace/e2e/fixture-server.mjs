@@ -126,6 +126,8 @@ function fixtureRoutes(features) {
   // matching how every other fixture route here works; the real handler
   // is apps/web/app/api/rum/route.ts).
   routes.set("/api/rum", { ok: true });
+  // D#6 (M4): an account with no machine licences and nothing for sale, which the Account and Machines windows ask about.
+  routes.set("/api/v1/machine-licences", { for_sale: { personal: false, business: false }, own_server: false, own_server_ask: false, data: [] });
 
   return routes;
 }

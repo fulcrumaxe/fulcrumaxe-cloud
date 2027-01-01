@@ -162,7 +162,7 @@ const REFUSE = [
   "runVisualQaProbe", // labs-visual-qa
   "parkHetznerServer cancelHetznerServerPark retryHetznerServerPark", // machine-park
   "createHetznerServer deleteHetznerServer rebootHetznerServer keepOrphanedServer deleteOrphanedServer deleteHetznerServerWithProject retryServerPublicAddress", // machine-servers
-  "createMachineLicenceCheckout", // machine-licences: a run never buys
+  "createMachineLicenceCheckout createMachineLicenceInstallation", // machine-licences: a run never buys, and never takes a licence's place
   "addHetznerSshKey deleteHetznerSshKey", // machine-ssh-keys
   "startParkedHetznerServer cancelParkedHetznerServerStart retryParkedHetznerServerStart", // machine-unpark
   "openMemoryCard decideMemory editMemory decideMemoryBatch revertMemory deleteMemory restoreMemory restorePreviousMemory keepMemoryRemovedOnServer", // memory

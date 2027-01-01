@@ -10,6 +10,7 @@ import { createPool } from '@fx/spend';
 import { createPool as createBillingPool } from '../../src/pg.js';
 import { checkMachineCheckouts } from '../../src/machines/check.js';
 import { stillUnknown } from '../../src/machines/cases.js';
+import { ACCOUNT_CONFIRM_NAME_SQL, cancelAccountDeletion, requestAccountDeletion } from '../../src/accountDeletion.js';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
 import { createMachineLicenceCheckout } from '../../src/machines/checkout.js';
 import { machineLicenceOffer, type MachineLicenceKind } from '../../src/machines/settings.js';
@@ -781,6 +782,231 @@ describe('machine licence checkout and webhook (real Postgres, strict Stripe fak
     const read = (columns: string) => withTenant(appPool, who.accountId, who.userId, async (tenant) => (await tenant.query(`SELECT ${columns} FROM machine_checkouts`)).rows);
     expect(await read('account_id, kind, people_included, licence_id, ended_as, created_at')).toEqual([expect.objectContaining({ account_id: who.accountId, kind: 'personal' })]);
     for (const column of ['session_id', 'price_id', 'payment_intent_id']) await expect(read(column)).rejects.toThrow('permission denied');
+  });
+
+  describe('an account that is to be deleted', () => {
+    const told: string[] = [];
+    const check = () => checkMachineCheckouts({ pool: opsPool, stripe, tell: async (text) => void told.push(text), msLeft: () => 60_000 });
+    const toldOf = (who: SeededTenant) => told.filter((text) => text.includes(who.accountId));
+    const casesOf = async (who: SeededTenant) =>
+      (await admin.query('SELECT session_id, reason, payment_intent_id FROM machine_payment_problems WHERE account_id = $1 ORDER BY created_at', [who.accountId])).rows;
+    const ctx = (who: SeededTenant) => ({ pool: opsPool, principal: { accountId: who.accountId, userId: who.userId } });
+    async function askToDelete(who: SeededTenant) {
+      const confirm = (await admin.query<{ n: string }>(`SELECT (${ACCOUNT_CONFIRM_NAME_SQL}) AS n`, [who.accountId])).rows[0]!.n;
+      expect(await requestAccountDeletion(ctx(who), { accountId: who.accountId, confirm, stripe: () => stripe })).toMatchObject({ ok: true });
+    }
+    const keep = async (who: SeededTenant) => expect(await cancelAccountDeletion(ctx(who), { accountId: who.accountId, stripe: () => stripe })).toMatchObject({ ok: true });
+    async function purge(who: SeededTenant): Promise<void> {
+      await admin.query("UPDATE accounts SET deletion_requested_at = now() - interval '20 days', deletion_due_at = now() - interval '6 days' WHERE id = $1", [who.accountId]);
+      await opsPool.query('SELECT account_purge($1::uuid)', [who.accountId]);
+    }
+    /** The provider answers every read and expiry of a session with a server error. */
+    const noAnswer = () => {
+      server.world.onRequest = (req) => {
+        if (req.path.startsWith('/v1/checkout/sessions/')) server.world.failNext.push(500);
+      };
+    };
+    const answers = () => {
+      server.world.onRequest = undefined;
+      server.world.failNext.length = 0;
+    };
+
+    it('closes an open checkout when the deletion is asked for, with nothing for the operator', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      await askToDelete(who);
+      expect(state(id).status).toBe('expired');
+      expect(await casesOf(who)).toEqual([]);
+    });
+
+    it('tells the operator of a payment already made, keeps it past the purge, and reminds every day', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      await askToDelete(who);
+      expect((await held(who)).length).toBe(1);
+      expect(await casesOf(who)).toEqual([{ session_id: id, reason: 'paid_leaving', payment_intent_id: intent }]);
+      await check();
+      await check();
+      expect(toldOf(who)).toEqual([expect.stringMatching(/^A licence was paid for on an account that is to be deleted/)]);
+      await purge(who);
+      await admin.query("UPDATE machine_payment_problems SET told_at = now() - interval '25 hours' WHERE session_id = $1", [id]);
+      await check();
+      await check();
+      expect(toldOf(who)).toHaveLength(2);
+      expect(toldOf(who)[1]).toMatch(/^Still unresolved\. A licence was paid for/);
+      await admin.query("UPDATE machine_payment_problems SET resolved_at = now(), told_at = now() - interval '25 hours' WHERE session_id = $1", [id]);
+      await check();
+      expect(toldOf(who)).toHaveLength(2);
+    });
+
+    it.each([['refunded'], ['disputed']])('closes the case and stops reminding once the payment is %s, also after the purge', async (how) => {
+      for (const purged of [false, true]) {
+        const who = await seed();
+        const id = await bought(who);
+        const intent = pay(id);
+        await askToDelete(who);
+        await check();
+        if (purged) await purge(who);
+        await (how === 'refunded' ? refunded(intent) : disputed(intent));
+        await check();
+        await admin.query("UPDATE machine_payment_problems SET told_at = now() - interval '25 hours' WHERE session_id = $1", [id]);
+        await check();
+        expect((await casesOf(who)).filter((c) => c.reason === 'paid_leaving')).toEqual([]);
+        expect(toldOf(who).filter((text) => text.startsWith('Still unresolved. A licence was paid for'))).toEqual([]);
+      }
+    });
+
+    it('raises the case again when deletion is asked for again, once per request, and not for money that went back', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      await askToDelete(who);
+      await check();
+      for (const round of [2, 3]) {
+        await keep(who);
+        await check();
+        expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+        await askToDelete(who);
+        await check();
+        await check();
+        // The licence may have been in use since, so nothing tells the operator to refund it.
+        expect(await casesOf(who)).toEqual([{ session_id: id, reason: 'paid_earlier', payment_intent_id: intent }]);
+        const told = toldOf(who).filter((text) => text.startsWith('Look at this'));
+        expect(told).toHaveLength(round - 1);
+        expect(told[0]).toContain('do not refund it without looking');
+        expect(toldOf(who).filter((text) => text.startsWith('A licence was paid for'))).toHaveLength(1);
+      }
+      // A dispute during this request, then won: still something to look at, not to refund.
+      const dispute = `dp_${randomUUID()}`;
+      await disputed(intent, dispute);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+      await closed(intent, dispute, 'won');
+      expect(await casesOf(who)).toEqual([expect.objectContaining({ reason: 'paid_earlier' })]);
+      await refunded(intent);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+      await keep(who);
+      await askToDelete(who);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_earlier')).toEqual([]);
+    });
+
+    it.each([['before the purge', false], ['after the purge', true]])('raises the case again when a dispute is won, %s', async (_name, purged) => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      const dispute = `dp_${randomUUID()}`;
+      await askToDelete(who);
+      await check();
+      if (purged) await purge(who);
+      await disputed(intent, dispute);
+      expect((await casesOf(who)).filter((c) => c.reason === 'paid_leaving')).toEqual([]);
+      await closed(intent, dispute, 'won');
+      await closed(intent, dispute, 'won');
+      await check();
+      await check();
+      expect(await casesOf(who)).toEqual([expect.objectContaining({ session_id: id, reason: 'paid_leaving', payment_intent_id: intent })]);
+      expect(toldOf(who).filter((text) => text.startsWith('A licence was paid for'))).toHaveLength(2);
+    });
+
+    it('raises nothing for a won dispute once the deletion is cancelled, or while a second one is open', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      const intent = pay(id);
+      const [first, second] = [`dp_${randomUUID()}`, `dp_${randomUUID()}`];
+      await askToDelete(who);
+      await disputed(intent, first);
+      await disputed(intent, second);
+      await closed(intent, first, 'won');
+      expect(await casesOf(who)).toEqual([]);
+      await keep(who);
+      await closed(intent, second, 'won');
+      expect(await casesOf(who)).toEqual([]);
+    });
+
+    it('raises nothing on a deletion request for a licence that was paid for before any was pending', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      pay(id);
+      await completed(id);
+      await askToDelete(who);
+      expect(await casesOf(who)).toEqual([]);
+    });
+
+    it('lets a person who cancels the deletion keep what they paid for', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      pay(id);
+      await askToDelete(who);
+      await keep(who);
+      await completed(id);
+      expect((await licences(who)).map((l) => l.held)).toEqual([true]);
+      expect(await casesOf(who)).toEqual([]);
+      await check();
+      expect(toldOf(who)).toEqual([]);
+    });
+
+    it('makes a case of a checkout it cannot close, which a later payment replaces', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      noAnswer();
+      await askToDelete(who);
+      answers();
+      expect(await casesOf(who)).toEqual([{ session_id: id, reason: 'left_open', payment_intent_id: null }]);
+      const intent = pay(id);
+      await completed(id);
+      expect(await casesOf(who)).toEqual([{ session_id: id, reason: 'paid_leaving', payment_intent_id: intent }]);
+    });
+
+    it('closes that case by itself when the deletion is cancelled, also after the operator was told', async () => {
+      const who = await seed();
+      await bought(who);
+      noAnswer();
+      await askToDelete(who);
+      answers();
+      await check();
+      await keep(who);
+      await check();
+      await check();
+      expect(toldOf(who)).toEqual([expect.stringContaining('could not be closed'), expect.stringContaining('closed by itself')]);
+      expect(await casesOf(who)).toEqual([]);
+    });
+
+    it('still tells of money that arrives after the purge on a checkout it could not close', async () => {
+      const who = await seed();
+      const id = await bought(who);
+      noAnswer();
+      await askToDelete(who);
+      answers();
+      await purge(who);
+      expect((await casesOf(who)).map((c) => c.reason)).toEqual(['left_open']);
+      const intent = pay(id);
+      await completed(id);
+      expect(await casesOf(who)).toEqual([{ session_id: id, reason: 'account_closed', payment_intent_id: intent }]);
+    });
+
+    it('closes the session of a purchase that a deletion request overtook', async () => {
+      const who = await seed();
+      let made = '';
+      const sessions = stripe.checkout.sessions;
+      const overtaken = {
+        ...stripe,
+        checkout: {
+          sessions: {
+            create: async (...args: Parameters<typeof sessions.create>) => {
+              const session = await sessions.create(...args);
+              made = session.id;
+              await admin.query("UPDATE accounts SET deletion_requested_at = now(), deletion_due_at = now() + interval '14 days' WHERE id = $1", [who.accountId]);
+              return session;
+            },
+            retrieve: sessions.retrieve!.bind(sessions),
+            expire: sessions.expire!.bind(sessions),
+          },
+        },
+      } as unknown as StripeLike;
+      const result = await createMachineLicenceCheckout(ctx(who), { kind: 'personal', successPath: '/ok', cancelPath: '/no', stripe: overtaken, appPool });
+      expect(result).toEqual({ ok: false, reason: 'deletion_pending' });
+      expect(state(made).status).toBe('expired');
+    });
   });
 
   describe('disputes', () => {

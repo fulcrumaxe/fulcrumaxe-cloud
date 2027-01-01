@@ -6,7 +6,7 @@ import { EXPORT_MANIFEST, type ExportEntry } from "./manifest.js";
 import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /** Plain statements about what the file leaves out, in the file itself. */
-export const EXPORT_NOTES = { wallpapers: "Generated wallpaper images are not in this file (they are large). Each one's description and size are listed under `wallpapers`; the images themselves can be downloaded from your wallpaper library in the workspace." } as const;
+export const EXPORT_NOTES = { wallpapers: "Generated wallpaper images are not in this file (they are large). Each one's description and size are listed under `wallpapers`; the images themselves can be downloaded from your wallpaper library in the workspace.", licences: "The licence texts of your own servers are not in this file. An owner of the account finds the text for each server with the licences, in Machines." } as const;
 /** D#454 Q6 (owner-accepted): one JSON file, streamed, at most 25 MB, run events included. */
 export const EXPORT_CAP_BYTES = 25 * 1024 * 1024;
 export const EXPORT_FORMAT_VERSION = 1;
