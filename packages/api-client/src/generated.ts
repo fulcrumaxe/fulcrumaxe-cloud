@@ -2121,7 +2121,26 @@ export interface Operations {
         granted_at: string;
         expires_at: string | null;
         taken_back: boolean;
+        installations: Array<{
+          installation: string;
+          text: string | null;
+          added_at: string;
+        }>;
       }>;
+      own_server: boolean;
+    };
+  };
+  createMachineLicenceInstallation: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      installation: string;
+    };
+    response: {
+      installation: string;
+      text: string;
     };
   };
   createMachineLicenceCheckout: {
@@ -9593,6 +9612,17 @@ export const operations = {
     pathParams: [],
     queryParams: [],
     hasBody: false,
+  },
+  createMachineLicenceInstallation: {
+    method: "POST",
+    path: "/api/v1/machine-licences/{id}/installations",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
   },
   createMachineLicenceCheckout: {
     method: "POST",

@@ -69,12 +69,12 @@ describe('machine licence routes', () => {
 
   it('says what can be bought: nothing without settings, and then a purchase is refused without touching Stripe', async () => {
     const who = await seed();
-    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: true, business: false }, data: [] });
+    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: true, business: false }, data: [], own_server: false });
     for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_PRICE_ID_MACHINE_PERSONAL']) delete process.env[name];
     billingLinkDeps.getStripe = () => {
       throw new Error('no client is made without settings');
     };
-    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: false, business: false }, data: [] });
+    expect((await call(who, 'GET')).body).toEqual({ for_sale: { personal: false, business: false }, data: [], own_server: false });
     expect(await refusal(buy(who))).toEqual([503, 'billing_not_configured']);
   });
 
@@ -131,7 +131,7 @@ describe('machine licence routes', () => {
     await grantLicence(platformOpsPool, { accountId: other.accountId, kind: 'business', people: 5, servers: 2, until: new Date(Date.now() + 86_400_000), by: 'test', reason: 'test' });
     await platformOpsPool.query("SELECT machine_licence_grant($1, 'personal', 1, 1, 'checkout', $2, NULL, 'checkout', 'paid')", [who.accountId, `cs_test_${who.accountId.replaceAll('-', '')}`]);
     const { body } = await call(who, 'GET');
-    expect(body.data).toEqual([{ id: expect.any(String), kind: 'personal', people: 1, servers: 1, servers_used: 0, granted_at: expect.any(String), expires_at: null, taken_back: false }]);
+    expect(body.data).toEqual([{ id: expect.any(String), kind: 'personal', people: 1, servers: 1, servers_used: 0, granted_at: expect.any(String), expires_at: null, taken_back: false, installations: [] }]);
     expect(await refusal(buy(who))).toEqual([409, 'licence_free_place']);
     expect((await call(await seed('member'), 'GET')).body.data).toEqual([]);
   });

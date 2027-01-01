@@ -7,6 +7,8 @@ import { createMachineLicenceCheckout, machineLicenceOffer } from "@fx/billing";
 import { licencePlacesUsedSql } from "@fx/billing/machinePlaces";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { ApiError, DeletionPendingError } from "../errors.js";
+import { signerSettings } from "../machines/licenceSigner.js";
+import { licenceText } from "../machines/ownServer.js";
 import type { RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { billingLinkDeps } from "./billing.js";
@@ -27,9 +29,25 @@ const listResponseSchema = z.object({
       expires_at: z.string().nullable(),
       /** Taken back: no new server is made under it. Servers that exist are not touched. */
       taken_back: z.boolean(),
+      /** Servers the person set up themselves. `text` is the licence to paste into that server; null while none was signed, and for a licence that was taken back or has ended. */
+      installations: z.array(z.object({ installation: z.string().uuid(), text: z.string().nullable(), added_at: z.string() })),
     }),
   ),
+  /** Whether a licence text for a server of the person's own can be asked for here. */
+  own_server: z.boolean(),
 });
+
+const idParams = z.object({ id: z.string() });
+const installationBodySchema = z.object({ installation: z.string().uuid() }).strict();
+const installationResponseSchema = z.object({ installation: z.string().uuid(), text: z.string() });
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface InstallationRow {
+  licence_id: string;
+  installation: string;
+  signed_text: string | null;
+  created_at: Date;
+}
 
 interface LicenceRow {
   id: string;
@@ -40,6 +58,7 @@ interface LicenceRow {
   granted_at: Date;
   expires_at: Date | null;
   taken_back: boolean;
+  replaces_id: string | null;
 }
 
 const UNCERTAIN = "An earlier payment could not be checked, so no new checkout was started. It is noted in the account's audit log; try again later or ask support.";
@@ -89,19 +108,60 @@ export const machineLicenceRoutes: RouteEntry[] = [
     rateClass: "read",
     responseSchema: listResponseSchema,
     async handler(ctx) {
-      const rows = await withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (client) =>
-        (await client.query<LicenceRow>(
-          `SELECT l.id, l.kind, l.people_included AS people, l.servers_included AS servers, ${licencePlacesUsedSql("l")} AS used, l.granted_at, l.expires_at, l.revoked_at IS NOT NULL AS taken_back
+      const ownServer = signerSettings() !== null;
+      const { rows, installed } = await withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (client) => ({
+        rows: (await client.query<LicenceRow>(
+          `SELECT l.id, l.kind, l.people_included AS people, l.servers_included AS servers, ${licencePlacesUsedSql("l")} AS used, l.granted_at, l.expires_at, l.revoked_at IS NOT NULL AS taken_back, l.replaces_id
              FROM machine_licences l WHERE l.account_id = $1 ORDER BY l.granted_at DESC, l.id LIMIT 100`,
           [ctx.principal.accountId],
-        )).rows);
+        )).rows,
+        installed: ownServer ? (await client.query<InstallationRow>(
+          "SELECT licence_id, installation, signed_text, created_at FROM machine_licence_installations WHERE account_id = $1 ORDER BY created_at, installation LIMIT 500",
+          [ctx.principal.accountId],
+        )).rows : [],
+      }));
       return {
         for_sale: { personal: machineLicenceOffer("personal") !== null, business: machineLicenceOffer("business") !== null },
-        data: rows.map((r) => ({
-          id: r.id, kind: r.kind, people: r.people, servers: r.servers, servers_used: r.used,
-          granted_at: r.granted_at.toISOString(), expires_at: r.expires_at?.toISOString() ?? null, taken_back: r.taken_back,
-        })),
+        own_server: ownServer,
+        data: rows.map((r) => {
+          const ended = r.taken_back || (r.expires_at !== null && r.expires_at.getTime() <= Date.now());
+          return {
+            id: r.id, kind: r.kind, people: r.people, servers: r.servers, servers_used: r.used,
+            granted_at: r.granted_at.toISOString(), expires_at: r.expires_at?.toISOString() ?? null, taken_back: r.taken_back,
+            installations: installed.filter((i) => i.licence_id === r.id || i.licence_id === r.replaces_id)
+              .map((i) => ({ installation: i.installation, text: ended ? null : i.signed_text, added_at: i.created_at.toISOString() })),
+          };
+        }),
       };
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/machine-licences/{id}/installations",
+    operationId: "createMachineLicenceInstallation",
+    summary: "The licence text for a Workspaces server of your own",
+    description: "Session only, owner or admin. `installation` is the number that server shows. It takes one of the licence's server places, and the same number asked again answers the same text without taking another. The place is kept also when no text could be made.",
+    // principals omitted -> session-only: a token never takes a place of a licence.
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "write",
+    paramsSchema: idParams,
+    bodySchema: installationBodySchema,
+    responseSchema: installationResponseSchema,
+    extraResponses: {
+      "404": "`not_found`: no such licence of this account, or this deployment makes no licence texts.",
+      "409": "`licence_servers` (every server place is taken), `licence_taken_back`, `licence_ended`, `licence_text_changed` (the licence service signed something else for this server before), `server_creating` or `deletion_pending`.",
+      "429": "`licence_service_busy`: the licence service signs no more for now. The place is kept.",
+      "502": "`licence_service_refused`: the licence service would not sign. The place is kept.",
+      "503": "`licence_service_unavailable`: the licence service did not answer. The place is kept; ask again with the same number.",
+    },
+    async handler(ctx, input) {
+      const settings = signerSettings();
+      const id = input.params.id!;
+      if (!settings || !UUID_RE.test(id)) throw new ApiError(404, "not_found", "not found");
+      const installation = (input.body as z.infer<typeof installationBodySchema>).installation.toLowerCase();
+      const who = { accountId: ctx.principal.accountId, userId: ctx.principal.userId };
+      return { installation, text: await licenceText(ctx.pool, who, settings, id.toLowerCase(), installation) };
     },
   },
   {

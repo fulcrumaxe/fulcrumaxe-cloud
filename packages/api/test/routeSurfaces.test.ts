@@ -54,6 +54,7 @@ const ADDED_APP_OPERATIONS = [
   "uninstallApp",
   "listMachineLicences",
   "createMachineLicenceCheckout",
+  "createMachineLicenceInstallation",
 ];
 const TOTAL_OPERATION_COUNT = EXPECTED_OPERATION_COUNT + ADDED_APP_OPERATIONS.length;
 

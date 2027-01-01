@@ -32,6 +32,7 @@ export const MACHINES_OPERATIONS: readonly AllowedOperation[] = [
   // the licence a new server needs: what the account has, and buying one
   op("listMachineLicences", "GET", "/machine-licences"),
   op("createMachineLicenceCheckout", "POST", "/machine-licences/checkout"),
+  op("createMachineLicenceInstallation", "POST", "/machine-licences/{id}/installations"),
   // the Hetzner connection, its SSH keys and its servers
   op("getHetznerCredential", "GET", "/machine-credentials/hetzner"),
   op("connectHetznerCredential", "POST", "/machine-credentials/hetzner"),
