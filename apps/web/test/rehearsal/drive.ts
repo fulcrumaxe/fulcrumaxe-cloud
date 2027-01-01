@@ -162,7 +162,7 @@ export interface Rig {
   did: string[];
   unplayed: string[];
   /** Agents still at work. The workflows only wait for them, so no time passes in the app until they are done. */
-  working: Set<Promise<string>>;
+  working: Set<Promise<string | string[]>>;
   off: Set<string>;
   press: { pool: Pool; principal: { accountId: string; userId: string; type: string; role: string } };
   runActionRoutes: typeof import("../../../../packages/api/src/routes/run-actions.js").runActionRoutes;
@@ -322,8 +322,8 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
    * Each role's runs, by sandbox and prompt: with the role, the order names a recorded step. The same sandbox asked again with the same prompt gets the same answer,
    * never a second run; with another prompt it is another run, as a fix round in the builder's kept sandbox is.
    */
-  const rounds = new Map<string, Map<string, Promise<string>>>();
-  const working = new Set<Promise<string>>();
+  const rounds = new Map<string, Map<string, Promise<string | string[]>>>();
+  const working = new Set<Promise<string | string[]>>();
 
   const sdk = createSandboxSdk(
     {
@@ -338,7 +338,7 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
         if (scenario.agentSteps) {
           // A build's sandbox carries no role in its name; the branch it is told to push is what marks it.
           const role = branch ? "executor" : call.role;
-          const seen = rounds.get(role) ?? new Map<string, Promise<string>>();
+          const seen = rounds.get(role) ?? new Map<string, Promise<string | string[]>>();
           rounds.set(role, seen);
           const run = `${call.sandbox}\n${call.promptFile}`;
           const asked = seen.get(run);
@@ -346,10 +346,13 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
           const round = seen.size + 1;
           const answered = (async () => {
             if (!call.promptFile) throw new Error(`${role}, round ${round}: the product fed the agent no prompt file`);
-            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, checkout: checkoutOf(call), repo: own.dir, ...(call.alive ? { alive: call.alive } : {}) });
+            const limits = JSON.parse(call.files.get("/fx/run-limits.json") ?? "{}") as { max_model_calls?: number };
+            const limitHook = [...call.files].find(([file]) => file.endsWith("/limit-hook.sh"))?.[1];
+            const context = new Map([...call.files].filter(([file]) => file.startsWith("/fx/context/")));
+            const step = await scenario.agentSteps!({ role, round, prompt: call.promptFile, argv: call.argv, maxModelCalls: limits.max_model_calls, limitHook, context, checkout: checkoutOf(call), repo: own.dir, ...(call.alive ? { alive: call.alive } : {}) });
             if (step.exit !== "answer") throw new Error(`${role}, round ${round} ended as "${step.exit}"`);
             if (branch && item) await build(item, branch, prompt, step.patch, step.commits);
-            return step.answer;
+            return step.before ? [...step.before, step.answer] : step.answer;
           })().catch((error: Error) => {
             unplayed.push(error.message);
             throw error;

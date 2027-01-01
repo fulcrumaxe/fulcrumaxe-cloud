@@ -15,6 +15,11 @@ export interface Step {
   /** `answer`: the agent finished and `answer` is what the product read. `limit` and `error` are not answers, and a replay never plays them. */
   exit: "answer" | "limit" | "error";
   answer: string;
+  /**
+   * The run's earlier results, oldest first, when it had more than one: a background command that ends after the answer wakes the agent, which says one more
+   * thing. `answer` is the last. A replay prints them all, and the product's own reader chooses, as it does in the cloud.
+   */
+  before?: string[];
   /** What the agent changed in its working copy, as a git patch. Empty when it changed nothing. */
   patch: string;
   /**
@@ -56,6 +61,12 @@ export interface StepRequest {
   prompt: string;
   /** The agent command line the product built for this run (its `--model` is the product's own choice). */
   argv: readonly string[];
+  /** The model calls the product allows this run, as it wrote them into the run's sandbox. */
+  maxModelCalls?: number;
+  /** The product's limit hook, as it wrote it into the run's sandbox. */
+  limitHook?: string;
+  /** The files holding text the product cut out of the prompt, by the path it wrote each to in the run's sandbox (`/fx/context/<code>.md`). */
+  context?: ReadonlyMap<string, string>;
   /** The commit the run's working copy is on. */
   checkout: string;
   /** The git directory that commit is in. */
@@ -117,7 +128,7 @@ export function findings(recording: Recording, home: string = os.homedir()): str
   const found: string[] = [];
   const places: Array<[string, string]> = [["the item", `${recording.item.title}\n${recording.item.body}`]];
   places.push(["the notes", (recording.notes ?? []).join("\n")]);
-  for (const step of recording.steps) places.push([`the commit messages of ${name(step)}`, (step.commits ?? []).join("\n")], [`the answer of ${name(step)}`, step.answer],[`the change of ${name(step)}`, step.patch], [`the model of ${name(step)}`, step.model], [`the version of ${name(step)}`, step.cli]);
+  for (const step of recording.steps) places.push([`the commit messages of ${name(step)}`, (step.commits ?? []).join("\n")], [`the answer of ${name(step)}`, [...(step.before ?? []), step.answer].join("\n")],[`the change of ${name(step)}`, step.patch], [`the model of ${name(step)}`, step.model], [`the version of ${name(step)}`, step.cli]);
   for (const [place, text] of places) {
     // A change may quote an example already in the tree: only the lines it adds are its own.
     const own = text.startsWith("diff --git ") ? text.split("\n").filter((line) => line.startsWith("+")).join("\n") : text;

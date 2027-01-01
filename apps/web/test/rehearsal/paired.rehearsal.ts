@@ -14,6 +14,7 @@ import { runMigrations } from "@fx/db/src/migrate.js";
 import { provisionEphemeralPostgres, type EphemeralPostgres } from "@fx/db/test/support/ephemeral-pg.js";
 import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
+import { closeDown } from "./closeDown";
 import { rehearse, world, type Database, type Item, type Scenario } from "./drive";
 import { loadRecording, promptHash, replay, secretHits, type Recording } from "./recording";
 import { absoluteEntries, continued, knownSettings, publicBase, recorder, lockFolder, recordNotes, refuseRecording, unfinished, usageLine, writtenBytes } from "./record";
@@ -54,14 +55,15 @@ vi.mock("../../lib/github/installationHttp", async (original) => ({
   },
 }));
 // Every pool the app makes for itself is kept, so it can be closed before the database goes.
-const appPools = vi.hoisted(() => [] as Array<{ end(): Promise<void> }>);
+const appPools = vi.hoisted(() => [] as import("./closeDown").Watched[]);
 vi.mock("@fx/db/src/pool", async (original) => {
   const real = await original<typeof import("@fx/db/src/pool")>();
+  const { watch } = await import("./closeDown");
   return {
     ...real,
     createPool: (url: string, overrides?: Parameters<typeof real.createPool>[1]) => {
       const pool = real.createPool(url, overrides);
-      appPools.push(pool);
+      appPools.push(watch(pool));
       return pool;
     },
   };
@@ -227,10 +229,7 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     global.setTimeout = realTimeout;
     admin?.release();
     try {
-      // Ends the pools this file made; then the app's own, with a bound: a run that failed half way can still hold a client.
-      await pools.stop(() => undefined);
-      const own = appPools.filter((p) => !(p as { ending?: boolean }).ending).map((p) => p.end().catch(() => undefined));
-      await Promise.race([Promise.all(own), new Promise((done) => realTimeout(done, 3_000))]);
+      if (pg) await closeDown({ superuserUrl: pg.url, app: appPools, endOwn: () => pools.stop(() => undefined), pools: guardedPools });
     } finally {
       pg?.cleanup();
     }
@@ -263,6 +262,16 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     const scenario: Scenario = { items: [{ ...one, text: recorded.item }], agentSteps: async (ask) => (ask.role === "code-reviewer" && (reviewed = ask.prompt), held(ask)) };
     expect((await rehearse(db, CASES.length + 3, scenario)).done).toBe(true);
     expect(reviewed).toContain(why);
+  });
+
+  // A background command that ends after the agent's answer wakes it, and it says one more thing: the run then holds two results.
+  it.skipIf(RECORD)("an agent that says more after its verdict is read as the cloud reads it, and is not asked again", async () => {
+    const steps = recorded.steps.map((s) => ({ ...s, promptHash: "", ...(s.role === "acceptance-tester" ? { before: [s.answer], answer: "The background command was stopped; my verdict above stands." } : {}) }));
+    const played = replay({ ...recorded, steps });
+    let tested = 0;
+    const scenario: Scenario = { items: [{ ...one, text: recorded.item }], agentSteps: async (ask) => (ask.role === "acceptance-tester" && tested++, played(ask)) };
+    const out = await rehearse(db, CASES.length + 900, scenario);
+    expect([out.done, tested], out.at).toEqual([true, 1]);
   });
 
   // The product keeps the builder's sandbox for the fix round: the same sandbox asked with another prompt is another run, not the first answer again.

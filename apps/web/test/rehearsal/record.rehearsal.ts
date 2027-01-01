@@ -5,8 +5,9 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { absoluteEntries, cloneForStep, continued, folderLockName, lockFolder,installPackages, knownSettings, pnpmCheck, protect, publicBase, recorder, recordNotes, refuseRecording, unfinished } from "./record";
-import { loadRecording, promptHash, saveRecording, stepSum, type Recording, type Step } from "./recording";
+import { absoluteEntries, cloneForStep, cloudLimits, continued, folderLockName, lockFolder,installPackages, knownSettings, pnpmCheck, protect, publicBase, recorder, recordNotes, refuseRecording, unfinished } from "./record";
+import { closeDown } from "./closeDown";
+import { loadRecording,promptHash, saveRecording, stepSum, type Recording, type Step } from "./recording";
 import { createSandboxSdk, roleOf, type AgentCall } from "./sandbox";
 import { buildSandboxEnv, createVercelSandboxPort, sandboxNameFor } from "../../../../packages/worker/test/support/rehearsalRunner.js";
 import { RUNNER_ELIGIBLE_ROLES } from "../../../../packages/runner-protocol/src/job.js";
@@ -433,6 +434,177 @@ describe("record mode", () => {
     }
     expect(roleOf(sandboxNameFor({ role: "tomorrows-reviewer", runId: "33333333-3333-4333-8333-333333333333" }))).toBe("unknown (tomorrows-reviewer)");
     expect(roleOf("another-tools-sandbox")).toBe("unknown");
+  });
+
+  // No agent is started, so none of the sandbox's own programs is needed: this is what the recorder changes in the launch the engine built.
+  it("launches a step with the cloud's turn limit, a hook that says what the limits file holds once there is one, and this computer's browser", async () => {
+    const load = async (file: string): Promise<unknown> => import(/* @vite-ignore */ fileURLToPath(new URL(`../../../../packages/fx-runner/${file}`, import.meta.url)));
+    const { stepLaunch } = (await load("test/support/claudeStep.ts")) as {
+      stepLaunch(args: string[], options: object, step: object, files: { note: string; hook: string }, browsers?: string): { args: string[]; options: { env?: Record<string, string> } };
+    };
+    const [settings, note, hook] = ["settings.json", "note.json", "hook.sh"].map((name) => path.join(root, `warned-${name}`)) as [string, string, string];
+    // As the engine writes it: read only, with every hook off.
+    writeFileSync(settings, JSON.stringify({ disableAllHooks: true, permissions: {} }), { mode: 0o400 });
+    // Standing in for the product's hook script: it prints the limits file it finds, and nothing without one.
+    const script = "[ -r /fx/run-limits.json ] && read -r j < /fx/run-limits.json\nprintf '%s' \"$j\"\n";
+    const { warning, turnLimit } = cloudLimits(["--max-turns", "5"], 300, script);
+    const args = ["--model", "m", "--max-turns", "300", "--settings", settings];
+    // The runner's mark is taken out: with it the repository skips its browser tests, which a cloud run does not.
+    const launched = stepLaunch(args, { env: { PATH: "/bin", FX_RUNNER_JOB: "1" } }, { turnLimit, warning }, { note, hook }, "/browsers");
+    expect(launched.args).toEqual(["--model", "m", "--max-turns", "5", "--settings", settings]);
+    expect(launched.options.env).toEqual({ PATH: "/bin", PLAYWRIGHT_BROWSERS_PATH: "/browsers" });
+    const written = JSON.parse(readFileSync(settings, "utf8")) as { disableAllHooks: boolean; permissions: object; hooks: { PostToolUse: Array<{ hooks: Array<{ command: string }> }> } };
+    expect([written.disableAllHooks, written.permissions]).toEqual([false, {}]);
+    const said = (): string => execFileSync("/bin/sh", ["-c", written.hooks.PostToolUse[0]!.hooks[0]!.command], { encoding: "utf8" });
+    expect(said()).toBe("");
+    expect(warning!.at).toBe(4);
+    writeFileSync(note, warning!.limits(4));
+    expect(JSON.parse(said())).toEqual({ model_calls_remaining: 1 });
+    // A run with no hook of the product's keeps its settings.
+    writeFileSync(settings, "{}");
+    expect(stepLaunch(args, {}, { turnLimit: 7 }, { note, hook }).args).toContain("7");
+    expect(readFileSync(settings, "utf8")).toBe("{}");
+  });
+
+  it("hands a step the files holding what the product cut out of its prompt, and names them where they are", async () => {
+    const { dir, head } = source("cut");
+    const state = path.join(root, "cut-state");
+    const seen: Array<{ prompt: string; text: string; readable: boolean }> = [];
+    const start = async () => async (step: { prompt: string; context?: string }) => {
+      const file = /\S+findings\.md/.exec(step.prompt)![0];
+      seen.push({ prompt: step.prompt, text: readFileSync(file, "utf8"), readable: step.context === path.dirname(file) });
+      return { exit: "answer" as const, result: { result: `read ${file}` }, usage: {}, turns: 1, cli: "none" };
+    };
+    const recording: Recording = { item: { title: "t", body: "b" }, steps: [] };
+    const run = recorder({ recording, file: path.join(root, "cut.json"), root: state, source: dir, standIn: true, start, say: () => undefined });
+    const ask = { role: "executor", round: 2, prompt: "the rest: /fx/context/findings.md", argv: ["--model", "m"], checkout: head, repo: dir };
+    const step = await run({ ...ask, context: new Map([["/fx/context/findings.md", "the second finding\n"]]) });
+    expect(seen).toEqual([{ prompt: expect.stringMatching(/^the rest: \/\S+\/context\/executor-2\/findings\.md$/), text: "the second finding\n", readable: true }]);
+    // What is saved reads as a cloud run's would, and a replay asks the product's own prompt.
+    expect([step.promptHash, step.answer]).toEqual([promptHash(ask.prompt), "read /fx/context/findings.md"]);
+    // A prompt that names a file the product did not write starts nothing.
+    const without = recorder({ recording: { item: { title: "t", body: "b" }, steps: [] }, file: path.join(root, "cut-without.json"), root: path.join(root, "cut-without-state"), source: dir, standIn: true, start, say: () => undefined });
+    await expect(without(ask)).rejects.toThrow("the product wrote no /fx/context/findings.md");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("keeps both results of a run that went on after its answer, and adds up their turns and tokens", async () => {
+    const load = async (file: string): Promise<unknown> => import(/* @vite-ignore */ fileURLToPath(new URL(`../../../../packages/fx-runner/${file}`, import.meta.url)));
+    const { resultFigures } = (await load("test/support/claudeStep.ts")) as { resultFigures(log: string): { results: Record<string, unknown>[]; usage: Record<string, number>; turns: number } };
+    const line = (message: object) => JSON.stringify({ kind: "stdout", line: JSON.stringify(message) });
+    const first = { type: "result", result: "the verdict", num_turns: 84, usage: { input_tokens: 168, output_tokens: 47485, service_tier: "standard" } };
+    const second = { type: "result", result: "that command was stopped", num_turns: 1, usage: { input_tokens: 2, output_tokens: 92 } };
+    const figures = resultFigures([line(first), line({ type: "assistant" }), line(second)].join("\n"));
+    expect([figures.results, figures.turns, figures.usage]).toEqual([[first, second], 85, { input_tokens: 170, output_tokens: 47577 }]);
+
+    const { dir, head } = source("twice-source");
+    const start = async () => async () => ({ exit: "answer" as const, result: second, results: figures.results, usage: figures.usage, turns: figures.turns, cli: "none" });
+    const run = recorder({ recording: { item: { title: "t", body: "b" }, steps: [] }, file: path.join(root, "twice-source.json"), root: path.join(root, "twice-source-state"), source: dir, standIn: true, start, say: () => undefined });
+    const step = await run({ role: "code-reviewer", round: 1, prompt: "review it", argv: ["--model", "m"], checkout: head, repo: dir });
+    expect([step.before, step.answer, step.turns, step.tokens?.input]).toEqual([["the verdict"], "that command was stopped", 85, 170]);
+  });
+
+  // The two hand-overs between the recorder and the program it starts; what is handed over is checked above.
+  it("starts the agent with the launch the step says, every other program as it is", async () => {
+    const load = async (file: string): Promise<unknown> => import(/* @vite-ignore */ fileURLToPath(new URL(`../../../../packages/fx-runner/${file}`, import.meta.url)));
+    const { stepSpawn } = (await load("test/support/claudeStep.ts")) as {
+      stepSpawn(start: (command: string, args: string[], options: object) => unknown, step: object, files: object, browsers: string, seen: () => void): (command: string, args: string[], options: object) => unknown;
+    };
+    const started: Array<[string, string[], object]> = [];
+    const [settings, note, hook] = ["settings.json", "note.json", "hook.sh"].map((name) => path.join(root, `handed-${name}`)) as [string, string, string];
+    writeFileSync(settings, "{}");
+    const { warning } = cloudLimits(["--max-turns", "5"], 300, ":\n");
+    let seen = 0;
+    const spawned = stepSpawn((...call) => void started.push(call), { role: "executor", turnLimit: 5, warning }, { note, hook }, "/browsers", () => seen++);
+    spawned("git", ["status"], { env: { FX_RUNNER_JOB: "1" } });
+    const engine = ["--model", "m", "--disallowedTools", "WebFetch", "WebSearch"];
+    spawned("claude", [...engine, "--max-turns", "300", "--settings", settings], { env: { FX_RUNNER_JOB: "1" } });
+    expect(seen).toBe(1);
+    expect(started).toEqual([
+      ["git", ["status"], { env: { FX_RUNNER_JOB: "1" } }],
+      ["claude", [...engine, "--max-turns", "5", "--settings", settings], { env: { PLAYWRIGHT_BROWSERS_PATH: "/browsers" } }],
+    ]);
+    expect(readFileSync(settings, "utf8")).toContain(hook);
+  });
+
+  it("gives the local runner's side this computer's browser, and each step the cloud's limits", async () => {
+    const { dir, head } = source("handed");
+    const browsers = path.join(root, "handed-browsers");
+    mkdirSync(browsers);
+    vi.stubEnv("PLAYWRIGHT_BROWSERS_PATH", browsers);
+    try {
+      const got: unknown[] = [];
+      const runner = {
+        spawnTracked: spawn,
+        claudeSteps: async (setup: { reads: readonly string[]; browsers?: string }) => {
+          got.push([setup.reads, setup.browsers]);
+          return async (step: { turnLimit: number; warning?: { at: number }; context?: string }) => {
+            got.push([step.turnLimit, step.warning?.at, step.context]);
+            return { exit: "answer" as const, result: { result: "ok" }, usage: {}, turns: 1, cli: "none" };
+          };
+        },
+      };
+      const run = recorder({ recording: { item: { title: "t", body: "b" }, steps: [] }, file: path.join(root, "handed.json"), root: path.join(root, "handed-state"), source: dir, standIn: true, runner, say: () => undefined });
+      await run({ role: "code-reviewer", round: 1, prompt: "review it", argv: ["--model", "m", "--max-turns", "40"], limitHook: ":\n", context: new Map([["/fx/context/findings.md", "the rest\n"]]), checkout: head, repo: dir });
+      expect(got).toEqual([[[browsers], browsers], [40, 32, path.join(root, "handed-state", "context", "code-reviewer-1")]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lets the started program read the folder of the step's own cut text, as the runner does", async () => {
+    const load = async (file: string): Promise<unknown> => import(/* @vite-ignore */ fileURLToPath(new URL(`../../../../packages/fx-runner/${file}`, import.meta.url)));
+    type Settings = { permissions: { allow: string[] }; sandbox: { filesystem: { allowRead: string[]; denyRead: string[] } } };
+    const { claudeSteps } = (await load("test/support/claudeStep.ts")) as { claudeSteps(setup: object): Promise<(step: object) => Promise<unknown>> };
+    const { createHostSandbox } = (await load("src/sandbox/hostSandbox.ts")) as { createHostSandbox(config: object): unknown };
+    const { settingsFor } = (await load("src/engines/claude/settingsFile.ts")) as { settingsFor(role: string, sandbox: object, workspace: string, protectedList: object, excludes: string[], spillDir?: string): Settings };
+    const { readRulesFor } = (await load("src/engines/claude/filePermissions.ts")) as { readRulesFor(dir: string): string[] };
+    const at = path.join(realpathSync(root), "spilled");
+    const [copy, context] = [path.join(at, "work", "executor-2"), path.join(at, "context", "executor-2")];
+    for (const made of [copy, context]) mkdirSync(made, { recursive: true });
+    // The runner's own sandbox, which checks the grant; only the engine is left out, and the settings are the ones it would write.
+    let given: Settings | undefined;
+    const host = (config: object): unknown =>
+      createHostSandbox({
+        ...config,
+        makeRuntime: (sandbox: object, protectedList: object) => ({
+          start: async (options: { role: string; workdir: string; spillDir?: string }) => {
+            given = settingsFor(options.role, sandbox, options.workdir, protectedList, [], options.spillDir);
+            throw new Error("the settings are seen");
+          },
+        }),
+      });
+    const standInSource = fileURLToPath(new URL("./standin.mjs", import.meta.url));
+    const step = await claudeSteps({ root: at, standInSource, reads: [], host, say: () => undefined });
+    const out = await step({ name: "rh-executor-2", role: "executor", prompt: "p", model: "m", copy, context, turnLimit: 5, timeoutMs: 60_000 });
+    expect(given, JSON.stringify(out)).toBeDefined();
+    expect(given!.permissions.allow).toEqual(expect.arrayContaining(readRulesFor(context)));
+    expect(given!.sandbox.filesystem.allowRead).toContain(context);
+    expect(given!.sandbox.filesystem.denyRead).toContain(path.dirname(context));
+  });
+
+  it("fails by name a pool that does not end, within its own bound", async () => {
+    const pool = { totalCount: 0, idleCount: 0, waitingCount: 0, end: () => new Promise<void>(() => undefined) };
+    const asking = { create: () => ({ query: async () => ({ rows: [] }) }), stop: async () => undefined };
+    const closing = closeDown({ superuserUrl: "unused", app: [{ pool: pool as never, sockets: new Set() }], endOwn: async () => undefined, pools: () => asking as never, endMs: 200 });
+    await expect(closing).rejects.toThrow("app pool 0: did not end");
+  });
+
+  it("counts the warning against the smaller of the turns and the model calls, with the cloud's defaults where a run names none", () => {
+    const left = (argv: string[], calls?: number) => [cloudLimits(argv, calls, "hook").turnLimit, cloudLimits(argv, calls, "hook").warning!.at];
+    expect(left(["--model", "m"])).toEqual([100, 80]);
+    expect(left(["--max-turns", "40"], 300)).toEqual([40, 32]);
+    expect(left(["--max-turns", "100"], 20)).toEqual([100, 16]);
+    // The number falls with the turns.
+    const { warning } = cloudLimits(["--max-turns", "40"], 300, "hook");
+    for (const [turn, n] of [[32, 8], [39, 1], [41, 0]] as const) expect(warning!.limits(turn)).toBe(`{"model_calls_remaining":${n}}`);
+    // A run the product gave no hook is told nothing.
+    expect(cloudLimits(["--max-turns", "40"], 300, undefined).warning).toBeUndefined();
+  });
+
+  it("carries a cut-off change for the build alone", () => {
+    const cut = (role: string) => ({ role, round: 1, exit: "limit", patch: "diff" }) as Step;
+    expect(unfinished({ item: { title: "t", body: "b" }, steps: ["executor", "code-reviewer", "acceptance-tester", "security-reviewer"].map(cut) }).map((s) => s.role)).toEqual(["executor"]);
   });
 
   it("stops the item at a role it does not know, naming it, before anything is started", async () => {

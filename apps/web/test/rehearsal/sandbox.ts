@@ -23,8 +23,8 @@ export interface AgentCall {
 }
 
 export interface SandboxScript {
-  /** The agent's final message for one run. */
-  agent(call: AgentCall): Promise<string>;
+  /** The agent's final message for one run; several when it went on after the first, each printed as a result of its own. */
+  agent(call: AgentCall): Promise<string | string[]>;
   /** What the publish script prints (its phase lines) for one publish sandbox. */
   publish(call: AgentCall): Promise<string>;
   /** What `git rev-parse HEAD` answers in a run's checkout. */
@@ -81,7 +81,7 @@ export function createSandboxSdk(script: SandboxScript, ran: string[]): VercelSa
           argv = args.slice(args.indexOf("--") + 1);
           promptFile = files.get(args[args.indexOf("fx-agent") + 1]!) ?? "";
           // The command starts at once and answers when the agent does, as a real one: the product gives a start three minutes, and a recorded step takes longer.
-          answering = script.agent(call()).then((result) => `${JSON.stringify({ type: "result", is_error: false, result, session_id: `cc-${name}`, total_cost_usd: 0.4, usage: { input_tokens: 1000, output_tokens: 200 } })}\n`);
+          answering = script.agent(call()).then((said) => [said].flat().map((result) => `${JSON.stringify({ type: "result", is_error: false, result, session_id: `cc-${name}`, total_cost_usd: 0.4, usage: { input_tokens: 1000, output_tokens: 200 } })}\n`).join(""));
           answering.catch(() => undefined);
         } else if (params.cmd === "git" && args.includes("rev-parse")) out = `${script.checkoutHead(call())}\n`;
         else if (name.startsWith("pp-")) {

@@ -14,14 +14,25 @@ import { promptHash, saveRecording, stepSum, type Recording, type Step, type Ste
 
 const MINUTE = 60_000;
 const STAND_IN_NOTE = "made by the dry-run stand-in, not by a model";
-/** Turns per step: a build needs more than a plan. A step that reaches its limit ends there and is saved as `limit`, not as an answer. */
-const turnLimit = (role: string): number => (role === "executor" ? 150 : /reviewer|tester|verifier/.test(role) ? 120 : 60);
+/**
+ * A step's limits are the cloud's: the turns the product's own command line allows the role (`--max-turns`, from run_limits), and the model calls it
+ * wrote for the run. A step that reaches its turn limit ends there and is saved as `limit`, not as an answer.
+ */
+export function cloudLimits(argv: readonly string[], maxModelCalls: number | undefined, hook: string | undefined): { turnLimit: number; warning?: { at: number; script: string; limits(turn: number): string } } {
+  const at = argv.indexOf("--max-turns");
+  const turnLimit = at < 0 ? 100 : Number(argv[at + 1]);
+  if (hook === undefined) return { turnLimit };
+  // The warning is the product's own: its hook script, told from 80% of the smaller limit on how many are left, as they are after each turn.
+  const ceiling = Math.min(maxModelCalls ?? 300, turnLimit);
+  const limits = (turn: number): string => JSON.stringify({ model_calls_remaining: Math.max(ceiling - turn, 0) });
+  return { turnLimit, warning: { at: Math.ceil(0.8 * ceiling), script: hook, limits } };
+}
 /** Saved with a recording and printed at every replay of it. */
 export const recordNotes = (standIn: boolean): string[] => [
   ...(standIn ? [STAND_IN_NOTE] : []),
   "CI not really run: the pretend GitHub answers green",
-  "differs from the cloud sandbox: turns are limited to 150 (build), 120 (reviews and tests) or 60 (other), with no budget flag",
-  "differs from the cloud sandbox: no limit hook and no own-check hook at stop",
+  "differs from the cloud sandbox: the turn limit is the cloud's, and the warning that few are left comes from the cloud's own hook script; no budget flag",
+  "differs from the cloud sandbox: no warning about time or context, and no own-check hook at stop",
   "differs from the cloud sandbox: packages are there only for the roles the local runner installs for (the build and the reviews; the cloud installs for every role), from one read-only install of the base commit (offline), so a dependency an earlier step added is missing and pnpm commands that need it fail",
   "differs from the cloud sandbox: pnpm's own check before a run is switched off in the copy's workspace file, which the step sees as an edit of it (the line is left out of what is recorded)",
   "differs from the cloud sandbox: the network is the model host only, the claude version is this computer's, and origin is a throwaway copy",
@@ -31,12 +42,13 @@ export const recordNotes = (standIn: boolean): string[] => [
 interface Outcome {
   exit: Step["exit"];
   result: Record<string, unknown> | undefined;
+  results?: Record<string, unknown>[];
   usage: Record<string, number>;
   turns: number;
   cli: string;
   problem?: string;
 }
-type Steps = (step: { name: string; role: string; prompt: string; model: string; copy: string; reads: string[]; turnLimit: number; timeoutMs: number; tries?: string[][]; alive?: () => void }) => Promise<Outcome>;
+type Steps = (step: { name: string; role: string; prompt: string; model: string; copy: string; reads: string[]; context?: string; turnLimit: number; warning?: { at: number; script: string; limits(turn: number): string }; timeoutMs: number; tries?: string[][]; alive?: () => void }) => Promise<Outcome>;
 const TRIED_TEST = "packages/fx-runner/test/cleanEnv.test.ts";
 const TOOL_RUNS = [
   ["pnpm", "--filter", "web", "exec", "vitest", "--version"],
@@ -391,8 +403,11 @@ export function continued(recording: Recording, standIn: boolean): Recording {
   return { ...recording, steps: recording.steps.filter(whole) };
 }
 
-/** The steps of a saved file that were cut off after they had changed files: their change is paid for, so the same step is started from it. */
-export const unfinished = (recording: Recording): Step[] => recording.steps.filter((s) => s.exit !== "answer" && typeof s.patch === "string" && s.patch !== "");
+/**
+ * The build steps of a saved file that were cut off after they had changed files: their change is paid for, so the same step is started from it. Only a
+ * build's: a reviewer's or tester's leftovers are its own probes, which its next attempt must not find in the tree or be told to commit.
+ */
+export const unfinished = (recording: Recording): Step[] => recording.steps.filter((s) => s.role === "executor" && s.exit !== "answer" && typeof s.patch === "string" && s.patch !== "");
 
 /** Said before the product's own prompt; the recording's prompt hash stays that of the product's prompt. */
 const CARRIED_LINE =
@@ -405,6 +420,8 @@ export interface RecorderOptions {
   saved?: readonly Step[];
   /** What runs a step; left out, the local runner's sandbox and engine. */
   start?: () => Promise<Steps>;
+  /** The local runner's side; left out, loaded from its package. */
+  runner?: Runner;
   recording: Recording;
   file: string;
   /** Everything record mode writes is under here. */
@@ -427,17 +444,22 @@ export function recorder(options: RecorderOptions): StepRunner {
   // The object store is this run's own: what an earlier run fetched into it is not handed to this one.
   rmSync(path.join(options.root, "git"), { recursive: true, force: true });
   const setUp = async (): Promise<Steps> => {
-    const runner = (await import(/* @vite-ignore */ fileURLToPath(new URL("../../../../packages/fx-runner/test/support/claudeStep.ts", import.meta.url)))) as Runner;
+    // The cloud's image has a browser, and the prompts of the review and test roles say so: this computer's, read only, where its shell has one.
+    const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    const has = browsers !== undefined && existsSync(browsers);
+    if (!has) (options.recording.notes ??= []).push("differs from the cloud sandbox: no browser (the prompts say there is one)");
+    const runner = options.runner ?? ((await import(/* @vite-ignore */ fileURLToPath(new URL("../../../../packages/fx-runner/test/support/claudeStep.ts", import.meta.url)))) as Runner);
     start = runner.spawnTracked;
     return runner.claudeSteps({
       root: options.root,
       ...(options.standIn ? { standInSource: fileURLToPath(new URL("./standin.mjs", import.meta.url)) } : {}),
-      reads: [],
+      reads: has ? [browsers] : [],
+      ...(has ? { browsers } : {}),
       say: options.say,
     });
   };
 
-  const record: StepRunner = async ({ role, round, prompt, argv, checkout, repo, alive }) => {
+  const record: StepRunner = async ({ role, round, prompt, argv, maxModelCalls, limitHook, context, checkout, repo, alive }) => {
     const model = argv[argv.indexOf("--model") + 1]!;
     const earlier = options.saved?.find((s) => s.role === role && s.round === round);
     if (earlier) {
@@ -460,8 +482,17 @@ export function recorder(options: RecorderOptions): StepRunner {
     const left = (options.itemMs ?? 180 * MINUTE) - (Date.now() - started);
     if (left <= 0) throw new Error(`the item's time is used up before ${role}, round ${round}`);
 
-    // Text the product cut out of the prompt lives in files this copy does not have.
-    if (prompt.includes("/fx/context/")) throw new Error(`the prompt for ${role}, round ${round} was cut; record mode cannot give it the rest`);
+    // Text the product cut out of the prompt is in files it writes into the cloud's sandbox before the agent starts. Here they are this step's own, outside
+    // the working copy, and the prompt names them where they are: a cloud agent reads the same cut prompt and the same files at `/fx/context/`.
+    const named = [...new Set(prompt.match(/\/fx\/context\/[A-Za-z0-9_-]+\.md/g) ?? [])];
+    const missing = named.find((file) => context?.get(file) === undefined);
+    if (missing !== undefined) throw new Error(`the prompt for ${role}, round ${round} was cut and the product wrote no ${missing}; record mode cannot give it the rest`);
+    const rest = path.join(options.root, "context", `${role}-${round}`);
+    rmSync(rest, { recursive: true, force: true });
+    for (const [file, text] of context ?? []) {
+      mkdirSync(rest, { recursive: true });
+      writeFileSync(path.join(rest, path.basename(file)), text, { mode: 0o400 });
+    }
     const copy = path.join(options.root, "work", `${role}-${round}`);
     const own = path.join(options.root, "git", `${role}-${round}.git`);
     const clone = await cloneForStep(repo, copy, own, checkout);
@@ -498,23 +529,26 @@ export function recorder(options: RecorderOptions): StepRunner {
     const at = Date.now();
     // The dry run also does what a builder and a tester do with the repository's own tools, under the agent's rules.
     const tries = options.standIn && base && /^(?:executor|acceptance-tester)$/.test(role) ? TOOL_RUNS : undefined;
-    const asked = carried ? `${CARRIED_LINE}\n\n${prompt}` : prompt;
-    const out = await run({ name: `rh-${role}-${round}`, role, prompt: asked, model, copy, reads, turnLimit: turnLimit(role), timeoutMs: Math.min(options.stepMs ?? 45 * MINUTE, left), ...(tries ? { tries } : {}), ...(alive ? { alive } : {}) });
+    const here = prompt.replaceAll("/fx/context/", `${rest}/`);
+    const asked = carried ? `${CARRIED_LINE}\n\n${here}` : here;
+    const out = await run({ name: `rh-${role}-${round}`, role, prompt: asked, model, copy, reads, ...(context?.size ? { context: rest } : {}), ...cloudLimits(argv, maxModelCalls, limitHook), timeoutMs: Math.min(options.stepMs ?? 45 * MINUTE, left), ...(tries ? { tries } : {}), ...(alive ? { alive } : {}) });
     if (out.problem) options.say(`record: ${role}, round ${round} did not finish: ${out.problem}`);
     const usage = out.usage;
-    const structured = out.result?.structured_output ? `<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(out.result.structured_output)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->` : "";
+    const said = (result: Record<string, unknown> | undefined): string =>
+      `${String(result?.result ?? "")}\n${result?.structured_output ? `<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(result.structured_output)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->` : ""}`.trim();
     const branch = /git push origin (\S+)/.exec(prompt)?.[1];
     if (base) pnpmCheck(copy, false);
     const { patch, commits, nested, unpushed } = await clone.change(branch);
     for (const dir of nested) options.say(`record: ${role}, round ${round}: work inside the nested repository ${dir} is not in the recorded change`);
     if (unpushed && branch) options.say(`record: ${role}, round ${round} left changes it did not push; the cloud would not see them either`);
-    const plain = (text: string): string => text.replaceAll(origin, "<origin>").replaceAll(`${copy}/`, "").replaceAll(copy, ".").replaceAll(os.homedir(), "~");
+    const plain = (text: string): string => text.replaceAll(origin, "<origin>").replaceAll(`${rest}/`, "/fx/context/").replaceAll(`${copy}/`, "").replaceAll(copy, ".").replaceAll(os.homedir(), "~");
     const step: Step = {
       role,
       round,
       promptHash: promptHash(prompt),
       exit: out.exit,
-      answer: plain(`${String(out.result?.result ?? "")}\n${structured}`.trim()),
+      answer: plain(said(out.result)),
+      ...((out.results?.length ?? 0) > 1 ? { before: out.results!.slice(0, -1).map((result) => plain(said(result))) } : {}),
       patch: patch ? `${plain(patch)}\n` : "",
       commits: commits.map(plain),
       model,

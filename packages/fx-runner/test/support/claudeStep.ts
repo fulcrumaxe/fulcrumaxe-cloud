@@ -4,10 +4,11 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync,readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withSpillDir } from "../../src/daemon/jobHandler.js";
 import { createClaudeEngine } from "../../src/engines/claude/engine.js";
 import { runInstructionCanary } from "../../src/engines/claude/instructionCanary.js";
 import { resolveClaudePath, storedBinarySource } from "../../src/engines/claude/pin.js";
@@ -24,6 +25,10 @@ export interface ClaudeStepSetup {
   standInSource?: string;
   /** Directories the sandbox may read besides the toolchain. */
   reads: readonly string[];
+  /** A directory of Playwright browsers the agent's commands are told of (`PLAYWRIGHT_BROWSERS_PATH`); it must be among `reads`. */
+  browsers?: string;
+  /** For a test: what builds a step's sandbox, in place of the runner's. Nothing of this process is then watched or ended by it. */
+  host?: typeof createHostSandbox;
   say(line: string): void;
 }
 
@@ -36,7 +41,12 @@ export interface ClaudeStep {
   copy: string;
   /** Directories this step's sandbox may read besides the toolchain and the setup's own. */
   reads?: readonly string[];
+  /** The folder directly under `root/context` with the text the product cut out of this step's prompt: the runner's spill directory. */
+  context?: string;
+  /** Given to claude as its `--max-turns`, and counted here too. */
   turnLimit: number;
+  /** A hook run after each tool call: the product's limit hook (`script`), and what its limits file holds after a turn, written from the turn `at` on. */
+  warning?: { at: number; script: string; limits(turn: number): string };
   timeoutMs: number;
   /**
    * Stand-in only: commands run after it, each in the sandbox the product builds for a command of a job (no network, the home hidden, the same settings as the
@@ -49,9 +59,11 @@ export interface ClaudeStep {
 
 export interface ClaudeStepOutcome {
   exit: "answer" | "limit" | "error";
-  /** The CLI's own last line. */
+  /** The CLI's own last result line. */
   result: Record<string, unknown> | undefined;
-  /** The CLI's token figures: from its last line, else summed over the messages seen. */
+  /** Every result line, oldest first: a background command that ends after an answer wakes the agent, which ends a second time. */
+  results?: Record<string, unknown>[];
+  /** The CLI's token figures: summed over its result lines, else over the messages seen. */
   usage: Record<string, number>;
   turns: number;
   cli: string;
@@ -102,6 +114,45 @@ export function reachesOut(args: readonly string[]): string | undefined {
   return ["WebFetch", "WebSearch"].find((tool) => !denied.includes(tool));
 }
 
+/**
+ * What a recorded step changes in the launch the engine built for it: the cloud's turn limit in place of the runner's fixed one, the warning's hook in the
+ * settings file the engine wrote, and the browsers folder in the agent's environment.
+ *
+ * The hook is the product's own script, which reads its limits at a fixed path of the cloud's sandbox; here that is `files.note`. Hooks are switched on
+ * for it alone: `--setting-sources ""` still keeps the person's own out.
+ */
+export function stepLaunch(args: readonly string[], options: SpawnOptions, step: Pick<ClaudeStep, "turnLimit" | "warning">, files: { note: string; hook: string }, browsers?: string): { args: string[]; options: SpawnOptions } {
+  if (step.warning) {
+    if (files.hook.includes("'")) throw new Error(`the warning's hook cannot be run from ${files.hook}`);
+    writeFileSync(files.hook, step.warning.script.replaceAll("/fx/run-limits.json", files.note), { mode: 0o600 });
+    const settingsPath = args[args.indexOf("--settings") + 1]!;
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as { hooks?: Record<string, unknown>; disableAllHooks?: boolean };
+    settings.disableAllHooks = false;
+    settings.hooks = { ...settings.hooks, PostToolUse: [{ hooks: [{ type: "command", command: `/bin/sh '${files.hook}'`, timeout: 5 }] }] };
+    chmodSync(settingsPath, 0o600);
+    writeFileSync(settingsPath, JSON.stringify(settings));
+  }
+  // The runner marks its jobs, and the repository's own guard then skips every browser test; a cloud run carries no mark.
+  const env: NodeJS.ProcessEnv = { ...options.env, ...(browsers ? { PLAYWRIGHT_BROWSERS_PATH: browsers } : {}) };
+  delete env.FX_RUNNER_JOB;
+  return {
+    args: args.map((arg, at) => (args[at - 1] === "--max-turns" ? String(step.turnLimit) : arg)),
+    options: options.env || browsers ? { ...options, env } : options,
+  };
+}
+
+/** The spawn the engine is given: the agent's own start (the one that names a model) is launched as the step says, every other as it is. */
+export function stepSpawn(start: typeof spawn, step: Pick<ClaudeStep, "role" | "turnLimit" | "warning">, files: { note: string; hook: string }, browsers: string | undefined, seen: () => void): typeof spawn {
+  return ((command: string, args: string[], options: SpawnOptions) => {
+    if (!args.includes("--model")) return start(command, args, options);
+    const reach = reachesOut(args);
+    if (reach !== undefined) throw new Error(`${step.role} would be started with ${reach}; nothing is started`);
+    seen();
+    const launched = stepLaunch(args, options, step, files, browsers);
+    return start(command, launched.args, launched.options);
+  }) as typeof spawn;
+}
+
 /** For what record mode starts itself (an install, a clone): ended with the agents by a stop signal and by the watch. */
 export const spawnTracked = tracked;
 
@@ -149,16 +200,18 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
   const [stateDir, workspaceRoot, tempRoot] = [dir("state"), dir("work"), dir("tmp")];
   const uid = process.getuid!();
   const launch: LaunchPlace = { root: path.join(os.tmpdir(), `fx-rehearsal-launch-${uid}`), home, processCwd: () => process.cwd(), uid };
-  process.once("exit", killAll);
-  startWatch();
-  // SIGHUP is a closed terminal: without this the agents, each in its own process group, would go on with no time limit. Inside the test runner `process.exit`
-  // only throws, so this process ends itself by a signal nothing catches; what was recorded is on disk after every step.
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(signal, () => {
-      stopped = true;
-      killAll();
-      process.kill(process.pid, "SIGKILL");
-    });
+  if (!setup.host) {
+    process.once("exit", killAll);
+    startWatch();
+    // SIGHUP is a closed terminal: without this the agents, each in its own process group, would go on with no time limit. Inside the test runner `process.exit`
+    // only throws, so this process ends itself by a signal nothing catches; what was recorded is on disk after every step.
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+      process.on(signal, () => {
+        stopped = true;
+        killAll();
+        process.kill(process.pid, "SIGKILL");
+      });
+    }
   }
   // The CLI's own sign-in only: record mode refuses when a token or key is in the shell.
   const credentials = { mode: "subscription" } as const;
@@ -184,15 +237,14 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
     if (stopped) throw new Error("the recording was stopped");
     // Read off the command line the agent is really started with, whatever role table led there.
     let seen = false;
-    const agentSpawn = ((command: string, args: string[], options: SpawnOptions) => {
-      if (args.includes("--model")) {
-        const reach = reachesOut(args);
-        if (reach !== undefined) throw new Error(`${step.role} would be started with ${reach}; nothing is started`);
-        seen = true;
-      }
-      return tracked(command, args, options);
-    }) as typeof spawn;
-    const sandbox = createHostSandbox({
+    const runId = randomUUID();
+    // The warning's hook reads this file, which is there only once the warning is due.
+    const note = path.join(dir("warn"), `${runId}.json`);
+    const files = { note, hook: path.join(dir("warn"), `${runId}.sh`) };
+    const agentSpawn = stepSpawn(tracked, step, files, setup.browsers, () => (seen = true));
+    // As the runner does for a job with cut text: its folder is the one place outside the copy the file tools may read.
+    const host = (setup.host ?? createHostSandbox)({
+      spillRoot: dir("context"),
       credentials,
       home,
       stateDir,
@@ -214,12 +266,12 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
           launch,
         }),
     });
+    const sandbox = withSpillDir(host, step.context);
     const turns = new Set<string>();
     /** Tokens by message, for a run that was ended before its last line. */
     const spent = new Map<string, Record<string, number>>();
     let exit: ClaudeStepOutcome["exit"] = "answer";
     let problem: string | undefined;
-    const runId = randomUUID();
     const handle = await sandbox.createSandbox({ sandboxName: step.name, retention: { persistent: false }, timeoutMs: step.timeoutMs });
     try {
       {
@@ -237,6 +289,7 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
             if (event.type !== "assistant" || !event.messageId) return;
             step.alive?.();
             turns.add(event.messageId);
+            if (step.warning && turns.size >= step.warning.at) writeFileSync(note, step.warning.limits(turns.size), { mode: 0o600 });
             const u = event.usage;
             if (u) spent.set(event.messageId, { input_tokens: u.inputTokens, output_tokens: u.outputTokens, cache_read_input_tokens: u.cacheReadTokens ?? 0, cache_creation_input_tokens: u.cacheWriteTokens ?? 0 });
             if (turns.size <= step.turnLimit || exit !== "answer") return;
@@ -248,7 +301,7 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
         await run.hookFired;
       }
       for (const argv of setup.standInSource ? (step.tries ?? []) : []) {
-        const launched = sandbox.checkLaunch(handle, argv, false);
+        const launched = host.checkLaunch(handle, argv, false);
         if (!launched || "refused" in launched) throw new Error(`${argv.join(" ")}: no sandbox for it (${launched?.refused ?? "not launched"})`);
         const env: NodeJS.ProcessEnv = { ...launched.env, HOME: home };
         delete env.pnpm_config_offline;
@@ -277,14 +330,29 @@ export async function claudeSteps(setup: ClaudeStepSetup): Promise<(step: Claude
     }
     // Turns and tokens are the CLI's own figures, from the run's local log.
     const log = path.join(stateDir, "logs", `${runId}.jsonl`);
-    let result: Record<string, unknown> | undefined;
-    for (const line of existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []) {
-      const entry = JSON.parse(line) as { kind: string; line: string };
-      if (entry.kind === "stdout" && entry.line.startsWith("{") && entry.line.includes('"type":"result"')) result = JSON.parse(entry.line) as Record<string, unknown>;
-    }
+    const { results, usage: summed, turns: counted } = resultFigures(existsSync(log) ? readFileSync(log, "utf8") : "");
+    const result = results.at(-1);
+    if (exit === "answer" && result?.subtype === "error_max_turns") exit = "limit";
     if (exit === "answer" && (!result || result.is_error)) exit = "error";
     const usage: Record<string, number> = {};
     for (const one of spent.values()) for (const [key, n] of Object.entries(one)) usage[key] = (usage[key] ?? 0) + n;
-    return { exit, result, usage: (result?.usage as Record<string, number> | undefined) ?? usage, turns: Number(result?.num_turns ?? turns.size), cli, ...(problem ? { problem } : {}) };
+    return { exit, result, results, usage: results.length > 0 ? summed : usage, turns: results.length > 0 ? counted : turns.size, cli, ...(problem ? { problem } : {}) };
   };
+}
+
+/** A run log's result lines, with their token figures and turns added up: the CLI counts each of those for its own result alone. */
+export function resultFigures(log: string): { results: Record<string, unknown>[]; usage: Record<string, number>; turns: number } {
+  const results: Record<string, unknown>[] = [];
+  const usage: Record<string, number> = {};
+  let turns = 0;
+  for (const line of log.split("\n").filter(Boolean)) {
+    const entry = JSON.parse(line) as { kind: string; line: string };
+    if (entry.kind !== "stdout" || !entry.line.startsWith("{") || !entry.line.includes('"type":"result"')) continue;
+    const result = JSON.parse(entry.line) as Record<string, unknown>;
+    if (result.type !== "result") continue;
+    results.push(result);
+    turns += Number(result.num_turns ?? 0);
+    for (const [key, n] of Object.entries((result.usage ?? {}) as Record<string, unknown>)) if (typeof n === "number") usage[key] = (usage[key] ?? 0) + n;
+  }
+  return { results, usage, turns };
 }
