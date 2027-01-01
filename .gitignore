@@ -71,7 +71,7 @@ coverage/
 # >>> AUTONOMOUS_TEAM_BOOTSTRAP_GITIGNORE_START >>>
 # Installed by loop-bootstrap. Everything below is runtime state the team
 # regenerates — never commit it. Everything bootstrap installed that is NOT
-# listed below (CLAUDE.md, .claude/, .mcp.json, backend/, scripts/, hooks/,
+# listed below (CLAUDE.md, .claude/, .mcp.json, fx_engine/, scripts/, hooks/,
 # requirements.txt, .autonomous-team/config.json, .autonomous-team/project.json,
 # .autonomous-team/jsonl-rotation.json) is yours to edit and commit.
 #
@@ -80,6 +80,14 @@ coverage/
 
 # Appended by every /loop iteration.
 .autonomous-team/loop-metrics.jsonl
+
+# Claude Code's per-user project memory belongs under the home directory, never
+# in the repo. Ignored here so a stray copy can never be staged.
+.claude/projects/
+
+# Machine-local Claude Code settings overlay; start-the-day self-heal writes
+# here, never to the tracked .claude/settings.json.
+.claude/settings.local.json
 
 # Live process state.
 .autonomous-team/loop.log
@@ -95,6 +103,23 @@ coverage/
 .autonomous-team/hook-events/
 .autonomous-team/run-reports/
 .autonomous-team/releases/
+.autonomous-team/kpi.json
+.autonomous-team/orphan-diff-nudge-state.json
+.autonomous-team/scheduled-jobs/
+.autonomous-team/loop-runs/
+.autonomous-team/notification-log.jsonl
+.autonomous-team/route-decisions.jsonl
+.autonomous-team/sessions/
+.autonomous-team/traces/
+
+# Agent worktrees and the list of them.
+.claude/worktrees/
+.autonomous-team/worktrees.json
+.autonomous-team/worktrees.json.lock
+
+# Hourly clean-up marks.
+.autonomous-team/.last-jsonl-sweep
+.autonomous-team/.last-jsonl-sweep.log
 
 # Continuously rewritten feeds.
 .autonomous-team/events-bus.jsonl
@@ -122,7 +147,7 @@ coverage/
 #
 # Leading slash on every entry so they anchor to the repo root and cannot
 # match a nested path: `blackboard` unanchored would also swallow
-# backend/blackboard.py.
+# fx_engine/blackboard.py.
 /state.db
 /state.db-shm
 /state.db-wal
@@ -131,11 +156,33 @@ coverage/
 /blackboard
 
 # Build and test artifacts.
+.fulcrumaxe/**/*.log
+.fulcrumaxe/**/*.pem
+.fulcrumaxe/**/*.key
+.fulcrumaxe/**/*.token
+.fulcrumaxe/**/dashboard-token
+.fulcrumaxe/**/.autonomous-team/
+.fulcrumaxe/**/.claude/
+.fulcrumaxe/**/state.db*
+.fulcrumaxe/**/stats.duckdb
+.fulcrumaxe/**/audit.jsonl
+.fulcrumaxe/**/blackboard
 __pycache__/
 *.pyc
 .venv/
 .testmondata*
 node_modules/
+
+# Secrets. A project with a separate code repository holds a copy of the code
+# here, without that repository's own ignore file.
+.env
+.env.*
+!.env.example
+
+# Private Discussion text waiting to be published. The `waiting` file stays visible,
+# so a worktree that holds such text does not look unchanged.
+.discussion-outbox/*
+!.discussion-outbox/waiting
 # <<< AUTONOMOUS_TEAM_BOOTSTRAP_GITIGNORE_END <<<
 
 # D#500: apps/web/app/_generated/workspace-index.ts embeds the workspace

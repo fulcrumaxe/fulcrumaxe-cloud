@@ -156,6 +156,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # The base commit's pr-link-policy.local counts too, so a PR cannot widen its own
+          # list. The checkout above fetches full history; the script fails without the commit.
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           body_file="$RUNNER_TEMP/pr-body.txt"

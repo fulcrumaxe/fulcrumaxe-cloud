@@ -53,19 +53,14 @@
 # at the real diff, and aborts if any verdict is wrong. A clean repository
 # and a broken classifier no longer look the same from the outside.
 #
-# OPTIONAL PROJECT OVERLAY — scripts/ci/publish-denylist.local
+# A PROJECT'S OWN ENTRIES — publish-denylist.local, next to this script
 #
-# A project may keep extra denied paths in scripts/ci/publish-denylist.local,
-# next to this script, one `<path><TAB><authority>` per line. An entry ending in
-# `/` is a prefix, any other entry is an exact path, no globs, and a whole line
-# starting with `#` is a comment. The file is read ONLY IF IT EXISTS; the
-# built-in list below is always in force, and a missing file is the normal case
-# (the public side of a two-plane project does not carry it, because the list
-# itself names private folders). A malformed line fails the run: a half-read
-# overlay would silently allow what it failed to read. Every entry is added to
-# the self-test as a path that MUST be denied. The built-in MUST_ALLOW probes
-# are checked against the built-in rules only, so an overlay that denies a whole
-# directory cannot make them contradict it.
+# Optional, and never shipped with the engine. One `<path><TAB><authority>` a
+# line, '#' comment lines. An entry ending in `/` is a prefix, any other an
+# exact path; no globs. They are denied on top of the built-in list, which
+# stays in force, and each is added to the self-test. A file that cannot be
+# read or a malformed line fails the run: a half-read list would allow what it
+# did not read.
 #
 # Usage:
 #   bash scripts/ci/publish-denylist.sh [base-ref]
@@ -139,86 +134,46 @@ DENIED_GLOB="*.env*"
 # pattern, that this project ships no example environment file at all. That is
 # a decision worth making on purpose or not at all.
 #
-# The carve-out is an EXACT BASENAME match, not a suffix match. `backend/.env.example`
+# The carve-out is an EXACT BASENAME match, not a suffix match. `fx_engine/.env.example`
 # is allowed because its basename is `.env.example`; `prod.env.example` and
 # `.env.example.bak` are still denied, because a suffix rule would let any
 # file be smuggled through by renaming it. Both directions are in the
 # self-test below so the boundary is asserted rather than described.
 ENV_TEMPLATE_BASENAME=".env.example"
 
-# ---------------------------------------------------------------------------
-# The optional project overlay. See the header. Parsed here, before anything is
-# classified, so a malformed file stops the run before it can produce a verdict.
-# ---------------------------------------------------------------------------
-# One line of an overlay list. Same grammar as the parity script's parser
-# (scripts/lib/plane-parity.sh, pp_overlay_parse), kept in step by
-# tests/test_overlay_list_grammar.sh, which runs both on one table.
-# Returns 0 and sets OVERLAY_PATH for an entry, 2 for a comment or blank line
-# (a comment is a line whose first non-blank character is "#"), 1 for a
-# malformed line. An entry is exactly two TAB-separated fields, a plain path
-# and a non-blank authority; the path has no glob or backslash characters, is
-# not absolute, has no empty, "." or ".." segment, and no leading or trailing
-# blank. A trailing CR is ignored.
-_overlay_path_ok() {
-  local p="$1"
-  case "$p" in
-    *'*'*|*'?'*|*'['*|*']'*|*'\'*|/*|*//*|./*|*/./*|*/.|.|../*|*/../*|*/..|..) return 1 ;;
-  esac
-  [[ "$p" == "${p#"${p%%[![:space:]]*}"}" && "$p" == "${p%"${p##*[![:space:]]}"}" ]]
-}
-overlay_line_valid() {
-  local line="${1%$'\r'}" stripped path rest
-  OVERLAY_PATH=""
-  stripped="${line#"${line%%[![:space:]]*}"}"
-  [[ -z "$stripped" || "$stripped" == \#* ]] && return 2
-  [[ "$line" == *$'\t'* ]] || return 1
-  path="${line%%$'\t'*}"
-  rest="${line#*$'\t'}"
-  [[ "$rest" != *$'\t'* ]] || return 1
-  [[ -n "${path//[[:space:]]/}" && -n "${rest//[[:space:]]/}" ]] || return 1
-  _overlay_path_ok "$path" || return 1
-  OVERLAY_PATH="$path"
-  return 0
-}
-
 LOCAL_LIST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/publish-denylist.local"
-LOCAL_PREFIXES=()
-LOCAL_EXACT=()
-if [[ -e "$LOCAL_LIST" ]]; then
+LOCAL_ENTRIES=()
+if [[ -e "$LOCAL_LIST" || -L "$LOCAL_LIST" ]]; then
   if [[ ! -f "$LOCAL_LIST" || ! -r "$LOCAL_LIST" ]]; then
-    echo "FAIL: $LOCAL_LIST exists but is not a readable file — refusing to run without its entries" >&2
+    echo "FAIL: $LOCAL_LIST exists but cannot be read" >&2
     exit 1
   fi
-  local_lineno=0
-  while IFS= read -r local_line || [[ -n "$local_line" ]]; do
-    local_lineno=$((local_lineno + 1))
-    ov_rc=0; overlay_line_valid "$local_line" || ov_rc=$?
-    [[ "$ov_rc" -eq 2 ]] && continue
-    if [[ "$ov_rc" -ne 0 ]]; then
-      echo "FAIL: malformed entry at $LOCAL_LIST:$local_lineno — expected exactly '<path><TAB><authority>' with a plain path (no globs, backslashes, absolute path, empty/./.. segments, surrounding blanks)" >&2
+fi
+read_local() { # <where from>; entries on stdin, added to LOCAL_ENTRIES
+  local lineno=0 line path
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    path="${line%%$'\t'*}"
+    # Exactly path, one TAB, authority; a plain relative path with no blanks at
+    # its ends, no glob or backslash, no empty, "." or ".." segment.
+    if [[ "$line" != *$'\t'* || "${line#*$'\t'}" == *$'\t'* || "${line#*$'\t'}" =~ ^[[:space:]]*$ || -z "$path" ||
+          "$path" =~ ^[[:space:]]|[[:space:]]$|[][*?\\] || "/$path" =~ //|/\.\.?(/|$) ]]; then
+      echo "FAIL: malformed entry at $1:$lineno — expected '<path><TAB><authority>' with a plain relative path" >&2
       exit 1
     fi
-    local_path="$OVERLAY_PATH"
-    if [[ "$local_path" == */ ]]; then
-      LOCAL_PREFIXES+=("$local_path")
-    else
-      LOCAL_EXACT+=("$local_path")
-    fi
-  done <"$LOCAL_LIST"
-fi
-
-# The overlay's verdict alone. Prints the rule and returns 0 on a hit.
-denied_by_local() {
-  local path="$1" entry
-  for entry in "${LOCAL_PREFIXES[@]+"${LOCAL_PREFIXES[@]}"}"; do
-    if [[ "$path" == "$entry"* ]]; then
-      printf 'under %s (publish-denylist.local)\n' "$entry"
-      return 0
-    fi
+    LOCAL_ENTRIES+=("$path")
   done
-  for entry in "${LOCAL_EXACT[@]+"${LOCAL_EXACT[@]}"}"; do
-    if [[ "$path" == "$entry" ]]; then
-      printf 'is %s (publish-denylist.local)\n' "$entry"
+}
+[[ ! -f "$LOCAL_LIST" ]] || read_local "$LOCAL_LIST" <"$LOCAL_LIST"
+
+# The project's entries alone. Prints the rule and returns 0 on a hit.
+denied_by_local() {
+  local entry
+  for entry in "${LOCAL_ENTRIES[@]+"${LOCAL_ENTRIES[@]}"}"; do
+    if [[ "$1" == "$entry" || ("$entry" == */ && "$1" == "$entry"*) ]]; then
+      printf 'denied by publish-denylist.local: %s\n' "$entry"
       return 0
     fi
   done
@@ -226,7 +181,10 @@ denied_by_local() {
 }
 
 # Prints the rule that denies $1 and returns 0; returns 1 if nothing denies it.
-# This is the built-in rules only.
+denied_reason() {
+  denied_by_local "$1" || denied_by_builtin "$1"
+}
+
 denied_by_builtin() {
   local path="$1" prefix
   for prefix in "${DENIED_PREFIXES[@]}"; do
@@ -246,18 +204,13 @@ denied_by_builtin() {
   return 1
 }
 
-# The full verdict: the overlay first, then the built-in rules.
-denied_reason() {
-  denied_by_local "$1" || denied_by_builtin "$1"
-}
-
 # ---------------------------------------------------------------------------
 # Self-test. Runs before the real diff on every invocation. Each MUST_DENY
 # entry proves a rule still fires; each MUST_ALLOW entry proves it still
 # discriminates. The MUST_ALLOW set is chosen to be adversarial rather than
 # decorative: "scripts/trainingwheels.sh" and "docs/archived-notes.md" both
 # start with a denied prefix's text and are separated from it only by the
-# trailing slash, and "backend/environment.py" contains "env" but not ".env".
+# trailing slash, and "fx_engine/environment.py" contains "env" but not ".env".
 # A prefix rule that lost its slash, or a glob that decayed to a bare "env"
 # substring, would over-block and this catches that direction too.
 # ---------------------------------------------------------------------------
@@ -269,7 +222,7 @@ MUST_DENY=(
   "scripts/gemma-sandbox/loop.sh"
   "gemma-sandbox/loop.sh"
   ".env"
-  "backend/.env.local"
+  "fx_engine/.env.local"
   "config/.envs/keys.txt"
   "prod.env.example"
   ".env.example.bak"
@@ -281,10 +234,10 @@ MUST_ALLOW=(
   "scripts/trainingwheels.sh"
   "scripts/serve.sh"
   "docs/archived-notes.md"
-  "backend/environment.py"
+  "fx_engine/environment.py"
   "autonomous-team-notes.md"
   ".env.example"
-  "backend/.env.example"
+  "fx_engine/.env.example"
 )
 
 self_test() {
@@ -297,24 +250,16 @@ self_test() {
   done
   for p in "${MUST_ALLOW[@]}"; do
     local reason
+    # The built-in rules only: a project may well deny one of these paths.
     if reason="$(denied_by_builtin "$p")"; then
       echo "SELF-TEST FAIL: '$p' should be allowed and was denied ($reason)" >&2
       bad=1
     fi
   done
-  # Every overlay entry must itself be denied. A prefix is probed with a file
-  # beneath it, an exact entry with its own path.
-  local entry probe
-  for entry in "${LOCAL_PREFIXES[@]+"${LOCAL_PREFIXES[@]}"}"; do
-    probe="${entry}selftest-probe/file.txt"
-    if ! denied_reason "$probe" >/dev/null; then
-      echo "SELF-TEST FAIL: overlay prefix '$entry' did not deny '$probe'" >&2
-      bad=1
-    fi
-  done
-  for entry in "${LOCAL_EXACT[@]+"${LOCAL_EXACT[@]}"}"; do
-    if ! denied_reason "$entry" >/dev/null; then
-      echo "SELF-TEST FAIL: overlay path '$entry' was not denied" >&2
+  for p in "${LOCAL_ENTRIES[@]+"${LOCAL_ENTRIES[@]}"}"; do
+    [[ "$p" == */ ]] && p="${p}selftest-probe"
+    if ! denied_reason "$p" >/dev/null; then
+      echo "SELF-TEST FAIL: the publish-denylist.local entry for '$p' did not deny it" >&2
       bad=1
     fi
   done
@@ -323,9 +268,6 @@ self_test() {
     return 1
   fi
   echo "self-test: ${#MUST_DENY[@]} denied / ${#MUST_ALLOW[@]} allowed, all as expected"
-  if [[ $(( ${#LOCAL_PREFIXES[@]} + ${#LOCAL_EXACT[@]} )) -gt 0 ]]; then
-    echo "self-test: $(( ${#LOCAL_PREFIXES[@]} + ${#LOCAL_EXACT[@]} )) overlay entries from publish-denylist.local, all denied"
-  fi
   return 0
 }
 
@@ -346,6 +288,16 @@ if [[ -z "$BASE_SHA" ]]; then
   echo "      actions/checkout with fetch-depth: 0) before running this gate." >&2
   echo "      Refusing to pass without measuring anything." >&2
   exit 1
+fi
+
+# A PR can edit the project's list, so the base commit's entries count too.
+if BASE_REL="$(git -C "$(dirname "$LOCAL_LIST")" rev-parse --show-prefix 2>/dev/null)" &&
+   git cat-file -e "$BASE_SHA:${BASE_REL}publish-denylist.local" 2>/dev/null; then
+  BASE_LIST="$(git show "$BASE_SHA:${BASE_REL}publish-denylist.local")" || {
+    echo "FAIL: the base commit's publish-denylist.local cannot be read" >&2
+    exit 1
+  }
+  read_local "the base commit's publish-denylist.local" <<<"$BASE_LIST"
 fi
 
 # -z, and not the plain --name-only this first shipped with. Without it git

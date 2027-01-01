@@ -7,10 +7,8 @@
 #   1. The body must carry a machine-readable Discussion reference in the
 #      `D#NNNN` form — either a closing one (Closes/Resolves/Fixes) or an
 #      advancing one (Refs/Part of/Towards).
-#   2. The body must not contain a `github.com/<owner>/<repo>` URL naming any
-#      repo other than the code plane's own, or one named in
-#      $PR_LINK_POLICY_ALLOW_REPOS (default: fulcrumaxe/fulcrumaxe, the public
-#      engine repo).
+#   2. The body must not contain a `github.com/` URL naming any owner other
+#      than the code plane's own.
 #
 # Both come out of the same decision: PRs become public, Discussions stay
 # private. A public PR body that links a private Discussion by URL publishes
@@ -41,36 +39,12 @@
 # thing. The closing verbs keep their existing `(D#|#)` behaviour — unchanged,
 # relied on elsewhere (an Issue closed via `Closes #N`).
 #
-# RUN-ID PROVENANCE FOR CLOUD-BUILT PRs
-#
-# A PR opened by the paired fulcrumaxe App is built by a run, and the public
-# body must not name the private issue behind it. Its provenance is the run
-# id: a body line `Run: <uuid v4>`. That line satisfies rule 1 ONLY when all
-# of these hold, each read from the PR event and never from the body:
-#   - $PR_AUTHOR_LOGIN is one of FX_APP_LOGINS below (a short explicit list,
-#     not a pattern) and $PR_AUTHOR_TYPE is "Bot";
-#   - $PR_HEAD_REF is exactly `fx/p-<uuid v4>`.
-# A human PR with a `Run:` line still needs a D# reference. Unset author or
-# branch variables mean "not an App PR", so local runs and every other
-# caller keep the old behaviour.
-#
 # WHY PRE-MERGE IS ENOUGH HERE, AND ONLY HERE
 #
 # A PR body is not a published artifact: it can be edited afterwards with no
 # residue. A commit cannot, which is why the identifier scan that guards
 # commit content is a separate, pre-push mechanism (D#2348 PR-g) rather than
 # another job in this workflow.
-#
-# RULE 2 COMPARES THE FULL owner/repo, NOT JUST THE OWNER
-#
-# Rule 2 first compared only the owner. That is enough while the private and
-# public planes have different owners, and not enough once they share one: a
-# project whose private Discussion repo and public code repo sit under the same
-# owner would let a link into the private repo's Discussions pass, because its
-# owner equals the code plane's. The comparison is therefore on owner/repo, and
-# an allowlist (above) names the few other repos a body may link.
-# A link that names an owner but no repo (a profile link) is judged on the owner
-# alone, since there is no repo in it to be foreign.
 #
 # RULE 2 IS AN ALLOWLIST, NOT A DENYLIST — AND NEEDS NO PRIVATE NAME
 #
@@ -87,13 +61,10 @@
 # *any* foreign repo, not just the one owner it happened to be told about,
 # and it keeps working across a rename.
 #
-# CODE REPO RESOLUTION, FIRST HIT WINS
+# OWNER RESOLUTION, FIRST HIT WINS
 #
-#   1. $PR_LINK_POLICY_CODE_REPO — an explicit "owner/name" override, for the
-#      test suite and for local runs that want to pin the answer.
-#      $PR_LINK_POLICY_CODE_OWNER — the older, owner-only override. It still
-#      works and then allows any repo under that owner, which is the behaviour
-#      it always had; prefer the full form.
+#   1. $PR_LINK_POLICY_CODE_OWNER — an explicit override, for the test suite
+#      and for local runs that want to pin the answer.
 #   2. $GITHUB_REPOSITORY — "owner/name" of the *base* repo on a pull_request
 #      event. This is the source that makes the gate decidable on a fork PR:
 #      it is a plain environment variable, not an Actions secret, so GitHub
@@ -101,7 +72,7 @@
 #      (secrets are withheld there by design). A secret-backed owner would
 #      leave the gate undecidable on exactly the external-contributor PRs the
 #      public code plane exists to accept.
-#   3. code_repo from .autonomous-team/config.json (the full "owner/name") — local and private-plane
+#   3. code_repo from .autonomous-team/config.json — local and private-plane
 #      runs only. Never the only source: that directory is excluded from the
 #      export, so it does not exist in the tree this gate runs in on the
 #      public plane.
@@ -133,7 +104,7 @@
 # "github.com" or "www.github.com" exactly, case-insensitively, before an
 # owner check ever runs on it. A token that differs by even one leading or
 # trailing character is a different host and is never treated as a GitHub
-# URL — scheme or no scheme. See has_foreign_repo_url() for the two-step
+# URL — scheme or no scheme. See has_foreign_owner_url() for the two-step
 # implementation (POSIX/bash regex has no lookbehind to anchor this in one
 # pattern).
 #
@@ -166,12 +137,30 @@
 # a real PR with an empty body and fails rule 1 like any other body with no
 # Discussion reference.
 #
+# A PROJECT'S OWN SETTINGS — pr-link-policy.local, next to this script
+#
+# Optional, and never shipped with the engine. One setting a line, '#' comments:
+#
+#   allow_repo owner/name
+#   app_login name[bot]
+#
+# With the file present rule 2 compares owner AND repo name: only the code repo
+# and the allow_repo entries may be linked, so another repo under the same owner
+# is foreign too. An app_login also lets rule 1 accept, from that Bot author on
+# a fx/p-<uuid> branch, a `Run: <uuid v4>` line in place of a D# reference
+# ($PR_AUTHOR_LOGIN, $PR_AUTHOR_TYPE, $PR_HEAD_REF). Without the file nothing
+# changes. A file that cannot be read, or a line that is not one of the two,
+# fails the check. With the file, owner/name#N, owner/name@sha, the SSH form and
+# GitHub's other hosts count as links, and ".." or "%" in a path is refused.
+# With $PR_BASE_SHA set the base commit's copy counts too: only what both allow
+# is allowed, and an app_login counts once the base names it.
+#
 # Usage:
 #   PR_BODY_FILE=/path/to/body.txt bash scripts/ci/pr-link-policy.sh
 #   PR_BODY="$(gh pr view 123 --json body -q .body)" bash scripts/ci/pr-link-policy.sh
 #
 # Exit 0 = both rules satisfied.
-# Exit 1 = a rule is violated, the code repo could not be resolved, or the
+# Exit 1 = a rule is violated, the owner name could not be resolved, or the
 #          self-test failed.
 # Exit 2 = neither input is set, the named file is unreadable, or too many
 #          arguments.
@@ -187,57 +176,127 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # ---------------------------------------------------------------------------
-# Resolve the code plane's own repo. See the header for why this order.
+# Resolve the code plane's own owner. See the header for why this order.
 # ---------------------------------------------------------------------------
-CODE_REPO="${PR_LINK_POLICY_CODE_REPO:-}"
-CODE_REPO_SOURCE="\$PR_LINK_POLICY_CODE_REPO"
-OWNER_ONLY=0
+OWNER="${PR_LINK_POLICY_CODE_OWNER:-}"
+OWNER_SOURCE="\$PR_LINK_POLICY_CODE_OWNER"
 
-if [[ -z "$CODE_REPO" && -n "${PR_LINK_POLICY_CODE_OWNER:-}" ]]; then
-  CODE_REPO="${PR_LINK_POLICY_CODE_OWNER}/*"
-  CODE_REPO_SOURCE="\$PR_LINK_POLICY_CODE_OWNER (owner-wide)"
-  OWNER_ONLY=1
+if [[ -z "$OWNER" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+  OWNER="${GITHUB_REPOSITORY%%/*}"
+  OWNER_SOURCE="\$GITHUB_REPOSITORY"
 fi
 
-if [[ -z "$CODE_REPO" && -n "${GITHUB_REPOSITORY:-}" ]]; then
-  CODE_REPO="$GITHUB_REPOSITORY"
-  CODE_REPO_SOURCE="\$GITHUB_REPOSITORY"
-fi
-
-if [[ -z "$CODE_REPO" && -f "$REPO_ROOT/.autonomous-team/config.json" ]]; then
-  CODE_REPO="$(sed -n 's/.*"code_repo"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+if [[ -z "$OWNER" && -f "$REPO_ROOT/.autonomous-team/config.json" ]]; then
+  OWNER="$(sed -n 's/.*"code_repo"[[:space:]]*:[[:space:]]*"\([^\/"]*\)\/[^"]*".*/\1/p' \
     "$REPO_ROOT/.autonomous-team/config.json" | head -1)"
-  [[ -n "$CODE_REPO" ]] && CODE_REPO_SOURCE="$REPO_ROOT/.autonomous-team/config.json"
+  [[ -n "$OWNER" ]] && OWNER_SOURCE="$REPO_ROOT/.autonomous-team/config.json"
 fi
 
-if [[ -z "$CODE_REPO" ]]; then
-  echo "FAIL: could not resolve the code plane's own repo." >&2
-  echo "      Looked at \$PR_LINK_POLICY_CODE_REPO, \$PR_LINK_POLICY_CODE_OWNER," >&2
-  echo "      \$GITHUB_REPOSITORY, and code_repo in .autonomous-team/config.json." >&2
+if [[ -z "$OWNER" ]]; then
+  echo "FAIL: could not resolve the code plane's own owner." >&2
+  echo "      Looked at \$PR_LINK_POLICY_CODE_OWNER, \$GITHUB_REPOSITORY, and" >&2
+  echo "      code_repo in .autonomous-team/config.json." >&2
   echo "      Refusing to report a pass on a rule this gate cannot evaluate." >&2
   exit 1
 fi
 
-if ! [[ "$CODE_REPO" =~ ^[A-Za-z0-9._-]+/([A-Za-z0-9._-]+|\*)$ ]]; then
-  echo "FAIL: the code repo resolved from $CODE_REPO_SOURCE is not in owner/name form." >&2
-  exit 1
-fi
-OWNER="${CODE_REPO%%/*}"
-CODE_REPO_LC="${CODE_REPO,,}"
+# ---------------------------------------------------------------------------
+# The project's own settings, if it has any (see the header).
+# ---------------------------------------------------------------------------
+SETTINGS="$SCRIPT_DIR/pr-link-policy.local"
+CODE_REPO="" # set only with a settings file: rule 2 then compares owner/name
+ALLOWED=()
+APP_LOGINS=()
 
-# Repos other than the code repo that a body may link. An unset variable means
-# the public engine repo; an empty one means none.
-ALLOW_REPOS_LC=()
-for allowed in ${PR_LINK_POLICY_ALLOW_REPOS-fulcrumaxe/fulcrumaxe}; do
-  allowed="${allowed//,/ }"
-  for one in $allowed; do
-    if ! [[ "$one" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-      echo "FAIL: PR_LINK_POLICY_ALLOW_REPOS entry '$one' is not in owner/name form." >&2
+read_settings() { # <where from>; settings on stdin, into R_ALLOWED and R_APPS
+  local lineno=0 line key value extra
+  R_ALLOWED=()
+  R_APPS=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    read -r key value extra <<<"$line"
+    if [[ "$key" == "allow_repo" && -z "$extra" && "$value" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+      R_ALLOWED+=("${value,,}")
+    elif [[ "$key" == "app_login" && -z "$extra" && "$value" =~ ^[A-Za-z0-9._/-]+(\[bot\])?$ ]]; then
+      R_APPS+=("$value")
+    else
+      echo "FAIL: unknown or malformed setting at $1:$lineno." >&2
       exit 1
     fi
-    ALLOW_REPOS_LC+=("${one,,}")
   done
-done
+}
+
+# Keeps the entries of $1 (an array name) that are also in the rest.
+keep_common() {
+  local -n mine="$1"
+  shift
+  local kept=() a b
+  for a in "${mine[@]+"${mine[@]}"}"; do
+    for b in "$@"; do
+      [[ "$a" != "$b" ]] || kept+=("$a")
+    done
+  done
+  mine=("${kept[@]+"${kept[@]}"}")
+}
+
+# A PR can edit the file it is judged by, so the base commit's version counts
+# too: a link or a login is allowed only when both allow it.
+BASE_SETTINGS="" HAVE_BASE=""
+if [[ -n "${PR_BASE_SHA:-}" ]]; then
+  if ! git -C "$SCRIPT_DIR" rev-parse --verify --quiet "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+    echo "FAIL: PR_BASE_SHA is not a commit in this checkout (fetch the history), so the base's settings cannot be read." >&2
+    exit 1
+  fi
+  rel="$(git -C "$SCRIPT_DIR" rev-parse --show-prefix)pr-link-policy.local"
+  if git -C "$SCRIPT_DIR" cat-file -e "$PR_BASE_SHA:$rel" 2>/dev/null; then
+    BASE_SETTINGS="$(git -C "$SCRIPT_DIR" show "$PR_BASE_SHA:$rel")" || {
+      echo "FAIL: the base commit's $rel cannot be read." >&2
+      exit 1
+    }
+    HAVE_BASE=1
+  fi
+fi
+
+HAVE_OWN=""
+if [[ -e "$SETTINGS" || -L "$SETTINGS" ]]; then
+  if [[ ! -f "$SETTINGS" || ! -r "$SETTINGS" ]]; then
+    echo "FAIL: $SETTINGS exists but cannot be read." >&2
+    exit 1
+  fi
+  HAVE_OWN=1
+  read_settings "$SETTINGS" <"$SETTINGS"
+  ALLOWED=("${R_ALLOWED[@]+"${R_ALLOWED[@]}"}")
+  APP_LOGINS=("${R_APPS[@]+"${R_APPS[@]}"}")
+fi
+if [[ -n "$HAVE_BASE" ]]; then
+  read_settings "the base commit's pr-link-policy.local" <<<"$BASE_SETTINGS"
+  if [[ -n "$HAVE_OWN" ]]; then
+    keep_common ALLOWED "${R_ALLOWED[@]+"${R_ALLOWED[@]}"}"
+    keep_common APP_LOGINS "${R_APPS[@]+"${R_APPS[@]}"}"
+  else
+    ALLOWED=("${R_ALLOWED[@]+"${R_ALLOWED[@]}"}")
+    APP_LOGINS=("${R_APPS[@]+"${R_APPS[@]}"}")
+  fi
+elif [[ -n "${PR_BASE_SHA:-}" ]]; then
+  APP_LOGINS=() # a login the PR itself introduces does not count yet
+fi
+
+if [[ -n "$HAVE_OWN$HAVE_BASE" ]]; then
+  CODE_REPO="${PR_LINK_POLICY_CODE_REPO:-${GITHUB_REPOSITORY:-}}"
+  if [[ -z "$CODE_REPO" && -f "$REPO_ROOT/.autonomous-team/config.json" ]]; then
+    CODE_REPO="$(sed -n 's/.*"code_repo"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+      "$REPO_ROOT/.autonomous-team/config.json" | head -1)"
+  fi
+  if ! [[ "$CODE_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    echo "FAIL: $SETTINGS compares repo names, and the code repo's owner/name is not known" >&2
+    echo "      (\$PR_LINK_POLICY_CODE_REPO, \$GITHUB_REPOSITORY, code_repo in config.json)." >&2
+    exit 1
+  fi
+  OWNER="${CODE_REPO%%/*}"
+  ALLOWED+=("${CODE_REPO,,}")
+fi
 
 # Rule 1's closing pattern. Deliberately the same three verbs, with the same
 # case-insensitive first letter, that scripts/lib/resolve-pr-discussion.sh
@@ -278,61 +337,76 @@ ADVANCES_RE='([Rr]efs|[Pp]art of|[Tt]owards) D#[0-9]+'
 # all — no owner check runs on it, scheme or no scheme. This is what anchors
 # the host without needing lookbehind, which POSIX/bash regex doesn't have.
 GITHUB_HOST_TOKEN_RE='[A-Za-z0-9.-]*github\.com[A-Za-z0-9.-]*(/[^]/[:space:])>"]*(/[A-Za-z0-9._-]*)?)?'
-
-# The paired fulcrumaxe App's author logins: the event form and the gh CLI form.
-FX_APP_LOGINS=("fulcrumaxe-staging[bot]" "app/fulcrumaxe-staging")
 UUID4_RE='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}'
 
 has_closes_ref() { printf '%s' "$1" | grep -Eq "$CLOSES_RE"; }
 has_advances_ref() { printf '%s' "$1" | grep -Eq "$ADVANCES_RE"; }
 
-# Run-id provenance (see header). $1 body, $2 author login, $3 author type, $4 head ref.
+# A run of an app the project named, in place of a Discussion reference.
 has_run_provenance() {
-  local body="$1" login="$2" type="$3" ref="$4" app ok=1
-  for app in "${FX_APP_LOGINS[@]}"; do
-    [[ "$login" == "$app" ]] && ok=0
+  local app known=1
+  [[ "${PR_AUTHOR_TYPE:-}" == "Bot" ]] || return 1
+  for app in "${APP_LOGINS[@]+"${APP_LOGINS[@]}"}"; do
+    [[ "${PR_AUTHOR_LOGIN:-}" == "$app" ]] && known=0
   done
-  [[ $ok -eq 0 && "$type" == "Bot" ]] || return 1
-  printf '%s' "$ref" | grep -Eqx "fx/p-$UUID4_RE" || return 1
-  printf '%s\n' "$body" | grep -Eq "^Run: ${UUID4_RE}[[:space:]]*\$"
+  [[ $known -eq 0 && "${PR_HEAD_REF:-}" =~ ^fx/p-$UUID4_RE$ ]] || return 1
+  printf '%s\n' "$1" | grep -Eq "^Run: ${UUID4_RE}[[:space:]]*\$"
 }
 
-# Extracts every hostname-token(/owner(/repo)?)? candidate touching
+# Extracts every hostname-token(/owner-segment)? candidate touching
 # "github.com" and, for each one whose FULL token is exactly "github.com" or
-# "www.github.com", compares what it names against the code repo and the
-# allowlist, case-insensitively. Returns success (0) the moment any candidate
-# names a real GitHub repo that is neither — that is a foreign link and rule 2
-# fails the body. A bare "github.com" mention with no "/" after it names
-# nothing. A link with an owner and no repo is judged on the owner alone.
-has_foreign_repo_url() {
-  local body="$1" candidate host_lc owner_seg repo_seg named allowed
+# "www.github.com", compares the owner segment case-insensitively against the
+# resolved code-plane owner. Returns success (0) the moment any candidate
+# names a real GitHub host with a different owner — that is a foreign-owner
+# URL and rule 2 fails the body. A bare "github.com" mention with no "/"
+# after it (no owner segment at all) is not flagged: rule 2 is about a link
+# to a specific repo, and there is no repo named here to be foreign or not.
+has_foreign_owner_url() {
+  local body="$1" candidate host_lc segment name owner_lc
+  owner_lc="${OWNER,,}"
+  if [[ -n "$CODE_REPO" ]]; then
+    body="${body,,}"
+    # Other addresses of the same repositories, written as github.com.
+    body="$(printf '%s' "$body" | sed -E \
+      -e 's#(^|[^a-z0-9.-])(api\.github\.com/repos|raw\.githubusercontent\.com|gist\.github\.com|github\.dev)/#\1github.com/#g' \
+      -e 's#(github\.com):[0-9]+/#\1/#g' \
+      -e 's#git@github\.com:#git@github.com/#g')"
+    # A path that can lead somewhere else than it reads is refused.
+    while IFS= read -r candidate; do
+      segment="${candidate#*github.com/}"
+      segment="${segment%%[?#]*}"
+      [[ "$segment" != *%* && "/$segment/" != */../* ]] || return 0
+    done < <(printf '%s' "$body" | grep -oE '(^|[^a-z0-9.-])(www\.)?github\.com/[^][:space:])>"]*')
+    # owner/name#N and owner/name@sha, which GitHub turns into links.
+    while IFS= read -r candidate; do
+      [[ -n "$candidate" ]] || continue
+      name="${candidate%[#@]*}"
+      name="$owner_lc/${name##*/}"
+      [[ " ${ALLOWED[*]} " == *" $name "* ]] || return 0
+    done < <(printf '%s' "$body" | grep -oE "(^|[^a-z0-9._/@-])${owner_lc}/[a-z0-9._-]+(#[0-9]+|@[0-9a-f]{7,40})")
+  fi
   while IFS= read -r candidate; do
     [[ -z "$candidate" ]] && continue
-    if [[ "$candidate" =~ ^([A-Za-z0-9.-]+)(/([^/]+)(/([A-Za-z0-9._-]*))?)?$ ]]; then
-      host_lc="${BASH_REMATCH[1],,}"
-      owner_seg="${BASH_REMATCH[3]}"
-      repo_seg="${BASH_REMATCH[5]}"
-      [[ "$host_lc" == "github.com" || "$host_lc" == "www.github.com" ]] || continue
-      [[ -n "$owner_seg" ]] || continue
-      # Sentence punctuation and a trailing .git are not part of a name.
-      while [[ "$owner_seg" =~ [.,\;:\!\?]$ ]]; do owner_seg="${owner_seg%?}"; done
-      while [[ "$repo_seg" =~ [.,\;:\!\?]$ ]]; do repo_seg="${repo_seg%?}"; done
-      repo_seg="${repo_seg%.git}"
-      if [[ -z "$repo_seg" ]]; then
-        [[ "${owner_seg,,}" == "${OWNER,,}" ]] || return 0
-        continue
-      fi
-      named="${owner_seg,,}/${repo_seg,,}"
-      if [[ "$OWNER_ONLY" -eq 1 ]]; then
-        [[ "${owner_seg,,}" == "${OWNER,,}" ]] && continue
-      else
-        [[ "$named" == "$CODE_REPO_LC" ]] && continue
-      fi
-      for allowed in "${ALLOW_REPOS_LC[@]+"${ALLOW_REPOS_LC[@]}"}"; do
-        [[ "$named" == "$allowed" ]] && continue 2
-      done
-      return 0
+    [[ "$candidate" =~ ^([A-Za-z0-9.-]+)(/([^/]+)(/(.*))?)?$ ]] || continue
+    host_lc="${BASH_REMATCH[1],,}"
+    segment="${BASH_REMATCH[3]}"
+    name="${BASH_REMATCH[5]}"
+    [[ "$host_lc" == "github.com" || "$host_lc" == "www.github.com" ]] || continue
+    [[ -n "$segment" ]] || continue
+    if [[ -z "$CODE_REPO" ]]; then
+      [[ "${segment,,}" == "$owner_lc" ]] || return 0
+      continue
     fi
+    # Sentence punctuation and a trailing .git are not part of a name.
+    while [[ "$segment" =~ [.,\;:\!\?]$ ]]; do segment="${segment%?}"; done
+    while [[ "$name" =~ [.,\;:\!\?]$ ]]; do name="${name%?}"; done
+    name="${name%.git}"
+    if [[ -z "$name" ]]; then
+      [[ "${segment,,}" == "$owner_lc" ]] || return 0 # an owner's page: no repo in it
+      continue
+    fi
+    name="${segment,,}/${name,,}"
+    [[ " ${ALLOWED[*]} " == *" $name "* ]] || return 0
   done < <(printf '%s' "$body" | grep -oiE "$GITHUB_HOST_TOKEN_RE")
   return 1
 }
@@ -378,21 +452,6 @@ self_test() {
   { has_closes_ref "Refs #2401" || has_advances_ref "Refs #2401"; } \
     && { echo "SELF-TEST FAIL: rule 1 accepted bare 'Refs #2401' as a Discussion reference" >&2; bad=1; }
 
-  # Run-id provenance: App + Bot + fx/p-<uuid> branch + `Run: <uuid v4>` passes;
-  # each of the four missing or wrong fails.
-  local u="123e4567-e89b-42d3-a456-426614174000" app="${FX_APP_LOGINS[0]}"
-  has_run_provenance "x
-Run: $u" "$app" Bot "fx/p-$u" \
-    || { echo "SELF-TEST FAIL: run provenance rejected a valid App PR" >&2; bad=1; }
-  has_run_provenance "Run: $u" "somebody" Bot "fx/p-$u" \
-    && { echo "SELF-TEST FAIL: run provenance accepted a non-App author" >&2; bad=1; }
-  has_run_provenance "Run: $u" "$app" User "fx/p-$u" \
-    && { echo "SELF-TEST FAIL: run provenance accepted a non-Bot author type" >&2; bad=1; }
-  has_run_provenance "Run: $u" "$app" Bot "feature/x" \
-    && { echo "SELF-TEST FAIL: run provenance accepted a wrong branch shape" >&2; bad=1; }
-  has_run_provenance "Run: not-a-uuid" "$app" Bot "fx/p-$u" \
-    && { echo "SELF-TEST FAIL: run provenance accepted a malformed uuid" >&2; bad=1; }
-
   # Rule 2 (allowlist) must catch a github.com URL naming any owner other than
   # the resolved code-plane owner, case-insensitively on both the host and
   # the owner segment; must accept a URL into the code plane's own repo; must
@@ -400,55 +459,50 @@ Run: $u" "$app" Bot "fx/p-$u" \
   # not false-positive on a GitHub *documentation* host, whose first path
   # segment is a locale, not an owner.
   local foreign_owner="${OWNER}-not-us"
-  local code_name="${CODE_REPO#*/}"
-  [[ "$OWNER_ONLY" -eq 1 ]] && code_name="somerepo"
-  has_foreign_repo_url "see https://github.com/$foreign_owner/repo" \
-    || { echo "SELF-TEST FAIL: foreign-repo rule missed a foreign github.com URL" >&2; bad=1; }
-  has_foreign_repo_url "SEE HTTPS://GITHUB.COM/${foreign_owner^^}/REPO" \
-    || { echo "SELF-TEST FAIL: foreign-repo rule is not case-insensitive" >&2; bad=1; }
-  has_foreign_repo_url "Closes D#2348" \
-    && { echo "SELF-TEST FAIL: foreign-repo rule fired on a bare D# reference" >&2; bad=1; }
-  has_foreign_repo_url "see https://github.com/$OWNER/$code_name" \
-    && { echo "SELF-TEST FAIL: foreign-repo rule fired on the code plane's own repo" >&2; bad=1; }
-  has_foreign_repo_url "See https://docs.github.com/en/actions/security-guides/encrypted-secrets" \
-    && { echo "SELF-TEST FAIL: foreign-repo rule false-positived on a GitHub documentation host" >&2; bad=1; }
+  local own="${CODE_REPO#*/}"
+  [[ -n "$own" ]] || own="somerepo"
+  if [[ -n "$CODE_REPO" ]]; then
+    has_foreign_owner_url "see https://github.com/$OWNER/${own}-private-twin/discussions/1" \
+      || { echo "SELF-TEST FAIL: repo rule missed another repo of the same owner" >&2; bad=1; }
+    has_foreign_owner_url "see (github.com/${OWNER^^}/${own^^}.git)." \
+      && { echo "SELF-TEST FAIL: repo rule fired on the code repo" >&2; bad=1; }
+  fi
+  local app u="123e4567-e89b-42d3-a456-426614174000"
+  for app in "${APP_LOGINS[@]+"${APP_LOGINS[@]}"}"; do
+    PR_AUTHOR_LOGIN="$app" PR_AUTHOR_TYPE=Bot PR_HEAD_REF="fx/p-$u" has_run_provenance "Run: $u" \
+      || { echo "SELF-TEST FAIL: run provenance refused the named app" >&2; bad=1; }
+    PR_AUTHOR_LOGIN="$app" PR_AUTHOR_TYPE=User PR_HEAD_REF="fx/p-$u" has_run_provenance "Run: $u" \
+      && { echo "SELF-TEST FAIL: run provenance took a user for a bot" >&2; bad=1; }
+  done
+  has_foreign_owner_url "see https://github.com/$foreign_owner/repo" \
+    || { echo "SELF-TEST FAIL: foreign-owner rule missed a foreign github.com URL" >&2; bad=1; }
+  has_foreign_owner_url "SEE HTTPS://GITHUB.COM/${foreign_owner^^}/REPO" \
+    || { echo "SELF-TEST FAIL: foreign-owner rule is not case-insensitive" >&2; bad=1; }
+  has_foreign_owner_url "Closes D#2348" \
+    && { echo "SELF-TEST FAIL: foreign-owner rule fired on a bare D# reference" >&2; bad=1; }
+  has_foreign_owner_url "see https://github.com/$OWNER/$own" \
+    && { echo "SELF-TEST FAIL: foreign-owner rule fired on the code plane's own repo" >&2; bad=1; }
+  has_foreign_owner_url "See https://docs.github.com/en/actions/security-guides/encrypted-secrets" \
+    && { echo "SELF-TEST FAIL: foreign-owner rule false-positived on a GitHub documentation host" >&2; bad=1; }
   # A bare (scheme-less) foreign-owner mention must still be caught — this is
   # D#2438's own motivating example, and the specific bug a fix-round found:
   # a scheme-anchored pattern passes it clean.
-  has_foreign_repo_url "Context: github.com/$foreign_owner/enginerepo/discussions/2438" \
-    || { echo "SELF-TEST FAIL: foreign-repo rule missed a scheme-less github.com mention" >&2; bad=1; }
+  has_foreign_owner_url "Context: github.com/$foreign_owner/enginerepo/discussions/2438" \
+    || { echo "SELF-TEST FAIL: foreign-owner rule missed a scheme-less github.com mention" >&2; bad=1; }
   # And a bare mention of our OWN repo, no scheme, must still pass.
-  has_foreign_repo_url "Context: github.com/$OWNER/$code_name" \
-    && { echo "SELF-TEST FAIL: foreign-repo rule fired on a scheme-less mention of the code plane's own repo" >&2; bad=1; }
+  has_foreign_owner_url "Context: github.com/$OWNER/$own" \
+    && { echo "SELF-TEST FAIL: foreign-owner rule fired on a scheme-less mention of the code plane's own repo" >&2; bad=1; }
   # The trap the naive fix (dropping the scheme and grepping the substring
   # "github.com/") falls into: a host that merely CONTAINS "github.com" as a
   # tail is not github.com and must not be flagged, with or without a scheme.
-  has_foreign_repo_url "see notgithub.com/$foreign_owner/repo" \
-    && { echo "SELF-TEST FAIL: foreign-repo rule false-positived on notgithub.com (substring trap)" >&2; bad=1; }
-  has_foreign_repo_url "see https://mygithub.com/$foreign_owner/repo" \
-    && { echo "SELF-TEST FAIL: foreign-repo rule false-positived on mygithub.com (substring trap)" >&2; bad=1; }
+  has_foreign_owner_url "see notgithub.com/$foreign_owner/repo" \
+    && { echo "SELF-TEST FAIL: foreign-owner rule false-positived on notgithub.com (substring trap)" >&2; bad=1; }
+  has_foreign_owner_url "see https://mygithub.com/$foreign_owner/repo" \
+    && { echo "SELF-TEST FAIL: foreign-owner rule false-positived on mygithub.com (substring trap)" >&2; bad=1; }
   # A bare host mention with no path/owner at all is not a link to any repo,
   # foreign or otherwise, and must not be flagged.
-  has_foreign_repo_url "See github.com for more info, no link here." \
-    && { echo "SELF-TEST FAIL: foreign-repo rule fired on a bare host mention with no owner segment" >&2; bad=1; }
-
-  # The repo-level rule: the SAME owner, a different repo, is foreign. This is
-  # the case an owner-only comparison let through. Skipped under the legacy
-  # owner-wide override, which by definition allows every repo of the owner.
-  if [[ "$OWNER_ONLY" -eq 0 ]]; then
-    has_foreign_repo_url "see https://github.com/$OWNER/${code_name}-private-twin/discussions/1" \
-      || { echo "SELF-TEST FAIL: foreign-repo rule missed a different repo under the code plane's own owner" >&2; bad=1; }
-    has_foreign_repo_url "see https://github.com/$OWNER/${code_name}x" \
-      || { echo "SELF-TEST FAIL: foreign-repo rule treated a longer repo name as the code repo" >&2; bad=1; }
-    has_foreign_repo_url "see https://github.com/${OWNER^^}/${code_name^^}/pull/3" \
-      && { echo "SELF-TEST FAIL: foreign-repo rule is not case-insensitive on the code repo" >&2; bad=1; }
-    has_foreign_repo_url "see https://github.com/$OWNER/$code_name.git, and (github.com/$OWNER/$code_name)." \
-      && { echo "SELF-TEST FAIL: foreign-repo rule tripped on .git or trailing punctuation" >&2; bad=1; }
-    has_foreign_repo_url "profile: https://github.com/$OWNER" \
-      && { echo "SELF-TEST FAIL: foreign-repo rule fired on an owner-only link to the code plane's owner" >&2; bad=1; }
-    has_foreign_repo_url "profile: https://github.com/$foreign_owner" \
-      || { echo "SELF-TEST FAIL: foreign-repo rule missed an owner-only link to a foreign owner" >&2; bad=1; }
-  fi
+  has_foreign_owner_url "See github.com for more info, no link here." \
+    && { echo "SELF-TEST FAIL: foreign-owner rule fired on a bare host mention with no owner segment" >&2; bad=1; }
 
   if [[ $bad -ne 0 ]]; then
     echo "FAIL: pr-link-policy self-test failed — the matchers no longer discriminate, so their verdict on the real body means nothing" >&2
@@ -483,12 +537,11 @@ fi
 
 # Deliberately reports the LENGTH, never the content. This script must not be
 # the thing that puts a violating body into a log.
-echo "pr-link-policy: code repo '$CODE_REPO' resolved from $CODE_REPO_SOURCE, body from $BODY_SOURCE, ${#PR_BODY} chars"
+echo "pr-link-policy: owner '$OWNER' resolved from $OWNER_SOURCE, body from $BODY_SOURCE, ${#PR_BODY} chars"
 
 VIOLATIONS=0
 
-if ! has_closes_ref "$PR_BODY" && ! has_advances_ref "$PR_BODY" \
-  && ! has_run_provenance "$PR_BODY" "${PR_AUTHOR_LOGIN:-}" "${PR_AUTHOR_TYPE:-}" "${PR_HEAD_REF:-}"; then
+if ! has_closes_ref "$PR_BODY" && ! has_advances_ref "$PR_BODY" && ! has_run_provenance "$PR_BODY"; then
   echo "FAIL: the PR body carries no Discussion reference in the D#NNNN form."
   echo "      Add a line reading: Closes D#<number> — if this PR finishes the"
   echo "      Discussion (Resolves/Fixes are accepted too) — or:"
@@ -497,19 +550,21 @@ if ! has_closes_ref "$PR_BODY" && ! has_advances_ref "$PR_BODY" \
   echo "      A bare '#N' (no D) never satisfies this rule for either verb"
   echo "      class — that is a PR/Issue reference, not a Discussion one. A PR"
   echo "      that closes an Issue needs its own 'Closes #N' line in addition."
-  echo "      (A PR from the paired fulcrumaxe App on an fx/p-<uuid> branch may"
-  echo "      carry a 'Run: <uuid v4>' line instead.)"
   VIOLATIONS=$((VIOLATIONS + 1))
 fi
 
-if has_foreign_repo_url "$PR_BODY"; then
-  echo "FAIL: the PR body contains a github.com URL to a repo that is not '$CODE_REPO' or an allowed repo."
+if has_foreign_owner_url "$PR_BODY"; then
+  if [[ -n "$CODE_REPO" ]]; then
+    echo "FAIL: the PR body contains a github.com URL to a repo other than '$CODE_REPO' and the allow_repo entries."
+  else
+    echo "FAIL: the PR body contains a github.com URL whose owner is not '$OWNER'."
+  fi
   echo "      A public PR body linking a repo we don't own can publish a dead"
   echo "      link or leak the existence, shape and numbering of a private"
   echo "      twin. Cite the Discussion as a bare 'Closes D#<number>' or"
   echo "      'Refs D#<number>' instead — no URL. Offending line(s):"
   while IFS= read -r offending_line; do
-    has_foreign_repo_url "$offending_line" && printf '        %s\n' "$offending_line"
+    has_foreign_owner_url "$offending_line" && printf '        %s\n' "$offending_line"
   done <<<"$PR_BODY"
   VIOLATIONS=$((VIOLATIONS + 1))
 fi
@@ -517,10 +572,10 @@ fi
 if [[ $VIOLATIONS -gt 0 ]]; then
   echo
   echo "FAIL: $VIOLATIONS link-policy rule(s) violated. Edit the PR body and"
-  echo "      re-run this check (CI re-reads the current body on each run) — a PR body can be corrected with no residue,"
+  echo "      re-run this check — a PR body can be corrected with no residue,"
   echo "      which is why this rule is enforced here rather than on commits."
   exit 1
 fi
 
-echo "PASS: the PR body carries a bare D# Discussion reference and no foreign-repo github.com URL."
+echo "PASS: the PR body carries a bare D# Discussion reference and no foreign-owner github.com URL."
 exit 0

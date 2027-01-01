@@ -1606,7 +1606,7 @@ test("pr-gates: public pull requests only, no secrets, read-only token, body and
   assert.match(link.run, /PR_AUTHOR_LOGIN="\$\(jq -r '\.pull_request\.user\.login/);
   assert.match(link.run, /PR_HEAD_REF="\$\(jq -r '\.pull_request\.head\.ref/);
   assert.match(link.run, /PR_BODY_FILE="\$body_file" bash scripts\/ci\/pr-link-policy\.sh/);
-  assert.deepEqual(link.env, { GH_TOKEN: "${{ github.token }}", PR_NUMBER: "${{ github.event.pull_request.number }}" }, "only the token and PR number sit in env:, never the body (the runner prints that block into the log)");
+  assert.deepEqual(link.env, { GH_TOKEN: "${{ github.token }}", PR_NUMBER: "${{ github.event.pull_request.number }}", PR_BASE_SHA: "${{ github.event.pull_request.base.sha }}" }, "only the token, PR number and base commit sit in env:, never the body (the runner prints that block into the log)");
   assert.deepEqual(prGates.permissions, { contents: "read", "pull-requests": "read" });
   const deny = prGates.steps.find((s) => s.name === "Publish denylist");
   assert.deepEqual(deny.env, { BASE_REF: "${{ github.event.pull_request.base.ref }}" });
@@ -1631,7 +1631,7 @@ function runLinkPolicy(body, extra = {}) {
   writeFileSync(file, body);
   return spawnSync("bash", [path.join(repoRoot, "scripts/ci/pr-link-policy.sh")], {
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: dir, PR_BODY_FILE: file, PR_LINK_POLICY_CODE_REPO: "example-org/public-plane", PR_LINK_POLICY_ALLOW_REPOS: "", ...extra },
+    env: { PATH: process.env.PATH, HOME: dir, PR_BODY_FILE: file, PR_LINK_POLICY_CODE_REPO: "example-org/public-plane", PR_LINK_POLICY_CODE_OWNER: "example-org", PR_LINK_POLICY_ALLOW_REPOS: "", ...extra },
   });
 }
 
@@ -1742,8 +1742,16 @@ const pythonDir = (() => {
   const py = spawnSync("python3", ["-c", "import sys, os; print(os.path.dirname(sys.executable))"], { encoding: "utf8" });
   return py.status === 0 ? py.stdout.trim() : "";
 })();
+// Where the base branch has no protection the gate also asks whether the pull request edits a workflow. The stub
+// answers that for a one-file change that does not, and refuses every other call, so nothing reaches GitHub.
+function statusGhStub() {
+  const dir = mkTmp();
+  writeFileSync(path.join(dir, "gh"), `#!/usr/bin/env bash\ncase "$*" in\n  *"/pulls/1/files"*) echo "1 0 0" ;;\n  *"--json changedFiles"*) echo 1 ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
+  return dir;
+}
 function runStatusGate(runs, { disabled = false } = {}) {
   const env = {
+    STUB_DIR: statusGhStub(),
     PATH: process.env.PATH,
     HOME: process.env.HOME ?? "/nonexistent",
     LIB: statusLib,
@@ -1753,7 +1761,7 @@ function runStatusGate(runs, { disabled = false } = {}) {
     CI_STATUS_HEAD_SHA_1: "abc1234",
     CI_STATUS_OVERRIDE_1: JSON.stringify(runs),
   };
-  const r = spawnSync("bash", ["-c", '[ -z "$PY_DIR" ] || PATH="$PY_DIR:$PATH"; source "$LIB"; CI_REQUIRED_CHECKS=("check" "pr-gates"); check_ci_status 1 example/example >"$GATE_OUT" 2>&1; rc=$?; echo "rc=$rc state=$CI_STATUS_STATE"; echo "reason=$CI_STATUS_FAIL_REASON"; echo "bash=$BASH python3=$(command -v python3) PATH=$PATH"; sed "s/^/gate-output: /" "$GATE_OUT"'], { env: { ...env, GATE_OUT: path.join(tmpdir(), `ci-status-gate-${process.pid}.out`) }, encoding: "utf8" });
+  const r = spawnSync("bash", ["-c", '[ -z "$PY_DIR" ] || PATH="$PY_DIR:$PATH"; PATH="$STUB_DIR:$PATH"; source "$LIB"; CI_REQUIRED_CHECKS=("check" "pr-gates"); check_ci_status 1 example/example >"$GATE_OUT" 2>&1; rc=$?; echo "rc=$rc state=$CI_STATUS_STATE"; echo "reason=$CI_STATUS_FAIL_REASON"; echo "bash=$BASH python3=$(command -v python3) PATH=$PATH"; sed "s/^/gate-output: /" "$GATE_OUT"'], { env: { ...env, GATE_OUT: path.join(tmpdir(), `ci-status-gate-${process.pid}.out`) }, encoding: "utf8" });
   lastStatusDetail = r.stdout + r.stderr;
   const m = /rc=(\d+) state=(\S*)/.exec(r.stdout);
   assert.ok(m, `no result line: ${r.stdout} ${r.stderr}`);
@@ -1768,7 +1776,8 @@ test("merge gate: every required check green is a pass (the control)", skipUnles
 });
 
 test("merge gate: a required check that concluded skipped is not a pass", skipUnlessGate, () => {
-  const one = runStatusGate([run("check", "success"), run("pr-gates", "skipped")]);
+  // `check` is the one name this repository's config requires (ci.required_checks); the gate reads the set from there.
+  const one = runStatusGate([run("check", "skipped"), run("pr-gates", "success")]);
   assert.notEqual(one.rc, 0);
   assert.notEqual(one.state, "pass");
   const all = runStatusGate([run("check", "skipped"), run("pr-gates", "skipped")]);
@@ -1777,7 +1786,7 @@ test("merge gate: a required check that concluded skipped is not a pass", skipUn
 });
 
 test("merge gate: a required check that concluded neutral is not a pass", skipUnlessGate, () => {
-  const r = runStatusGate([run("check", "success"), run("pr-gates", "neutral")]);
+  const r = runStatusGate([run("check", "neutral"), run("pr-gates", "success")]);
   assert.notEqual(r.rc, 0);
   assert.notEqual(r.state, "pass");
 });
