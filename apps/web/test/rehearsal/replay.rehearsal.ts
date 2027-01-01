@@ -2,8 +2,9 @@
 import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { findings, loadRecording, promptHash, replay, saveRecording, secretHits,type Recording, type Step } from "./recording";
+import { createSandboxSdk } from "./sandbox";
 
 const step = (over: Partial<Step> & Pick<Step, "role" | "answer">): Step => ({
   round: 1, promptHash: "", exit: "answer", patch: "", model: "hand-written", cli: "none", ms: 0, turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...over,
@@ -70,5 +71,29 @@ describe("a recording", () => {
     expect(loadRecording(file)).toEqual(good);
     expect(good.notForPublishing).toBeUndefined();
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("the fake sandbox", () => {
+  // The product gives a start three minutes, and a recorded step takes longer: the command has to count as started while the agent is still at work.
+  it("answers the agent command at once, and gives its answer whenever the agent is done", async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = () => new Promise<string>((done) => setTimeout(() => done("done late"), 10 * 60_000));
+      const sdk = createSandboxSdk({ agent, publish: async () => "", checkoutHead: () => "" }, []);
+      const box = await sdk.create({ name: "executor-1" } as never);
+      const command = await box.runCommand({ cmd: "sh", args: ["-c", "x", "fx-agent", "/fx/prompt", "--", "claude"], detached: true } as never);
+      let out = "";
+      const read = (async () => {
+        for await (const line of command.logs()) out += line.data;
+      })();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(out).toBe("");
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await read;
+      expect(out).toContain("done late");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

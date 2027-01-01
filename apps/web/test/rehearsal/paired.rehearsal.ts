@@ -242,6 +242,29 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     expect(reviewed).toContain(why);
   });
 
+  // The product keeps the builder's sandbox for the fix round: the same sandbox asked with another prompt is another run, not the first answer again.
+  it.skipIf(RECORD)("a replayed review that asks for a change gets a second builder step, and its change is merged", async () => {
+    const review = (round: number, value: unknown) => ({ ...handStep("code-reviewer", value), round });
+    const again = (step: Recording["steps"][number], patch = step.patch) => ({ ...step, round: 2, patch });
+    const [first, second, builder, , tester] = recorded.steps as [Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number]];
+    const fix = "diff --git a/src/fixed.ts b/src/fixed.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/fixed.ts\n@@ -0,0 +1 @@\n+export const fixed = 1;\n";
+    const steps = [
+      first,
+      second,
+      builder,
+      review(1, { verdict: "needs-fix", summary: "one change wanted", issues: [{ file: "src/loaded.ts", line: 1, severity: "high", description: "say more", fix: "say more" }] }),
+      again(builder, fix),
+      review(2, { verdict: "pass", summary: "ok" }),
+      tester,
+      again(tester),
+      handStep("security-reviewer", { verdict: "pass", summary: "ok" }),
+      again(handStep("security-reviewer", { verdict: "pass", summary: "ok" })),
+    ];
+    const out = await rehearse(db, CASES.length + 4, { items: [{ ...one, text: recorded.item }], agentSteps: replay({ ...recorded, steps: steps.map((s) => ({ ...s, promptHash: "" })) }) });
+    expect(out.done, out.at).toBe(true);
+    expect(Object.keys(out.files)).toEqual(expect.arrayContaining(["src/loaded.ts", "src/fixed.ts"]));
+  });
+
   it.each(CASES.map((c, n) => ({ ...c, n })))("$name", async ({ n, scenario, happens }) => {
     const out = await rehearse(db, n, scenario);
     // One line per item, whether or not it got there.

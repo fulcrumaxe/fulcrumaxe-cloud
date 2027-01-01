@@ -21,6 +21,7 @@ export interface FakePull {
   mergedAt?: string;
   draft: boolean;
   labels: string[];
+  reviews?: Array<{ id: number; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" }>;
 }
 
 export interface FakeRepo {
@@ -31,6 +32,8 @@ export interface FakeRepo {
   dir: string;
   pulls: FakePull[];
   checks: Map<string, Array<{ name: string; conclusion: string | null }>>;
+  /** Roles of people besides the owner, by login. */
+  collaborators?: Record<string, "admin" | "maintain" | "write" | "triage" | "read">;
 }
 
 interface Request {
@@ -168,6 +171,29 @@ export function createFakeGithub(faults: { redCi: number; ciRunning?: () => bool
     }],
     ["GET", /^\/branches\/main\/protection\/required_status_checks$/, () => ok({ strict: false, contexts: ["test"], checks: [{ context: "test", app_id: 15368 }] })],
     ["GET", /^\/rules\/branches\/main$/, () => ok([])],
+    // The protection of a whole branch: only main has one, and it says the same as the required checks above.
+    ["GET", /^\/branches\/([^/]+)\/protection$/, (r, m) => {
+      const branch = decodeURIComponent(m[1]!);
+      if (!head(r, `refs/heads/${branch}`)) return { status: 404, body: { message: "Branch not found" }, headers: {} };
+      if (branch !== "main") return { status: 404, body: { message: "Branch not protected" }, headers: {} };
+      return ok({ required_status_checks: { strict: false, contexts: ["test"], checks: [{ context: "test", app_id: 15368 }] }, enforce_admins: { enabled: false } });
+    }],
+    // GitHub's older word knows no "maintain" or "triage": they read as write and read. A stranger can read a public repository and nothing of a private one.
+    ["GET", /^\/collaborators\/([^/]+)\/permission$/, (r, m) => {
+      const login = decodeURIComponent(m[1]!);
+      const role = login === r.owner ? "admin" : (r.collaborators?.[login] ?? (r.isPrivate ? "" : "read"));
+      const permission = { admin: "admin", maintain: "write", write: "write", triage: "read", read: "read", "": "none" }[role];
+      return ok({ permission, role_name: role, user: { login } });
+    }],
+    // Only an approval or a request for changes can be dismissed, and only with a message.
+    ["PUT", /^\/pulls\/(\d+)\/reviews\/(\d+)\/dismissals$/, (r, m, req) => {
+      const review = pullOf(r, m[1]!)?.reviews?.find((x) => x.id === Number(m[2]));
+      if (!review) return missing();
+      const message = (req.body as { message?: string } | undefined)?.message;
+      if (!message || (review.state !== "APPROVED" && review.state !== "CHANGES_REQUESTED")) return { status: 422, body: { message: "Validation Failed" }, headers: {} };
+      review.state = "DISMISSED";
+      return ok({ id: review.id, state: review.state });
+    }],
     ["GET", /^\/git\/commits\/([0-9a-f]{40})$/, (r, m) => {
       if (!head(r, m[1]!)) return missing();
       const [tree, parents, message] = git(r.dir, "show", "-s", "--format=%T%x00%P%x00%B", m[1]!).split("\0");

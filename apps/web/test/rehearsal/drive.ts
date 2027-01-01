@@ -284,7 +284,10 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
     const named = own.pulls.filter((p) => p.state === "open").find((p) => prompt.includes(github.head(own, p.head)!));
     return (branch ? github.head(own, branch) : null) ?? (named ? github.head(own, named.head) : null) ?? github.head(own, "main")!;
   };
-  /** Each role's runs by sandbox: with the role, the order names a recorded step. A sandbox the product asks again gets the same answer, never a second run. */
+  /**
+   * Each role's runs, by sandbox and prompt: with the role, the order names a recorded step. The same sandbox asked again with the same prompt gets the same answer,
+   * never a second run; with another prompt it is another run, as a fix round in the builder's kept sandbox is.
+   */
   const rounds = new Map<string, Map<string, Promise<string>>>();
   const working = new Set<Promise<string>>();
 
@@ -302,7 +305,8 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
           const role = branch ? "executor" : call.role;
           const seen = rounds.get(role) ?? new Map<string, Promise<string>>();
           rounds.set(role, seen);
-          const asked = seen.get(call.sandbox);
+          const run = `${call.sandbox}\n${call.promptFile}`;
+          const asked = seen.get(run);
           if (asked) return asked;
           const round = seen.size + 1;
           const answered = (async () => {
@@ -315,7 +319,7 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
             unplayed.push(error.message);
             throw error;
           });
-          seen.set(call.sandbox, answered);
+          seen.set(run, answered);
           working.add(answered);
           void answered.finally(() => working.delete(answered)).catch(() => undefined);
           return answered;

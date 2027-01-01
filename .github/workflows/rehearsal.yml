@@ -1,0 +1,58 @@
+name: Rehearsal
+
+# The pipeline rehearsal (`pnpm --filter web test:rehearsal`): real Postgres, real workflows and worker, GitHub and the sandbox faked on this machine. No model
+# is called, no secret is read, and nothing is reached but localhost. Without this nothing on GitHub runs it, so a change on main could break it unnoticed.
+#
+# A workflow of its own, not a job in ci.yml: it is not a required check, and the gates that read a CI run want every job of that run green.
+# Public repository only: the private one holds the same product code and has one runner.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: rehearsal-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  FX_FORBID_MODEL_CALLS: "1"
+
+jobs:
+  rehearsal:
+    if: vars.CI_DISABLED != 'true' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        timeout-minutes: 10
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          extra-conf: |
+            fallback = true
+
+      - name: Nix store cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+
+      - name: pnpm store cache
+        timeout-minutes: 5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+
+      - name: Run the rehearsal
+        run: nix develop .#ci --command bash -euo pipefail -c 'pnpm install --frozen-lockfile && pnpm --filter web test:rehearsal'
