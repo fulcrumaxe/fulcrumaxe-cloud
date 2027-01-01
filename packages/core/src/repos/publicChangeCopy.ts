@@ -149,7 +149,7 @@ export function publicChangeNextStep(f: { code: string; pushes: number; autoAt: 
   const press = f.pushes < 3 ? `Press Try the push again, or ${close}` : `The push has been tried three times, so ${close}`;
   if (f.autoAt !== null) return `The cloud tried once more by itself at ${f.autoAt.toISOString().slice(0, 16).replace('T', ' ')} UTC and was refused again. ${press}`;
   if (f.blocked === 'branch_changed') return `The branch has changed since the build, so the cloud does not push by itself. ${press}`;
-  if (f.pushes === 1 && !f.stacked && !f.blocked) return `The cloud tries once more by itself when the default branch of this repository holds those public changes. If this stays, ${press.charAt(0).toLowerCase()}${press.slice(1)}`;
+  if (f.pushes === 1 && !f.stacked && !f.blocked) return `The public and the private copy don't match right now. The cloud tries once more by itself as soon as the default branch of this repository holds those public changes. If this stays, ${press.charAt(0).toLowerCase()}${press.slice(1)}`;
   return press;
 }
 
