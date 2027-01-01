@@ -191,6 +191,11 @@ const CI_WAIT_MS = 120 * 60_000;
  * review of the last fix, and a review of a head that moved under the merge gate.
  */
 const MAX_REVIEW_ROUNDS = 6;
+/**
+ * Turns of the review loop that only followed the branch being brought up to date with its base, which do not count against MAX_REVIEW_ROUNDS: in a round of
+ * five items each of the other four moves the base once by merging, and one more is a push to it from outside. Past this they count, so the loop still ends.
+ */
+const MAX_BASE_UPDATE_TURNS = 5;
 /** D#6 R5b-2a: how many times one review waits out a cloud-verified pull request's quiet period (each wait is at most ten minutes) before the driver gives up. */
 const MAX_QUIET_CHECKS = 36;
 /** The fixed codes "Check the build" records when its lookup could not decide (the activity route turns them into a notice sentence). */
@@ -2394,7 +2399,12 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
   // The failed tests the last fix round was told about, as hashes: a test red again after it is named as such to the next one. Held by this run of the
   // workflow only; a run started afresh says nothing about the round before it.
   let redBefore: string[] = [];
-  for (let attempt = 0; attempt < MAX_REVIEW_ROUNDS; attempt++) {
+  // The head the last turn looked at, and whether that turn started a builder: only a turn that did not, followed by a head that is the base merged in, is free.
+  let last: { head: string; built: boolean } | null = null;
+  let baseUpdates = 0;
+  // No round is left to review what a builder would push now.
+  const lastRound = (attempt: number): boolean => attempt + 1 - baseUpdates >= MAX_REVIEW_ROUNDS;
+  for (let attempt = 0; attempt < MAX_REVIEW_ROUNDS + MAX_BASE_UPDATE_TURNS; attempt++) {
     let found = await advanceFindPrStep(ctx);
     if (!found.ok) {
       await stopped(args, "review_pr", found.reason);
@@ -2408,6 +2418,9 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       found = quiet.found;
     }
     const pr = { number: found.number, headSha: found.headSha, baseRef: found.baseRef, branch: found.branch, ...(found.outsideSpec ? { outsideSpec: found.outsideSpec } : {}) };
+    if (last !== null && !last.built && last.head !== pr.headSha && baseUpdates < MAX_BASE_UPDATE_TURNS && (await advanceOnlyBaseMergedStep(ctx, pr.baseRef, last.head, pr.headSha))) baseUpdates++;
+    if (attempt - baseUpdates >= MAX_REVIEW_ROUNDS) break;
+    last = { head: pr.headSha, built: false };
     // Started for that look: the base is merged in before anything is reviewed, so nothing is reviewed on the head that is about to go.
     if (lookPending) {
       lookPending = false;
@@ -2460,6 +2473,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     const first = await runReviewers(args, ctx, pr, roundOne, [], attempt, rereview, askDue);
     if (first.end) return first.end;
     if (first.scanDue) {
+      if (lastRound(attempt)) break;
+      last.built = true;
       askDue = false;
       const scan = await scanFixRound(args, ctx);
       if ("end" in scan) return scan.end;
@@ -2589,6 +2604,9 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       if (!failing.some((f) => f.runId === runId)) failing.unshift({ role: "acceptance-tester", runId });
       failing.push({ role: "behaviours", runId: `${runId}|${codes.join("|")}` });
     }
+    // Nothing is built, asked for or charged for a fix that could not be reviewed: a person gets the item with the findings recorded.
+    if (lastRound(attempt)) break;
+    last.built = true;
     const fixGate = await fixGatePhase(args);
     if (fixGate !== null) return fixGate;
     const fixAsk = await askFixUntilAllowed(args, ctx, pr, round.nextRound ?? round.round + 1, failing, rereview);

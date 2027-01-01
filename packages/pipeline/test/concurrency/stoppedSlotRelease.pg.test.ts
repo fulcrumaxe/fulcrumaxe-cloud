@@ -87,6 +87,32 @@ describe("a stopped pull request releases its build slot", () => {
     expect(await canStart(a, r)).toBe(false);
   });
 
+  it("a review that used up its rounds frees the slot, and of two builds waiting for it only one starts", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const stopped = await item(a, r, "changes_requested");
+    await fact(a, stopped, "review_started", null);
+    await fact(a, stopped, "stopped", "review_rounds_used");
+    const waiting = [await item(a, r, "spec_ready"), await item(a, r, "spec_ready")];
+    const got = await Promise.all(waiting.map((id) => claim(a, id)));
+    expect(got.filter((g) => g.granted)).toHaveLength(1);
+  });
+
+  it("a later press on that item takes a slot again: nothing waits for it to restart, and no further build starts beside the two", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const stopped = await item(a, r, "changes_requested");
+    await fact(a, stopped, "stopped", "review_rounds_used");
+    const running = await item(a, r, "spec_ready");
+    expect((await claim(a, running)).granted).toBe(true);
+    // The press starts the reviewers, which is a later fact: the item counts again.
+    await fact(a, stopped, "review_started", null);
+    expect(await claim(a, await item(a, r, "spec_ready"))).toEqual({ granted: false, reason: "waiting_for_build_slot_repo" });
+    // The running build finishes and the resumed item is the one that holds the slot.
+    await h.admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [running]);
+    expect(await canStart(a, r)).toBe(false);
+  });
+
   it("only a stop that needs a person releases: other codes, other kinds and other stages keep the slot", async () => {
     const cases: Array<[string, string, string | null, boolean]> = [
       ["pr_opened", "stopped", "reviewer_environment", true],
