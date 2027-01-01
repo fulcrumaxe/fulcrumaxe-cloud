@@ -404,6 +404,20 @@ export function createPlanePushApi(deps: PlanePushApiDeps) {
       });
     },
 
+    /** The head commits of the closed pull requests (merged or not) whose head is this branch of this repository, newest first. */
+    async closedPullRequestHeads(input: { codeRepo: string; branch: string; token: string }): Promise<string[]> {
+      const { owner, name } = split(input.codeRepo);
+      if (!BRANCH.test(input.branch) || input.branch.includes("..")) throw new PlanePushApiError("public_unavailable");
+      const res = await call("GET", `/repos/${owner}/${name}/pulls?state=closed&per_page=100&head=${encodeURIComponent(`${owner}:${input.branch}`)}`, input.token);
+      if (res.status >= 500 || res.status === 429) throw new PlanePushApiError("public_unavailable", true);
+      if (res.status !== 200 || !Array.isArray(res.body)) throw new PlanePushApiError("public_unavailable");
+      return res.body.flatMap((p: unknown) => {
+        const head = p !== null && typeof p === "object" ? (p as { head?: { ref?: unknown; sha?: unknown; repo?: { full_name?: unknown } | null } }).head : undefined;
+        const here = typeof head?.repo?.full_name === "string" && head.repo.full_name.toLowerCase() === input.codeRepo.toLowerCase();
+        return here && head.ref === input.branch && typeof head.sha === "string" ? [head.sha] : [];
+      });
+    },
+
     /**
      * D#6 ONE-CI-PER-ITEM: puts `ci:full` on a pull request the platform just opened, so the public CI's first run already reads it. Idempotent and respectful of a person: when the pull request's
      * issue events already hold ANY event of that label (ours earlier, or a person taking it off), nothing is added. The one write is `POST /issues/{n}/labels` with exactly `{ labels: ["ci:full"] }`.

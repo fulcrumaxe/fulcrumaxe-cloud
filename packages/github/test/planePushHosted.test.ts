@@ -200,6 +200,18 @@ describe("findOpenPullRequest (D#6 PLANE-PUSH-REVERIFY-BOUND)", () => {
     expect(t.trail().at(-1)).toBe("DELETE /installation/token ghs_hosted1");
   });
 
+  it("says whether a closed pull request had this branch as its head, at a given commit or at any", async () => {
+    const closed = [listed({ state: "closed" }), listed({ state: "closed", head: { ref: BRANCH, sha: "c".repeat(40), repo: { full_name: "evil/widgets" } } })];
+    const t = await setup({ list: closed });
+    const has = (headSha?: string) => t.hosted.hasClosedPullRequest({ accountId: ACCOUNT, codeRepo: "acme/widgets", branch: BRANCH, ...(headSha ? { headSha } : {}) });
+    await expect(has()).resolves.toBe(true);
+    await expect(has(HEAD)).resolves.toBe(true);
+    await expect(has("c".repeat(40))).resolves.toBe(false); // only a fork's pull request has that commit
+    const read = t.server.seen.find((x) => x.method === "GET" && x.path === "/repos/acme/widgets/pulls")!;
+    expect(read.query).toContain("state=closed");
+    await expect((await setup({ list: [] })).hosted.hasClosedPullRequest({ accountId: ACCOUNT, codeRepo: "acme/widgets", branch: BRANCH })).resolves.toBe(false);
+  });
+
   it.each([
     ["no pull request is open", []],
     ["two pull requests are open on the branch", [listed(), listed({ number: 10, html_url: "https://github.com/acme/widgets/pull/10" })]],

@@ -1,6 +1,7 @@
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { Pool, PoolClient } from "pg";
 import { PUBLISH_ATTEMPT_LIMIT } from "@fx/core/src/repos/planePushRecord.js";
+import { readTransientDue } from "@fx/core/src/repos/publishTransient.js";
 import { REFUSED_UPDATE_SQL, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT } from "@fx/core/src/repos/refusedUpdate.js";
 import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
@@ -77,6 +78,7 @@ export async function refusedPublishItems(pool: Pool, input: { accountId: string
     ...(await c.query<{ id: string }>(`SELECT w.id ${UPDATE_CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY ru.finished_at, w.id LIMIT $7`, [...updateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
     ...(await pairedDueParts(c, input.accountId, input.repoId)),
     ...(await pairedOverlapped(c, input.accountId, input.repoId)),
+    ...(await readTransientDue(c, input.accountId, { repoId: input.repoId }, WAKE_LIST_LIMIT)),
   ]);
   return [...new Set(rows.map((r) => r.id))].slice(0, WAKE_LIST_LIMIT);
 }
@@ -109,7 +111,7 @@ export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerP
   return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) => {
     const first = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows;
     const updates = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${UPDATE_CANDIDATE_SQL}`, updateArgs(accountId))).rows;
-    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId)), ...(await pairedOverlapped(c, accountId))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
+    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId)), ...(await pairedOverlapped(c, accountId)), ...(await readTransientDue(c, accountId, {}, WAKE_LIST_LIMIT))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
   });
 }
 

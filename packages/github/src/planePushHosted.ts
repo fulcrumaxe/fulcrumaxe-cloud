@@ -44,6 +44,8 @@ export interface HostedPlanePush {
    * fork), head ref `branch`, head sha `headSha`, base `main`, and an address in the paired repository. Anything else (none, two, a fork, another base or head) is null. One read of the list.
    */
   findOpenPullRequest(input: { accountId: string; codeRepo: string; branch: string; headSha: string; ghRepoId?: number }): Promise<{ number: number; url: string } | null>;
+  /** Whether a closed pull request (merged or not) of this repository had `branch` as its head, at `headSha` when given. */
+  hasClosedPullRequest(input: { accountId: string; codeRepo: string; branch: string; headSha?: string }): Promise<boolean>;
   /** D#6 REPUBLISH-CLOSED-PR: the pull request's live state (`unknown` for no such pull request); an unreadable answer throws. Sibling of `verifyPullRequest`, which keeps returning null for everything but an open match. */
   pullRequestState(input: { accountId: string; codeRepo: string; number: number }): Promise<"open" | "closed" | "merged" | "unknown">;
   /** D#6 STACK-THREE-DEEP: a public pull request's state, merge bit, base branch and the repository's default branch, and a merged one's merge commit and number of commits; null for no such pull request. An unreadable answer throws. */
@@ -176,6 +178,9 @@ export function createHostedPlanePush(api: PlanePushApi, deps: { now?: () => num
         },
         ghRepoId,
       ),
+
+    hasClosedPullRequest: ({ accountId, codeRepo, branch, headSha }) =>
+      withFreshToken(accountId, codeRepo, async (token) => (await retryTransientRead(() => api.closedPullRequestHeads({ codeRepo, branch, token }))).some((sha) => headSha === undefined || sha === headSha)),
 
     verifyPullRequest: ({ accountId, codeRepo, branch, number }) =>
       withFreshToken(accountId, codeRepo, async (token) => {

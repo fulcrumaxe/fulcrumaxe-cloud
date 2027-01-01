@@ -6,6 +6,7 @@ import { RESTACK_CURES, mayPushRefusedUpdate, readBaseFixDue, readHeldHead, read
 import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
 import { readHeldRestackSentence } from '../work-items/restackHold.js';
 import { readUpdateWakeCheck, readWakeCheck } from './publishWakeCheck.js';
+import { readTransientSentence } from './publishTransient.js';
 import { REPUBLISH_BRANCH_CHANGED, REPUBLISH_BRANCH_CHANGED_SENTENCE, REPUBLISH_NO_RECORD_SENTENCE } from '../work-items/baseSync.js';
 import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, refusedUpdateSentence, type PublicChangeState } from './publicChangeCopy.js';
 
@@ -191,12 +192,14 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
   }
   // A first publish held for a person names the commit the press will send, also after a press that was refused for something else.
   const heldCommit = push.state === 'refused' ? heldCommitSentence(await readHeldHead(client, accountId, workItemId)) : '';
+  // GitHub not answering is retried by the platform (publishTransient.ts): the card says so, or that it has stopped.
+  const retrying = push.state === 'refused' || push.state === 'pushed_pr_not_opened' ? await readTransientSentence(client as PoolClient, accountId, workItemId) : '';
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
     sentence: heldUpdateSentence(facts) ?? notThere ?? (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
       ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
-      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts) + heldCommit),
+      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts), retrying].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts) + heldCommit),
     repo: push.codeRepo,
     branch: push.branch,
     pr_number: push.prNumber,

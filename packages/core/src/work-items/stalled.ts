@@ -23,6 +23,7 @@ import { REVIEW_INCOMPLETE } from './reviewNote.js';
 import { JOB_FAILED_CODES, RESPEC_JOB_FAILED_CODE, jobFailuresSpentSql } from './jobFailed.js';
 import { readWakeCheck } from '../repos/publishWakeCheck.js';
 import { NEWER_MAIN_REFUSALS } from '../repos/publicChangeCopy.js';
+import { readTransientOutlook, type PushOutlook } from '../repos/publishTransient.js';
 
 /**
  * Stalled items: an item whose stage expects the pipeline to carry on by itself, but whose workflow has ended (or is parked) with no run live, no question
@@ -253,7 +254,15 @@ export const PRIVATE_BEHIND_WAIT_MS = 2 * 60 * 60_000;
 export const PRIVATE_BEHIND_SENTENCE = "The private repository doesn't have the last merged change yet, so this change has not been published. Bring the private repository up to date with the public one; the cloud then publishes it by itself.";
 export const MAIN_MOVED_SENTENCE = 'The public repository moved on, so this change has not been published, and the cloud will not publish it by itself. Open the card to see what to do.';
 
+export const PUBLISH_STOPPED_SENTENCE = 'This change has not been published, and the cloud has stopped trying by itself. Open the card to see why, then press Try the push again.';
+export const PUBLISH_APPROVE_STALLED_SENTENCE = 'This change has not been published: a person has to approve it again first. Open the card to see why.';
+export const PUBLISH_BRANCH_STALLED_SENTENCE = 'This change has not been published: someone else changed its branch. Open the card to see what to do.';
+export const PUBLISH_CLOSED_STALLED_SENTENCE = 'The pull request for this change was closed, and the cloud will not open another by itself. Open the card to see what to do.';
+export const OPEN_STOPPED_SENTENCE ='The change is pushed but its public pull request is not open, and the cloud has stopped trying by itself. Open the card, then press Open the pull request again.';
+
 export interface StallFacts {
+  /** The item's publish that GitHub did not answer (publishTransient.ts): whether the platform still tries by itself, and since when it has stood. */
+  publishRetry?: PushOutlook | null;
   /** The item's first public push was refused for a public main that had moved on: when, and whether the cloud can still push it by itself (`readWakeCheck`). */
   mainRefused?: { at: Date; selfPush: boolean } | null;
   stage: string;
@@ -339,6 +348,12 @@ export function classifyStall(f: StallFacts): Stall | null {
   if (!STALL_STAGES.includes(f.stage) && !(jobFailed && Object.hasOwn(JOB_FAILED_LABELS, f.stage))) return null;
   if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
   if (f.splitHold !== undefined && f.splitHold !== null) return { code: 'stopped', why: SPLIT_HOLD_WORDS[f.splitHold.kind](f.splitHold.part), since: f.splitHold.since };
+  if (f.publishRetry && !f.publishRetry.goesOn) {
+    const held = f.publishRetry.stop;
+    const why = held === 'approval' ? PUBLISH_APPROVE_STALLED_SENTENCE : held === 'branch_changed' ? PUBLISH_BRANCH_STALLED_SENTENCE : held === 'closed_pr' ? PUBLISH_CLOSED_STALLED_SENTENCE
+      : f.publishRetry.state === 'refused' ? PUBLISH_STOPPED_SENTENCE : OPEN_STOPPED_SENTENCE;
+    return { code: 'refused', why, since: f.publishRetry.at };
+  }
   const last = f.last;
   const sentenceFor = (code: string | null, fallback: string, reasons: readonly string[] = []): string => {
     if (code === 'ci_wait_timeout') return ciWaitTimeoutWords(reasons, STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
@@ -395,6 +410,8 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (personHead !== undefined) {
       return { code: 'gate_not_ready', why: `The merge check stopped for a person: ${PERSON_HEAD_WORDS[personHead]}. A person has to merge${f.judgedPr !== undefined ? ' public pull request #' + String(f.judgedPr) : ' it'} on GitHub.`, since: last.at };
     }
+    // A publish the platform is still trying by itself is a wait, not yet a person's.
+    if (f.publishRetry?.goesOn === true && transient.includes('public_pr_not_open')) return null;
     // No public pull request because the first push was refused for a public main that had moved on: a wait while the cloud can still push by itself, then the true reason.
     if (f.mainRefused && transient.includes('public_pr_not_open')) {
       const { at, selfPush } = f.mainRefused;
@@ -583,7 +600,8 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
       const wake = await readWakeCheck(client, accountId, p.id, p.push_id);
       mainRefused.set(p.id, { at: p.at, selfPush: wake.ok && wake.note === null });
     }
-    return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null, main_refused: mainRefused.get(r.id) ?? null }));
+    const publish = await readTransientOutlook(client, accountId, res.rows.map((r) => r.id));
+    return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null, main_refused: mainRefused.get(r.id) ?? null, publish_retry: publish.get(r.id) ?? null }));
   });
   const found: (StalledItem & { jobFailed: boolean })[] = [];
   for (const r of rows) {
@@ -591,7 +609,8 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
     // A held split item is never built itself; for a fixed install cause the reviewers would end the same way again; with no issue number behind it the card offers no start.
     // After a failed job the card must really offer the start: it wants an internal item with a repository, and a part that already has a run is not started a second time from Triaged.
     const cardRefuses = failedJob && (r.provenance !== 'internal' || r.repo_id === null || (r.child && r.stage === 'triaged' && r.has_run));
-    const button = r.split_hold !== null || !r.has_issue || cardRefuses || (failedJob && r.last_code === RESPEC_JOB_FAILED_CODE) || fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null
+    // A publish the platform gave up on is pressed on the card, not with the stage's start.
+    const button = r.publish_retry?.goesOn === false || r.split_hold !== null || !r.has_issue || cardRefuses || (failedJob && r.last_code === RESPEC_JOB_FAILED_CODE) || fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null
       ? null
       : stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, child: r.child, jobFailed: failedJob, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) });
     const stall = classifyStall({
@@ -614,6 +633,7 @@ async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Pr
       queued: r.queued,
       ...(r.public_pr !== null ? { judgedPr: r.public_pr } : {}),
       mainRefused: r.main_refused,
+      publishRetry: r.publish_retry,
     });
     if (stall === null) continue;
     found.push({

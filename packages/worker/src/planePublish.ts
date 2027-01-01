@@ -10,6 +10,7 @@ import { PUBLISH_ATTEMPT_LIMIT, PROOF_HELD_EVENT, hasPushAttemptLeft, isDetermin
 import { proveHead, type Unproven } from "./publishProof.js";
 import { BASE_SYNCED, REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD, REPUBLISH_PARTS_NOT_SHOWN, REPLACE_ROUND_CODES,REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
+import { readPublishStop, readTransientDue, TRANSIENT_PUBLISH_CODES, TRANSIENT_RETRY_EVENT, TRANSIENT_STOP_EVENT } from "@fx/core/src/repos/publishTransient.js";
 import { readLookDue, readMergedParts, readNamedParts, readPublishedWithParts, recordPartsContained} from "@fx/core/src/work-items/partContext.js";
 import { readUpdateWakeCheck, readWakeCheck, WAKE_NOTE_EVENT, type WakeNote } from "@fx/core/src/repos/publishWakeCheck.js";
 import { resumeAfterRefusedUpdate, UPDATE_WAKE_EVENT } from "@fx/core/src/repos/refusedUpdate.js";
@@ -78,6 +79,8 @@ export interface PlanePublishDeps {
     verifyPullRequest(input: { accountId: string; codeRepo: string; branch: string; number: number }): Promise<{ url: string } | null>;
     /** D#6 PLANE-PUSH-REVERIFY-BOUND: the one open pull request that is exactly the pushed head, if there is one. Read before "open the pull request again" opens one, so a pull request that already exists is adopted, not duplicated. Absent: opens as before. */
     findOpenPullRequest?(input: { accountId: string; codeRepo: string; branch: string; headSha: string }): Promise<{ number: number; url: string } | null>;
+    /** Whether a pull request from this branch (at this head, when given) is closed. Read before an automatic try. Absent: none is known. A throw means GitHub could not be asked. */
+    hasClosedPullRequest?(input: { accountId: string; codeRepo: string; branch: string; headSha?: string }): Promise<boolean>;
     /** D#6 REPUBLISH-CLOSED-PR: the public pull request's live state, read before a republish pushes. Absent, unreadable or `unknown`: the republish stops with the failed code (fail closed). A throw means GitHub could not be asked. */
     pullRequestState?(input: { accountId: string; codeRepo: string; number: number }): Promise<"open" | "closed" | "merged" | "unknown">;
     /** D#598 P1f-5c: opens the pull request on the paired repo's already-pushed branch (base `main`), with a fresh token it revokes before it returns. No git. Throws an error with `code` `pr_failed` or `public_unavailable`. */
@@ -412,8 +415,8 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
       await insertAgentRun(deps.pool, {
         id: randomUUID(), accountId, workItemId: facts.workItemId, parentRunId: facts.runId, role: PLANE_PUBLISH_ROLE, runtime: "production", dispatchRepoId: facts.repo.id,
         inCreateTransaction: async (client, runId) => {
-          const { rows: locked } = await client.query<{ state: string; managed: boolean }>(
-            "SELECT state, managed_by_person_at IS NOT NULL AS managed FROM plane_pushes WHERE account_id = $1 AND id = $2 FOR UPDATE",
+          const { rows: locked } = await client.query<{ state: string; code: string | null; managed: boolean }>(
+            "SELECT state, code, managed_by_person_at IS NOT NULL AS managed FROM plane_pushes WHERE account_id = $1 AND id = $2 FOR UPDATE",
             [accountId, facts.pushId],
           );
           // The facts above were read before this lock: a person may have taken the branch over, or the row moved on, since. Act only on what is true now.
@@ -422,6 +425,8 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
           if (!now || now.managed || !stateOk) throw new PushRowChanged();
           // Nobody asked for an automatic push: the item may have been closed or stopped, or a run started, since it was chosen.
           if ((mode === "recover" || mode === "auto" || mode === "wake") && !(await mayActUnasked(client, accountId, facts.workItemId, runId))) throw new PushRowChanged();
+          // A try after an outage: the stop check again, under the lock.
+          if (mode === "auto" && TRANSIENT_PUBLISH_CODES.includes(now.code ?? "") && (await readPublishStop(client, accountId, facts.workItemId)) !== null) throw new PushRowChanged();
           // The wake's whole check again, under the lock: the repository may have been switched or the surface turned off while this was being prepared.
           if (mode === "wake" && !(await readWakeCheck(client, accountId, facts.workItemId, facts.pushId, deps.pipelineOn)).ok) throw new PushRowChanged();
           // Numbered per kind, like the runner path (migration 0882): past the highest PUSH number, so a PR-open retry never uses one up.
@@ -1368,11 +1373,73 @@ async function overlapUpdate(deps: PlanePublishDeps, accountId: string, workItem
  * refused, or only the platform's own merges of the default branch lie on top of it; and GitHub shows both main branches now agreeing on every file the change
  * touches. Only then is the branch brought up to date and exactly that commit pushed. No model run.
  */
+/**
+ * Whether a pull request from this branch (and head, where one is known) was already closed: then an automatic try would open a second one for a change somebody
+ * turned away. Recorded, so the card says it. A GitHub that cannot be asked also stops this try, without the record.
+ */
+async function closedAlready(deps: PlanePublishDeps, accountId: string, on: { workItemId: string; runId: string; pushId: string; codeRepo: string }, branch: string, headSha?: string): Promise<boolean> {
+  try {
+    if (!(await deps.hosted.hasClosedPullRequest?.({ accountId, codeRepo: on.codeRepo, branch, ...(headSha ? { headSha } : {}) }))) return false;
+  } catch {
+    // fx-swallow-ok: GitHub could not be asked; nothing is opened and the next try asks again
+    return true;
+  }
+  await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, on.runId, TRANSIENT_STOP_EVENT, { push: on.pushId, why: "closed_pr" }));
+  return true;
+}
+
+/**
+ * The next automatic try of a publish GitHub did not answer (publishTransient.ts), when it is due. The try is counted before it is made, so a try that dies is
+ * counted too. No model run: a pushed branch gets its pull request opened, or the same commit is pushed, on the same record. A push that never had an attempt is
+ * proven the way the first publish proves it; one that had is sent only where the branch still holds the refused commit or the platform's own merges on it.
+ */
+async function transientRetry(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<PublishResult> {
+  const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
+  const { workItemId } = facts;
+  const opening = facts.state === "pushed_pr_not_opened";
+  if (!opening && (!facts.sandboxSide || !mayRetryPublish(facts))) return no("not_retryable");
+  const due = await withTenant(deps.pool, accountId, async (c) => (await mayActUnasked(c, accountId, workItemId, null)) && (await readTransientDue(c, accountId, { workItemId })).length > 0);
+  if (!due || (deps.pipelineOn && !(await deps.pipelineOn(accountId)))) return no("not_retryable");
+  // One publish at a time for a repository: a try that cannot start is not counted.
+  const { rows: live } = await withTenant(deps.pool, accountId, (c) =>
+    c.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = $2 AND dispatch_repo_id = $3 AND status IN ('pending', 'running') LIMIT 1", [accountId, PLANE_PUBLISH_ROLE, facts.repo.id]),
+  );
+  if (live.length > 0) return no("busy");
+  await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, TRANSIENT_RETRY_EVENT, { push: facts.pushId }));
+  console.info(JSON.stringify({ event: "plane.transient_publish_retry", work_item_id: workItemId, code: facts.code }));
+  if (opening) {
+    const opened = await openPublicPullRequest(deps, accountId, workItemId, true);
+    if (opened.kind !== "opened") return opened.kind === "refused" ? { kind: "refused", code: opened.code, attemptNo: opened.attemptNo } : no("not_retryable");
+    return askGateAbout(deps, accountId, workItemId, { kind: "published", state: "pr_opened", attemptNo: opened.attemptNo });
+  }
+  const resolved = await resolveIdentity(deps.pool, accountId, workItemId, "observe");
+  if (!resolved.ok) return no("not_retryable");
+  // A push that died may have opened its pull request first; one that somebody closed since is not opened again.
+  // The public repository is asked, so by the public branch's name.
+  if (await closedAlready(deps, accountId, facts, facts.branch)) return no("not_retryable");
+  let head: string | null;
+  if (facts.pushAttempts > 0) head = await unpressedHead(deps, accountId, facts);
+  else {
+    try {
+      head = await deps.privateHead({ repo: facts.repo, branch: resolved.identity.branch });
+      if (head !== null && (await unproven(deps, accountId, facts, resolved.identity.branch, head)) !== null) {
+        await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, TRANSIENT_STOP_EVENT, { push: facts.pushId, why: "branch_changed" }));
+        head = null;
+      }
+    } catch {
+      // fx-swallow-ok: GitHub could not be asked; nothing is sent, and the next try is later
+      head = null;
+    }
+  }
+  return head === null ? no("not_retryable") : attempt(deps, accountId, { workItemId }, "auto", head);
+}
+
 async function wakeRetry(deps: PlanePublishDeps, accountId: string, workItemId: string): Promise<PublishResult> {
   const no = (why: "not_retryable" | "busy"): PublishResult => ({ kind: "skipped", why });
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
   // A part's owed look first: it takes private main in too, so its one review answers both.
   if (facts !== null && facts.sandboxSide && facts.state === "pr_opened") return (await lookUpdate(deps, accountId, workItemId, facts)) ?? (await overlapUpdate(deps, accountId, workItemId, facts)) ?? wakeUpdate(deps, accountId, workItemId, facts);
+  if (facts !== null && (facts.state === "pushed_pr_not_opened" || (facts.state === "refused" && TRANSIENT_PUBLISH_CODES.includes(facts.code ?? "")))) return transientRetry(deps, accountId, facts);
   if (!facts || !facts.sandboxSide || !deps.mainHoldsChange || !deps.fixHeads || !WAKE_RETRY_CODES.includes(facts.code ?? "")) return no("not_retryable");
   if (!mayRetryPublish(facts) || facts.pairing === null || facts.baseSha === null) return no("not_retryable");
   const check = () => withTenant(deps.pool, accountId, async (c) => ((await mayActUnasked(c, accountId, workItemId, null)) ? readWakeCheck(c, accountId, workItemId, facts.pushId, deps.pipelineOn) : null));
@@ -1550,7 +1617,8 @@ async function noteFooterSkipped(pool: Pool, accountId: string, runId: string, f
   await withTenant(pool, accountId, (c) => insertRunEvent(c, accountId, runId, PR_FOOTER_SKIPPED, { reason }));
 }
 
-async function openPublicPullRequest(deps: PlanePublishDeps, accountId: string, workItemId: string): Promise<OpenPublicResult> {
+/** `unasked`: nobody pressed, so the shared stop check is asked again under the lock, and a pull request somebody closed is not opened anew. */
+async function openPublicPullRequest(deps: PlanePublishDeps, accountId: string, workItemId: string, unasked = false): Promise<OpenPublicResult> {
   const { rows } = await withTenant(deps.pool, accountId, (c) =>
     c.query<{ id: string; code_repo: string; branch: string; state: PlanePushState; head_sha: string | null; tip_sha: string | null; source_head: string | null; managed: boolean; scope_refused: boolean; title: string; run_id: string | null; pairing_repo: string | null; pr_footer: string | null }>(
       `SELECT p.id, p.code_repo, p.branch, p.state, p.head_sha, p.tip_sha, p.source_head, p.managed_by_person_at IS NOT NULL AS managed, ${SCOPE_REFUSED_BRANCH_SQL} AS scope_refused, COALESCE(w.title, '') AS title,
@@ -1576,14 +1644,20 @@ async function openPublicPullRequest(deps: PlanePublishDeps, accountId: string, 
   const build: TextIdentity = found.ok ? found.identity : { issueNumber: null, isChild: false };
   if (childTextRefused(p.title, p.run_id, p.pr_footer, build)) return { kind: "refused", code: CHILD_BODY_CLOSING_CODE, attemptNo: null };
 
+  if (unasked && (await closedAlready(deps, accountId, { workItemId, runId: p.run_id, pushId: p.id, codeRepo: p.code_repo }, p.branch, p.head_sha))) return { kind: "skipped", why: "not_retryable" };
   const attemptId = randomUUID();
   const attemptNo = await withTenant(deps.pool, accountId, async (c) => {
     await c.query("SELECT 1 FROM plane_pushes WHERE account_id = $1 AND id = $2 FOR UPDATE", [accountId, p.id]);
+    if (unasked) {
+      const { rows: now } = await c.query<{ state: string; managed: boolean }>("SELECT state, managed_by_person_at IS NOT NULL AS managed FROM plane_pushes WHERE account_id = $1 AND id = $2", [accountId, p.id]);
+      if (now[0]?.state !== "pushed_pr_not_opened" || now[0].managed || !(await mayActUnasked(c, accountId, workItemId, null)) || (await readPublishStop(c, accountId, workItemId)) !== null) return null;
+    }
     // Numbered per kind (migration 0882): a PR-open retry counts its own, and never takes a number a push attempt may use.
     const { rows: n } = await c.query<{ n: number }>("SELECT COALESCE(max(attempt_no), 0)::int + 1 AS n FROM plane_push_attempts WHERE account_id = $1 AND plane_push_id = $2 AND kind = 'pr_open'", [accountId, p.id]);
     await c.query("INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) VALUES ($1, $2, $3, NULL, 'hosted', 'pr_open', $4)", [attemptId, accountId, p.id, n[0]!.n]);
     return n[0]!.n;
   });
+  if (attemptNo === null) return { kind: "skipped", why: "not_retryable" };
   const end = async (outcome: string, record?: VerifiedOutcome, after?: (c: PoolClient) => Promise<void>): Promise<void> =>
     withTenant(deps.pool, accountId, async (c) => {
       if (record) await recordVerifiedOutcome(c, { accountId, id: p.id, outcome: record });

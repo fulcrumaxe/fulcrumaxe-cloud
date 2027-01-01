@@ -24,6 +24,8 @@ import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.j
 import { reaskMergeGate } from "../src/gateReask.js";
 import { resumeAfterRefusedUpdate } from "@fx/core/src/repos/refusedUpdate.js";
 import { pressAsShown } from "./pressAsShown.js";
+import { PUBLISH_BRANCH_CHANGED_SENTENCE, PUBLISH_CLOSED_PR_SENTENCE, PUBLISH_GAVE_UP_SENTENCE, PUBLISH_NEEDS_APPROVAL_SENTENCE, PUBLISH_RETRYING_SENTENCE } from "@fx/core/src/repos/publishTransient.js";
+import { listStalledItems, PUBLISH_APPROVE_STALLED_SENTENCE, PUBLISH_STOPPED_SENTENCE } from "@fx/core/src/work-items/stalled.js";
 import { readRetryCommit } from "@fx/core/src/repos/planePushRecord.js";
 import { createRunPullRequestPort } from "@fx/runner-cloud";
 import { createRefusedPublishScan, refusedPublishItems, WAKE_WINDOW_DAYS } from "../src/publishWake.js";
@@ -440,6 +442,228 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     commit(priv, "main", { [GEN]: gen("one", "OTHER") });
     expect(await retry()).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
     expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM", "OTHER"));
+  });
+
+  describe("a first publish refused because GitHub could not be asked", () => {
+    const down = async () => Promise.reject(new Error("502 from GitHub"));
+    // The change was approved by a person who is an owner, and the item is in review: without that nothing is published by itself.
+    beforeEach(async () => {
+      await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [A.workItemId]);
+      await admin.query(
+        `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+         VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+        [randomUUID(), A.accountId, A.workItemId, `session:${A.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: A.workItemId, advance: "started" })],
+      );
+    });
+    const due = () => refusedPublishItems(writerPool, { accountId: A.accountId, repoId: A.repoId });
+    const wake = () => worker().autoRetryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+    const card = () => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!.sentence);
+    const stalled = async () => (await listStalledItems({ pool: appPool, principal: { accountId: A.accountId, userId: A.userId } }, { limit: 100 })).items.find((i) => i.workItemId === A.workItemId);
+    /** A day goes by for the refusal and every try so far. The row's clock trigger would write "now" back, so it is off for the update. */
+    const later = async () => {
+      await admin.query("ALTER TABLE plane_pushes DISABLE TRIGGER plane_pushes_clock");
+      try {
+        await admin.query("UPDATE plane_pushes SET updated_at = updated_at - interval '1 day' WHERE work_item_id = $1", [A.workItemId]);
+        await admin.query("UPDATE run_events SET created_at = created_at - interval '1 day' WHERE account_id = $1 AND kind = 'plane.transient_retry'", [A.accountId]);
+      } finally {
+        await admin.query("ALTER TABLE plane_pushes ENABLE TRIGGER plane_pushes_clock");
+      }
+    };
+    const tries = async () => (await admin.query<{ n: number }>("SELECT count(*)::int AS n FROM run_events WHERE account_id = $1 AND kind = 'plane.transient_retry'", [A.accountId])).rows[0]!.n;
+
+    it.each([
+      ["before anything starts", { networkPolicy: down } satisfies Partial<PlanePublishDeps>],
+      ["reading the private branch", { privateHead: down } satisfies Partial<PlanePublishDeps>],
+    ])("%s: once GitHub answers again the change is published with nobody pressing, as one pull request", async (_label, broken) => {
+      const build = await built();
+      expect((await worker(broken).settlePairedBuild({ accountId: A.accountId, executorRunId: build })).publish).toMatchObject({ kind: "refused", code: "public_unavailable" });
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "public_unavailable" });
+      expect(await card()).toContain(PUBLISH_RETRYING_SENTENCE.slice(2));
+      expect(await due()).toEqual([]); // not at once: the first gap has not passed
+      await later();
+      expect(await due()).toEqual([A.workItemId]);
+      expect(await wake()).toMatchObject({ kind: "published", state: "pr_opened" });
+      expect((await attempts()).filter((a) => a === "push:pr_opened")).toHaveLength(1);
+      expect(await tries()).toBe(1);
+      await later();
+      expect(await due()).toEqual([]);
+    });
+
+    it("stops trying after about a day, and a second look inside a gap starts nothing", async () => {
+      const build = await built();
+      await worker({ networkPolicy: down }).settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      for (let i = 1; i <= 6; i++) {
+        await later();
+        await worker({ networkPolicy: down }).autoRetryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+        await worker({ networkPolicy: down }).autoRetryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+        expect(await tries()).toBe(i);
+      }
+      await later();
+      expect(await due()).toEqual([]);
+      expect(await wake()).toMatchObject({ kind: "skipped" });
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "public_unavailable" });
+      expect(await attempts()).toEqual([]);
+      // The card and the stalled list both say it has stopped, and what to press.
+      expect(await card()).toContain(PUBLISH_GAVE_UP_SENTENCE.slice(2));
+      await admin.query("UPDATE work_items SET stage = 'review_passed', gh_number = 7 WHERE id = $1", [A.workItemId]);
+      expect(await stalled()).toMatchObject({ code: "refused", why: PUBLISH_STOPPED_SENTENCE, actionLabel: null });
+    });
+
+    it("a pushed branch whose pull request could not be opened gets it opened later, as one pull request", async () => {
+      const build = await built();
+      proxy.failNextPull(502);
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      expect(await planeRow()).toMatchObject({ state: "pushed_pr_not_opened" });
+      await later();
+      expect(await due()).toEqual([A.workItemId]);
+      expect(await wake()).toMatchObject({ kind: "published", state: "pr_opened" });
+      expect(await planeRow()).toMatchObject({ state: "pr_opened" });
+      expect((await attempts()).filter((a) => a.startsWith("push:"))).toHaveLength(1);
+    });
+
+    const demote = () => admin.query("UPDATE account_members SET role = 'member' WHERE account_id = $1 AND user_id = $2", [A.accountId, A.userId]);
+    const newerSpec = () => admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 99, 'new', encode(sha256(convert_to('new', 'UTF8')), 'hex'), 'agent')", [A.accountId, A.workItemId]);
+
+    it.each([
+      ["whose approver is no longer owner or admin", demote],
+      ["with a newer Spec than the one built", newerSpec],
+    ])("a change %s is not published by itself, and says a person has to approve again", async (_label, change) => {
+      const build = await built();
+      await worker({ networkPolicy: down }).settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      await change();
+      await later();
+      expect(await due()).toEqual([]);
+      expect(await wake()).toMatchObject({ kind: "skipped" });
+      expect(await attempts()).toEqual([]);
+      expect(await card()).toContain(PUBLISH_NEEDS_APPROVAL_SENTENCE.slice(2));
+      await admin.query("UPDATE work_items SET stage = 'review_passed', gh_number = 7 WHERE id = $1", [A.workItemId]);
+      expect(await stalled()).toMatchObject({ code: "refused", why: PUBLISH_APPROVE_STALLED_SENTENCE, actionLabel: null });
+    });
+
+    it.each([
+      ["the approver is demoted", demote],
+      ["a newer Spec arrives", newerSpec],
+    ])("%s while a try is being prepared: nothing is sent", async (_label, change) => {
+      const build = await built();
+      await worker({ networkPolicy: down }).settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      await later();
+      let changed: Promise<unknown> | undefined;
+      const privateHead: PlanePublishDeps["privateHead"] = async (i) => {
+        await (changed ??= change());
+        return deps().privateHead(i);
+      };
+      expect(await worker({ privateHead }).autoRetryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "skipped" });
+      expect(await attempts()).toEqual([]);
+    });
+
+    it("the pull request of a pushed branch is not opened by itself for an approver who no longer is one", async () => {
+      const build = await built();
+      proxy.failNextPull(502);
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      await demote();
+      await later();
+      expect(await due()).toEqual([]);
+      expect(await wake()).toMatchObject({ kind: "skipped" });
+      expect(await planeRow()).toMatchObject({ state: "pushed_pr_not_opened" });
+    });
+
+    const back = () => admin.query("UPDATE work_items SET stage = 'discussing' WHERE id = $1", [A.workItemId]);
+    const closedAnswers = (during: () => Promise<unknown> = async () => undefined, answer = true): Partial<PlanePublishDeps> => ({
+      // As GitHub answers: only for the public repository's branch.
+      hosted: { ...deps().hosted, hasClosedPullRequest: async (i) => (await during(), answer && i.codeRepo === "acme/widgets-public" && i.branch === (await planeRow()).branch) },
+    });
+    async function failedAtOpen(): Promise<void> {
+      const build = await built();
+      proxy.failNextPull(502);
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      expect(await planeRow()).toMatchObject({ state: "pushed_pr_not_opened" });
+      await later();
+    }
+    const failedAtPush = async (): Promise<void> => {
+      await worker({ networkPolicy: down }).settlePairedBuild({ accountId: A.accountId, executorRunId: await built() });
+      await later();
+    };
+
+    it("an item moved back to discussing gets neither its push nor its pull request, and no promise of one", async () => {
+      await failedAtPush();
+      await back();
+      expect(await due()).toEqual([]);
+      expect(await wake()).toMatchObject({ kind: "skipped" });
+      expect(await attempts()).toEqual([]);
+      expect(await card()).not.toContain(PUBLISH_RETRYING_SENTENCE.slice(2));
+    });
+
+    it.each([
+      ["moved back to discussing", back],
+      ["whose approver stops being one", demote],
+    ])("a pushed branch of an item %s while the try is prepared gets no pull request", async (_label, change) => {
+      await failedAtOpen();
+      await worker(closedAnswers(change, false)).autoRetryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+      expect(await planeRow()).toMatchObject({ state: "pushed_pr_not_opened" });
+    });
+
+    it.each([
+      ["the pull request", failedAtOpen, "pushed_pr_not_opened"],
+      ["the push", failedAtPush, "refused"],
+    ])("a pull request somebody closed stops the automatic try of %s, and the card says so", async (_label, fail, state) => {
+      await fail();
+      await worker(closedAnswers()).autoRetryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+      expect(await planeRow()).toMatchObject({ state });
+      await later();
+      expect(await due()).toEqual([]);
+      expect(await card()).toContain(PUBLISH_CLOSED_PR_SENTENCE.slice(2));
+    });
+
+    it("a branch a person committed to is not sent, and after that try the card says so and promises nothing", async () => {
+      await failedAtPush();
+      commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+      expect(await wake()).toMatchObject({ kind: "skipped" });
+      await later();
+      expect(await due()).toEqual([]);
+      expect(await card()).toContain(PUBLISH_BRANCH_CHANGED_SENTENCE.slice(2));
+      expect(await card()).not.toContain(PUBLISH_RETRYING_SENTENCE.slice(2));
+    });
+
+    it("says nothing about trying while the pipeline is off", async () => {
+      await failedAtPush();
+      const staff = randomUUID();
+      await admin.query("INSERT INTO platform_staff (id, email, display_name, active) VALUES ($1, $2, 'Test Person', true)", [staff, `${staff}@example.test`]);
+      await admin.query("INSERT INTO account_surfaces (account_id, surface_key, state, changed_by_staff, reason) VALUES ($1, 'pipeline', 'off', $2, 'test')", [A.accountId, staff]);
+      clearSurfaceMemo();
+      try {
+        expect(await card()).not.toMatch(/tries again by itself|stopped trying/);
+      } finally {
+        await admin.query("DELETE FROM account_surfaces WHERE account_id = $1", [A.accountId]);
+        clearSurfaceMemo();
+      }
+    });
+
+    it("says nothing about a refusal that was already past the window and never tried", async () => {
+      await failedAtPush();
+      for (let day = 0; day < 8; day++) await later();
+      expect(await card()).not.toMatch(/tries again by itself|stopped trying/);
+      await admin.query("UPDATE work_items SET stage = 'review_passed', gh_number = 7 WHERE id = $1", [A.workItemId]);
+      expect((await stalled())?.why).not.toBe(PUBLISH_STOPPED_SENTENCE);
+    });
+
+    it("says nothing about a stacked piece whose pull request was never tried", async () => {
+      await failedAtOpen();
+      const parent = randomUUID();
+      await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, gh_number, title) VALUES ($1, $2, $3, 'bug', 'internal', 40, 'Parent')`, [parent, A.accountId, A.repoId]);
+      await admin.query("UPDATE work_items SET stack_parent_id = $2 WHERE id = $1", [A.workItemId, parent]);
+      expect(await card()).not.toMatch(/tries again by itself|stopped trying/);
+    });
+
+    it("a refusal a person has to act on is never tried by itself", async () => {
+      const build = await built();
+      await worker({ networkPolicy: down }).settlePairedBuild({ accountId: A.accountId, executorRunId: build });
+      for (const code of ["app_not_installed", "token_scope_mismatch", "pairing_changed"]) {
+        await admin.query("UPDATE plane_pushes SET code = $2 WHERE work_item_id = $1", [A.workItemId, code]);
+        await later();
+        expect(await due()).toEqual([]);
+        expect(await wake()).toMatchObject({ kind: "skipped" });
+      }
+    });
   });
 
   describe("a press sends only the commit the card showed", () => {
