@@ -21,7 +21,7 @@ import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { ADVANCE_PANEL_KINDS, advanceActionFor, type AdvanceFacts } from './advance.js';
 import { fromProposalSql, numberedByDiscussionSql, PARENT_UNNUMBERED_SENTENCE as PARENT_UNNUMBERED } from './buildIdentity.js';
 import { reviewFixRoundsSql } from './driverEvents.js';
-import { QUEUE_ESCALATION_CODES, readEscalationCode } from './reviewHold.js';
+import { QUEUE_ESCALATION_CODES, readEscalationCode, readReviewHold } from './reviewHold.js';
 import { STACKED_MERGED_OFF_MAIN } from './stackedMerge.js';
 import { readMergeQueueState, type MergeQueueState } from './mergeReadiness.js';
 import { isLegalStageTransition, specOfItemSql } from './stages.js';
@@ -33,7 +33,7 @@ import { isLegalStageTransition, specOfItemSql } from './stages.js';
  */
 export const BACK_TO_DISCUSSION_REF_PREFIX = 'back_to_discussion:';
 
-export const OPERATOR_ACTIONS = ['check_again', 'request_changes', 'build_again', 'respec', 'back_to_discussion', 'treat_as_feature', 'close', 'reopen', 'verify_again', 'retry_push', 'open_pr', 'remove_from_queue', 'queue_again'] as const;
+export const OPERATOR_ACTIONS = ['check_again', 'request_changes', 'continue_review', 'build_again', 'respec', 'back_to_discussion', 'treat_as_feature', 'close', 'reopen', 'verify_again', 'retry_push', 'open_pr', 'remove_from_queue', 'queue_again'] as const;
 export type OperatorAction = (typeof OPERATOR_ACTIONS)[number];
 
 /**
@@ -98,6 +98,8 @@ export interface OperatorFacts extends AdvanceFacts {
    * one. Absent: unknown, and Request changes is refused (fail closed). Read by `readOperatorFacts`.
    */
   pr_open?: boolean;
+  /** At Needs a person and pressing on reviews the open pull request again (`readReviewHold`). Absent: no. */
+  review_hold?: boolean;
   /** D#694 B6-5: the item's merge-queue state (derived, `readMergeQueueState`). Absent: unknown, and neither queue action is offered (fail closed). */
   merge_queue?: MergeQueueState['state'] | null;
   /** D#694 B6-5: the item's newest escalation is one the merge queue made (`merge_queue_retry_used`, `merge_queue_no_answer`). Absent: unknown, and Queue again is not offered at Needs a person. */
@@ -119,7 +121,7 @@ export type OperatorVerdict = { ok: true } | { ok: false; reason: OperatorRefusa
 const no = (reason: OperatorRefusal, message: string): OperatorVerdict => ({ ok: false, reason, message });
 
 /** The actions the stage driver carries out (they need the repository and the issue behind the item). */
-const DRIVEN: readonly OperatorAction[] = ['request_changes', 'build_again', 'respec', 'back_to_discussion', 'treat_as_feature', 'queue_again'];
+const DRIVEN: readonly OperatorAction[] = ['request_changes', 'continue_review', 'build_again','respec', 'back_to_discussion', 'treat_as_feature', 'queue_again'];
 
 /** Whether the caller may do `action` to the item now; or why not. The first refusal in this order wins: who, what, where, busy, stage. */
 export function operatorVerdict(action: OperatorAction, f: OperatorFacts): OperatorVerdict {
@@ -151,7 +153,13 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
     case 'build_again': {
       const v = advanceActionFor(stageFacts);
       if (!v.ok) return no(v.reason, v.message);
-      return v.action === 'rebuild' ? { ok: true } : no('stage', `work item is ${f.stage}`);
+      // Held for a review with its pull request open, the press reviews it (`continue_review`) and builds nothing.
+      return v.action === 'rebuild' && !(f.review_hold === true && f.pr_open === true) ? { ok: true } : no('stage', `work item is ${f.stage}`);
+    }
+    case 'continue_review': {
+      if (f.stage !== 'needs_human' || f.review_hold !== true || f.pr_open !== true) return no('stage', `work item is ${f.stage}`);
+      const v = advanceActionFor({ ...stageFacts, no_verdict_hold: true });
+      return v.ok ? { ok: true } : no(v.reason, v.message);
     }
     case 'respec': {
       // A planned PR is held to one version of its parent's Spec, and has no Spec of its own to write again: the parent is re-specced.
@@ -256,6 +264,7 @@ export async function readOperatorFacts(client: PoolClient, workItemId: string, 
     queue_hold: QUEUE_ESCALATION_CODES.includes(escalation),
     // A pull request merged into another branch is closed, whatever stage the item came from: there is nothing to ask changes on.
     pr_open: prOpen && !(r.stage === 'needs_human' && escalation === STACKED_MERGED_OFF_MAIN), fix_rounds_started: Number(fixRounds),
+    review_hold: r.stage === 'needs_human' && (await readReviewHold(client, workItemId)),
     verify_again: (await readVerifyAgain(client, workItemId)) !== null,
     check_again: await readCheckAgain(client, accountId, workItemId) };
 }

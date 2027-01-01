@@ -113,6 +113,16 @@ describe("a person's Request changes and the merge [pg]", () => {
     expect(merges(w)).toBe(0);
   });
 
+  it("a Request changes accepted before a Stop still holds the version after the item is taken up again", async () => {
+    const w = await world();
+    await press(w);
+    expect(await stop(w)).toMatchObject({ result: "done", outcome: { halted: true } });
+    // "Continue the review": the halt is lifted and the item is back at a stage the merge gate reads.
+    await h.admin.query("UPDATE work_items SET halted_at = NULL, halt_action_id = NULL, stage = 'review_passed' WHERE id = $1", [w.workItemId]);
+    expect(await gate(w)).toEqual(["ready_human_merges", ["change_request_not_taken"]]);
+    expect(merges(w)).toBe(0);
+  });
+
   it("the new version merges", async () => {
     const w = await world();
     await press(w);

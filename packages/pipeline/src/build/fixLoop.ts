@@ -3,6 +3,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { IllegalStageTransitionError, TERMINAL_WORK_ITEM_STAGES, WorkItemHaltedError, type WorkItemTransitionReviewer } from "@fx/core/src/work-items/stages.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
+import { STOP_RESUME_REF_PREFIX } from "@fx/core/src/work-items/reviewHold.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import { failClosedOnQueued, NoSpecVersionError, WorkItemHaltedError as RunWorkItemHaltedError, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { resumeAgentRun, type ResumeAgentRunResult } from "./resumeAgentRun.js";
@@ -90,8 +91,8 @@ export type RecordReviewVerdictResult =
 async function countChangesRequestedRounds(client: PoolClient, accountId: string, workItemId: string): Promise<number> {
   const { rows } = await client.query<{ count: string }>(
     `SELECT count(*)::text AS count FROM work_item_transitions
-       WHERE account_id = $1 AND work_item_id = $2 AND to_stage = 'changes_requested'`,
-    [accountId, workItemId],
+       WHERE account_id = $1 AND work_item_id = $2 AND to_stage = 'changes_requested' AND NOT starts_with(source_ref, $3)`,
+    [accountId, workItemId, STOP_RESUME_REF_PREFIX],
   );
   return Number(rows[0]?.count ?? "0");
 }
