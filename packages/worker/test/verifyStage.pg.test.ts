@@ -10,7 +10,7 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { readUnfinishedRows, STAGE_TICK_MINUTES } from "@fx/core/src/verify/queue.js";
 import { finishVerifyRow, openVerifyAgainRow, saveVerifySettings, startRunning } from "@fx/core/src/verify/rows.js";
-import { readItemVerify, VERIFY_NOT_MATCHED_SENTENCE, VERIFY_NOT_OPENED_SENTENCE } from "@fx/core/src/work-items/itemVerify.js";
+import { readItemVerify, VERIFY_MISSED_SENTENCE, VERIFY_NOT_MATCHED_SENTENCE,VERIFY_NOT_OPENED_SENTENCE } from "@fx/core/src/work-items/itemVerify.js";
 import { plannedFixture, row as planRow, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { configureErrorReporter } from "@fx/telemetry";
 import type { CommitFacts, CommitRelation } from "@fx/core/src/verify/qualify.js";
@@ -824,14 +824,17 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
       expect(Date.now() - (await sinceOf(repo)).s!.getTime()).toBeLessThan(60_000);
     });
 
-    it("the 24 hour lookback still holds: a merge older than that, when verification was switched on long ago, is not opened", async () => {
+    it("a merge three days back is still taken; one older than that is not opened, and its card says it was merged but not checked", async () => {
       const repo = await newRepo(a);
-      await forceSince(repo, "now() - interval '3 days'");
+      await forceSince(repo, "now() - interval '5 days'");
       const old = await mergedItem(a, repo, 1, { mergeSha: sha("1") });
-      await admin.query(`UPDATE work_item_transitions SET at = now() - interval '25 hours', created_at = now() - interval '25 hours' WHERE work_item_id = $1`, [old]);
+      const late = await mergedItem(a, repo, 3, { mergeSha: sha("3") });
+      await admin.query(`UPDATE work_item_transitions SET at = now() - interval '73 hours', created_at = now() - interval '73 hours' WHERE work_item_id = $1`, [old]);
+      await admin.query(`UPDATE work_item_transitions SET at = now() - interval '71 hours', created_at = now() - interval '71 hours' WHERE work_item_id = $1`, [late]);
       await mergedItem(a, repo, 2, { mergeSha: sha("2") });
       await sweep();
-      expect((await rowsOf(repo)).map((r) => r.pr_number)).toEqual([2]);
+      expect((await rowsOf(repo)).map((r) => r.pr_number).sort()).toEqual([2, 3]);
+      expect(await card(a, old)).toMatchObject({ status: "pending", pr_number: 1, not_opened: { sentence: VERIFY_MISSED_SENTENCE } });
     });
   });
 

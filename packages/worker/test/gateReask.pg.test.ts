@@ -3,8 +3,9 @@ import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
-import { createGateReask, findGateReaskCandidates, reaskMergeGate, GATE_REASK_CODE } from "../src/gateReask.js";
+import { createGateReask, findGateReaskCandidates, findMissedGateAsks, reaskMergeGate, sweepMissedGateAsks, GATE_REASK_CODE } from "../src/gateReask.js";
 import type { AdvanceStartArgs } from "../src/advance.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { PARKED_STAGE_REGISTRY } from "@fx/pipeline";
 
 /**
@@ -30,7 +31,7 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
   let n = 9100;
 
   /** An item at Review passed whose newest gate answer is `reasons`, approved by the account's owner, with a public pull request (#501) recorded for it. */
-  async function atGate(o: { reasons?: string[]; code?: string; stage?: string; halted?: boolean; paired?: boolean } = {}) {
+  async function atGate(o: { reasons?: string[]; code?: string; stage?: string; halted?: boolean; paired?: boolean; noGate?: boolean } = {}) {
     const a: SeedRefs = await seedAccount(admin, randomUUID());
     const w = randomUUID();
     await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'feature', 'internal', $4, $5)", [w, a.accountId, a.repoId, o.stage ?? "review_passed", n++]);
@@ -41,7 +42,7 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
        VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
       [approval, a.accountId, w, `session:${a.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: w, advance: "started" })],
     );
-    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_gate', $3, $4::text[], $5, 674, $6)", [a.accountId, w, o.code ?? "ready_human_merges", o.reasons ?? ["public_pr_not_open", "auto_merge_not_allowed"], HEAD, randomUUID()]);
+    if (o.noGate !== true) await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_gate', $3, $4::text[], $5, 674, $6)", [a.accountId, w, o.code ?? "ready_human_merges", o.reasons ?? ["public_pr_not_open", "auto_merge_not_allowed"], HEAD, randomUUID()]);
     if (o.paired !== false) {
       await admin.query(
         `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, head_sha, tip_sha, pr_number, pr_url, state) VALUES ($1, $2, $3, $4, $5, $6, $7, 501, 'https://github.com/Acme/widgets-public/pull/501', 'pr_opened')`,
@@ -135,6 +136,144 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
     expect((await ask(started, w, a.accountId)).started).toBe(true);
     expect(started).toHaveLength(2);
     expect((await ask(started, w, a.accountId)).started).toBe(false);
+  });
+
+  describe("the backstop asks about an answer no event will ask about again", () => {
+    /** One driver fact written `ago`: the table stamps its own clock, so the stamp's trigger is set aside for this one insert. */
+    async function aged(ago: string, item: { a: SeedRefs; w: string }, kind: string, code: string, reasons: string[]) {
+      await admin.query("SET session_replication_role = replica");
+      try {
+        await admin.query(
+          "INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, pr_number, dedupe_key, created_at) VALUES ($1, $2, $3, $4, $5::text[], $6, 674, $7, now() - $8::interval)",
+          [item.a.accountId, item.w, kind, code, reasons, HEAD, randomUUID(), ago],
+        );
+      } finally {
+        await admin.query("SET session_replication_role = DEFAULT");
+      }
+    }
+    /** As `atGate`, with the gate's one answer written `ago`. */
+    async function waited(ago: string, o: Parameters<typeof atGate>[0] = {}) {
+      const item = await atGate({ ...o, noGate: true });
+      await aged(ago, item, "merge_gate", "ready_human_merges", o.reasons ?? ["public_pr_not_open"]);
+      return item;
+    }
+    const sweep = async (started: AdvanceStartArgs[], items: Array<{ a: SeedRefs; w: string }>) => {
+      const targets: Array<{ accountId: string; workItemId: string }> = [];
+      for (const { a } of items) {
+        targets.push(...(await withTenant(writerPool, a.accountId, (c) => findMissedGateAsks(c, a.accountId))).map((workItemId) => ({ accountId: a.accountId, workItemId })));
+      }
+      return sweepMissedGateAsks(writerPool, { startAdvance: async (args) => void started.push(args), log: () => undefined }, targets);
+    };
+    const untouched = async (items: Array<{ a: SeedRefs; w: string }>, what: string) => {
+      const started: AdvanceStartArgs[] = [];
+      expect(await sweep(started, items), what).toBe(0);
+      expect(started, what).toEqual([]);
+      for (const { w } of items) expect(await claims(w), what).toBe(0);
+    };
+
+    it("the pull request opened and nobody heard, or passes are missing for the head: one workflow, once per answer", async () => {
+      for (const reasons of [["public_pr_not_open", "auto_merge_not_allowed"], ["missing_run_code_reviewer", "missing_run_security_reviewer"]]) {
+        const item = await waited("2 hours", { reasons });
+        const started: AdvanceStartArgs[] = [];
+        expect(await sweep(started, [item]), reasons.join()).toBe(1);
+        expect(started[0]).toMatchObject({ workItemId: item.w, actionId: item.approval });
+        expect(await sweep(started, [item])).toBe(0);
+        expect(started).toHaveLength(1);
+      }
+    });
+
+    it("a delivery still asks where passes are missing for nobody: only the backstop does that", async () => {
+      const item = await waited("2 hours", { reasons: ["missing_run_code_reviewer"] });
+      expect(await ask([], item.w, item.a.accountId)).toMatchObject({ started: false, reason: "not_transient" });
+    });
+
+    it("the backstop's ask does not use up the ask a later green check needs", async () => {
+      const item = await waited("2 hours", { reasons: ["ci_not_green"] });
+      const started: AdvanceStartArgs[] = [];
+      expect(await sweep(started, [item])).toBe(1);
+      expect((await ask(started, item.w, item.a.accountId)).started).toBe(true);
+    });
+
+    it("an item a person stopped is untouched: halted, and held at Needs a person for their press, also should the halt be gone", async () => {
+      await untouched([await waited("2 hours", { halted: true })], "halted at review passed");
+      for (const halted of [true, false]) {
+        const item = await waited("2 hours", { halted });
+        const stop = randomUUID();
+        await admin.query(
+          `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+           VALUES ($1, $2, 'cancel_work_item', $3, $4, 'session', $5, 'done', now(), '{}'::jsonb)`,
+          [stop, item.a.accountId, item.w, `session:${item.a.userId}`, "s".repeat(64)],
+        );
+        await admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'review_passed', 'needs_human', now(), 'control_plane', $3)", [item.a.accountId, item.w, `run-action:${stop}`]);
+        await admin.query("UPDATE work_items SET stage = 'needs_human' WHERE id = $1", [item.w]);
+        await untouched([item], `held by the stop, halted ${halted}`);
+        expect(await ask([], item.w, item.a.accountId), "and no delivery either").toMatchObject({ started: false });
+      }
+    });
+
+    it("an item on hold by a label, or taken out of the queue by a person, is untouched", async () => {
+      await untouched([await waited("2 hours", { reasons: ["label_hold"] })], "label");
+      await untouched([await waited("2 hours", { reasons: ["ci_not_green", "removed_from_merge_queue_by_you"] })], "removed");
+      // Removed after the answer was given: nothing in the answer's own reasons says so.
+      const since = await waited("2 hours");
+      await aged("1 hour", since, "merge_dequeued", "manual", ["actor_you"]);
+      await untouched([since], "removed since the answer");
+    });
+
+    it("an item held at an open spending question is untouched, and nothing is recorded that would start it later", async () => {
+      const item = await waited("2 hours");
+      await admin.query(
+        `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+         VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag')`,
+        [item.a.accountId, item.w],
+      );
+      const before = (await admin.query("SELECT count(*)::int AS n FROM work_item_driver_events WHERE work_item_id = $1", [item.w])).rows[0];
+      await untouched([item], "spend question");
+      expect((await admin.query("SELECT count(*)::int AS n FROM work_item_driver_events WHERE work_item_id = $1", [item.w])).rows[0]).toEqual(before);
+    });
+
+    it("an item whose person asked for a change that still stands is untouched", async () => {
+      const item = await waited("2 hours");
+      const correction = randomUUID();
+      await admin.query("INSERT INTO work_item_corrections (id, account_id, work_item_id, kind, origin, body, status, created_by, decided_by, decided_at, decided_via, content_hash) VALUES ($1, $2, $3, 'run_note', 'person', 'not like this', 'accepted', $4, $4, now(), 'workspace', encode(sha256(convert_to('not like this', 'UTF8')), 'hex'))", [correction, item.a.accountId, item.w, item.a.userId]);
+      await admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, source_ref, at, source, reviewer) VALUES ($1, $2, 'review_passed', 'changes_requested', $3, now(), 'control_plane', 'code')", [item.a.accountId, item.w, `request_changes:${correction}`]);
+      await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [item.w]);
+      await untouched([item], "change requested");
+    });
+
+    it("an item that used up its review rounds after that answer is untouched", async () => {
+      const item = await waited("2 hours");
+      await aged("1 hour", item, "stopped", "review_rounds_used", []);
+      await untouched([item], "rounds used");
+    });
+
+    it("an answer eight days old is a person's to press; one from a few minutes ago, or with a run still going, is left alone", async () => {
+      await untouched([await waited("8 days")], "old");
+      await untouched([await waited("5 minutes")], "fresh");
+      const busy = await waited("2 hours");
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, status, runtime) VALUES ($1, $2, $3, 'code-reviewer', 'running', 'production')", [randomUUID(), busy.a.accountId, busy.w]);
+      // Not even listed: the start's own approval check would refuse it too, so this holds the scan itself to it.
+      expect(await withTenant(writerPool, busy.a.accountId, (c) => findMissedGateAsks(c, busy.a.accountId))).toEqual([]);
+      await untouched([busy], "live run");
+    });
+
+    it("two passes at once start one workflow", async () => {
+      const item = await waited("2 hours");
+      const started: AdvanceStartArgs[] = [];
+      const [first, second] = await Promise.all([sweep(started, [item]), sweep(started, [item])]);
+      expect(first + second).toBe(1);
+      expect(started).toHaveLength(1);
+      expect(await claims(item.w)).toBe(1);
+    });
+
+    it("one pass starts a few at most; the next takes the rest", async () => {
+      const items = [];
+      for (let i = 0; i < 7; i++) items.push(await waited("2 hours"));
+      const started: AdvanceStartArgs[] = [];
+      expect(await sweep(started, items)).toBe(5);
+      expect(await sweep(started, items)).toBe(2);
+      expect(new Set(started.map((s) => s.workItemId)).size).toBe(7);
+    });
   });
 
   it("the acceptance tester's `unverifiable` is a transient answer (CI turning all green covers it): a check finishing asks again, alone or beside ci_not_green; beside any other stop it does not", async () => {

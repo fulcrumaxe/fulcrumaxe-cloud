@@ -2156,6 +2156,25 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM and OTHER", "OTHER"));
     });
 
+    it("a moved public tip with the two mains agreeing again and nothing newer on the branch is sent by itself, once", async () => {
+      await refused();
+      await tipMoved();
+      // The public main takes its change back: the mains agree on what the item touches, and the private main has nothing new to merge.
+      commit(pub, "main", { [GEN]: gen("one") });
+      const head = rev(priv, BRANCH);
+      expect(await wake()).toEqual(published);
+      expect(rev(priv, BRANCH)).toBe(head);
+      expect(await attempts()).toHaveLength(2);
+      expect((await card()).sentence).not.toMatch(PROMISE);
+    });
+
+    it("a diverged publish with nothing newer on the branch is still not sent: the same commit would be refused the same way", async () => {
+      await refused();
+      commit(pub, "main", { [GEN]: gen("one") });
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await attempts()).toHaveLength(1);
+    });
+
     it("Try the push again on a moved public tip still sends when there is nothing newer on main", async () => {
       await refused();
       await tipMoved();

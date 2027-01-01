@@ -1472,7 +1472,10 @@ async function wakeRetry(deps: PlanePublishDeps, accountId: string, workItemId: 
   if (!(await check())?.ok) return no("not_retryable");
   const found: { head?: string } = {};
   const fresh = await freshenForPush(deps, accountId, facts, found);
-  if (fresh !== "newer" || found.head === undefined) return fresh === "conflict" ? note("conflict") : no("not_retryable");
+  // After `public_tip_moved` the same commit can pass (a person's press sends it), and the two mains were just found to agree: it is sent as it is, by the one
+  // automatic push. After `base_diverged` the same commit would be refused the same way, so only something newer is.
+  const again = fresh === "same" && facts.code === "public_tip_moved";
+  if ((fresh !== "newer" && !again) || found.head === undefined) return fresh === "conflict" ? note("conflict") : no("not_retryable");
   try {
     // The head read after the merge also holds anything pushed since the check above: everything from the refused commit to it must be the platform's merges.
     if (!(await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from: state.refusedHead, head: found.head, made: await recordedMerges(deps.pool, accountId, facts.workItemId) }))) return await note("branch_changed");

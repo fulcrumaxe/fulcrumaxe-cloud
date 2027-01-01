@@ -4,6 +4,7 @@ import { PUBLISH_ATTEMPT_LIMIT } from "@fx/core/src/repos/planePushRecord.js";
 import { readTransientDue } from "@fx/core/src/repos/publishTransient.js";
 import { REFUSED_UPDATE_SQL, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT } from "@fx/core/src/repos/refusedUpdate.js";
 import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
+import { findMissedGateAsks } from "./gateReask.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { readLookDue } from "@fx/core/src/work-items/partContext.js";
 import { readOverlapUpdateDue } from "@fx/core/src/work-items/overlapUpdate.js";
@@ -118,6 +119,11 @@ export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerP
 /** Held parts whose look is due, over every account (paired ones come with the refused publishes): for a delivery that was lost, or came while a run was going. */
 export function createDuePartScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Array<Awaited<ReturnType<typeof readDueParts>>[number] & { accountId: string }>> {
   return accountWalk(pools, "sibling_conflict_wake.due_scan_failed", async (c, accountId) => (await readDueParts(c, accountId, null)).map((due) => ({ ...due, accountId })));
+}
+
+/** Items the gate answered and nothing asked about again (gateReask.ts `findMissedGateAsks`), over every account. */
+export function createMissedGateScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Array<{ accountId: string; workItemId: string }>> {
+  return accountWalk(pools, "gate_reask.missed_scan_failed", async (c, accountId) => (await findMissedGateAsks(c, accountId)).map((workItemId) => ({ accountId, workItemId })));
 }
 
 /** The held items with an arm that may still stand (holdDisarm.ts `heldArms`), over every account. */

@@ -202,19 +202,23 @@ export async function readItemVerify(client: Pick<PoolClient, 'query'>, workItem
 export const VERIFY_NOT_OPENED_MINUTES = 30;
 export const VERIFY_NOT_MATCHED_SENTENCE = 'Not checked: the merged pull request could not be matched to this request, so nothing was verified. Check the app yourself.';
 export const VERIFY_NOT_OPENED_SENTENCE = 'Not checked yet: the check on the deployed app has not opened for this merge. If this stays, check the app yourself.';
+/** How far back the stage still takes a merge into a check (the worker's intake). Past it, no check opens for the merge. */
+export const VERIFY_INTAKE_LOOKBACK_HOURS = 72;
+export const VERIFY_MISSED_SENTENCE = 'Not checked: this change was merged, but the check on the deployed app did not open in time and will not open now. Check the app yourself.';
 
 /** A merge the product made, with verification on since before it, that has no check. Null while it is still within its fair time. */
 async function readNotOpened(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
-  const { rows } = await client.query<{ merged_at: Date; pr_number: number; unmatched: boolean; late: boolean }>(
+  const { rows } = await client.query<{ merged_at: Date; pr_number: number; unmatched: boolean; late: boolean; missed: boolean }>(
     `SELECT m.created_at AS merged_at, e.pr_number,
             EXISTS (SELECT 1 FROM work_item_driver_events u WHERE u.account_id = w.account_id AND u.work_item_id = w.id AND u.kind = 'verify_unverified' AND u.code = 'merge_not_matched') AS unmatched,
-            m.created_at < now() - make_interval(mins => $2::int) AS late
+            m.created_at < now() - make_interval(mins => $2::int) AS late,
+            m.created_at < now() - make_interval(hours => $3::int) AS missed
        FROM work_items w
        JOIN verify_settings s ON s.account_id = w.account_id AND s.repo_id = w.repo_id AND s.enabled
        JOIN LATERAL (SELECT t.created_at FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'merged' ORDER BY t.created_at DESC LIMIT 1) m ON m.created_at >= s.enabled_since
        JOIN LATERAL (SELECT d.pr_number FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.kind IN (${PRODUCT_MERGE_KINDS_SQL}) AND d.pr_number IS NOT NULL ORDER BY d.created_at DESC, d.seq DESC LIMIT 1) e ON true
       WHERE w.id = $1::uuid AND w.stage = 'merged'`,
-    [workItemId, VERIFY_NOT_OPENED_MINUTES],
+    [workItemId, VERIFY_NOT_OPENED_MINUTES, VERIFY_INTAKE_LOOKBACK_HOURS],
   );
   const me = rows[0];
   if (me === undefined || !(me.unmatched || me.late)) return null;
@@ -226,7 +230,7 @@ async function readNotOpened(client: Pick<PoolClient, 'query'>, workItemId: stri
     journeys: null,
     account: null,
     criteria: { browser: [], checks: [] },
-    not_opened: { sentence: me.unmatched ? VERIFY_NOT_MATCHED_SENTENCE : VERIFY_NOT_OPENED_SENTENCE },
+    not_opened: { sentence: me.unmatched ? VERIFY_NOT_MATCHED_SENTENCE : me.missed ? VERIFY_MISSED_SENTENCE : VERIFY_NOT_OPENED_SENTENCE },
     bug_item_id: null,
     pr_number: me.pr_number,
     at: me.merged_at.toISOString(),

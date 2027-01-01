@@ -9,6 +9,8 @@ import { stageApprovalGate, type StageGateEntry } from "@fx/core/src/work-items/
 import { TRANSIENT_GATE_REASONS } from "@fx/core/src/work-items/stalled.js";
 import { GATE_ASK_HELD, isMergeHoldReason, MOVED_ON_KINDS, recordHeldStart, TAKE_BACK_ASK_KEY } from "@fx/core/src/work-items/heldStarts.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
+import { readStandingObjection } from "@fx/core/src/work-items/personObjection.js";
+import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { notJobFailedSql } from "@fx/core/src/work-items/jobFailed.js";
 import { reportError } from "@fx/telemetry";
@@ -19,7 +21,8 @@ import { createSiblingConflictWake } from "./siblingConflictWake.js";
 /**
  * The merge gate asks itself again. A pull request that is not open yet, or whose checks have not finished, makes the gate answer `ready_human_merges` with a
  * reason that time clears (`TRANSIENT_GATE_REASONS`). Nothing then asked again, so the item sat there until a person pressed "Check the merge". This is that
- * press, made by the event that clears the reason: the public pull request opened, or a check of it finished green. The webhook calls it; there is no timer.
+ * press, made by the event that clears the reason: the public pull request opened, or a check of it finished green. The webhook calls it; for an event that never
+ * came, the backstop sweep asks once (`sweepMissedGateAsks`).
  *
  * It is the gate and nothing else. It starts the same review-stage workflow the person's press starts, under the approval the item already has, and the reviewers'
  * rows of the head are found by their keys, so no reviewer runs again. A head that moved since the gate answered is a new review, not this: it is left alone.
@@ -89,13 +92,59 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
   return other ? null : found;
 }
 
+/** The most stuck items one backstop pass starts, over every account. */
+export const MISSED_ASK_STARTS_PER_PASS = 5;
+
 /**
+ * An item the backstop may ask about again: its newest driver fact is at least half an hour old (nothing is on its way) and at most seven days old (an older one
+ * is a person's to press), and no run of it is going. SQL over `work_items w`.
+ */
+const MISSED_ASK_WINDOW_SQL = `(SELECT max(f.created_at) FROM work_item_driver_events f WHERE f.account_id = w.account_id AND f.work_item_id = w.id)
+        BETWEEN now() - interval '7 days' AND now() - interval '30 minutes'
+    AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id AND r.status IN ('pending', 'running', 'paused'))`;
+
+/**
+ * The account's items at "Review passed" whose gate answered "a person merges" and that the backstop has not asked about for that answer. Which reasons may be
+ * asked about, and every hold, is decided by `reaskMergeGate`.
+ */
+export async function findMissedGateAsks(client: PoolClient, accountId: string): Promise<string[]> {
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT w.id
+       FROM work_items w
+       CROSS JOIN LATERAL (SELECT e.seq, e.code FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_gate' ORDER BY e.seq DESC LIMIT 1) g
+      WHERE w.account_id = $1 AND w.stage = 'review_passed' AND w.halted_at IS NULL AND g.code = 'ready_human_merges' AND ${MISSED_ASK_WINDOW_SQL}
+        AND NOT EXISTS (SELECT 1 FROM work_item_driver_events c WHERE c.account_id = w.account_id AND c.work_item_id = w.id AND c.kind = 'stage_waiting' AND c.code = $2 AND c.dedupe_key = 'reask:sweep:' || g.seq)
+      ORDER BY w.created_at, w.id`,
+    [accountId, GATE_REASK_CODE],
+  );
+  return rows.map((r) => r.id);
+}
+
+/** The backstop for an answer whose event never came or is gone: each found item is asked through `reaskMergeGate`, until the pass has started its few. */
+export async function sweepMissedGateAsks(runnerPool: Pool, deps: GateReaskDeps, targets: ReadonlyArray<{ accountId: string; workItemId: string }>): Promise<number> {
+  let started = 0;
+  for (const target of targets) {
+    if (started >= MISSED_ASK_STARTS_PER_PASS) break;
+    try {
+      if ((await reaskMergeGate(runnerPool, deps, { ...target, sweep: true })).started) started += 1;
+    } catch {
+      // fx-swallow-ok: a fixed-code line; one item that cannot be read must not stop the others, and the next pass asks again
+      console.warn(JSON.stringify({ event: "gate_reask.sweep_failed", work_item_id: target.workItemId }));
+    }
+  }
+  return started;
+}
+
+/**
+ * `sweep`: the backstop asking with no event, for a recent answer nothing else will ask about. It also asks where passes are missing for the head, and leaves a
+ * held item alone (no held-start record, which would start it later whatever its age).
+ *
  * `dequeued` (D#519 MQ4-e1-b, C6-e1-3): the wake is GitHub taking the item's public pull request out of its merge queue. The item is not re-queued: the gate is asked, and a pull
  * request that conflicts is answered `merge_conflict` BEFORE any merge or enqueue call, which starts the item's conflict round. A person's removal, or a success, wakes nothing.
  * Where the platform took the arm back itself (`readTakeBack`), that record is what is asked from, whether or not GitHub's removal arrives and whatever it says, and
  * the sweep and the delivery share one claim.
  */
-export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; labelCheck?: boolean; status?: string; checkRunId?: string; publishedHead?: string; opened?: boolean }): Promise<GateReaskOutcome> {
+export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; labelCheck?: boolean; status?: string; checkRunId?: string; publishedHead?: string; opened?: boolean; sweep?: boolean }): Promise<GateReaskOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): GateReaskOutcome => {
@@ -140,7 +189,14 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // the gate posts one itself, so its own delivery would ask again for ever.
       // A pull request with many checks, held for days, would otherwise run the gate once a check to hear the same: a check looks only at an answer a few minutes old.
       if (blocking.includes("label_hold") && (input.labelLook !== true || (input.labelCheck === true && gate.recent === true))) return { skip: "held_by_label" };
-      if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester" || (input.checkRunId !== undefined && r.startsWith("check_")))) return { skip: "not_transient" };
+      if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester" || (input.checkRunId !== undefined && r.startsWith("check_")) || (input.sweep === true && r.startsWith("missing_run_")))) return { skip: "not_transient" };
+    }
+    if (input.sweep === true) {
+      if ((await client.query(`SELECT 1 FROM work_items w WHERE w.account_id = $1 AND w.id = $2 AND ${MISSED_ASK_WINDOW_SQL}`, [accountId, workItemId])).rows.length === 0) return { skip: "not_due" };
+      // What a person said since, or before, that answer: a change they asked for that still stands, or their own removal from the merge queue.
+      const head = gate!.head_sha ?? "";
+      if ((await readStandingObjection(client, accountId, workItemId, head)) !== null) return { skip: "changes_requested" };
+      if ((await readPersonRemovalHold(client, accountId, workItemId, head)) !== null) return { skip: "removed_by_person" };
     }
     if (!unjudged) {
       // Sending a refused update records the merge of the default branch and, before that, the refusal itself: neither means the item moved on. Any other stop does.
@@ -154,11 +210,12 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
     }
     // A status write asks under its own key and number: it may be asked a few times for one answer, and never uses up the ask a later green check needs.
     // A passed check-only run has its own claim: an identical gate answer is not recorded again, and a second pass must still be asked about.
-    const answerKey = (input.publishedHead !== undefined ? `publish:${input.publishedHead}` : undefined) ?? input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.ask}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`);
+    const answerKey = (input.publishedHead !== undefined ? `publish:${input.publishedHead}` : undefined) ?? input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.ask}` : `${input.dequeued === true ? "dq:" : ""}${input.sweep === true ? "sweep:" : ""}${gate!.seq}`);
     const approved = await stageApprovalGate(client, accountId, workItemId, published ? AFTER_PUBLISH_ENTRY : GATE_ENTRY);
     if ("skip" in approved) return approved;
     // A stop, an open spending question or the dial holds this like any automatic start. The sweep asks once when it is gone (heldStarts.ts).
     if ((await readRestackHold(client, accountId, workItemId)) !== null) {
+      if (input.sweep === true) return { skip: "held" };
       // A take-back's ask is already on record, under its own key.
       if (takeBack === null) await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:${input.labelLook === true && (gate!.reasons ?? []).includes("label_hold") ? "label:" : ""}${answerKey}` });
       return { skip: "held", held: true };
