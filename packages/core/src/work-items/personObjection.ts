@@ -124,10 +124,11 @@ export async function readRunnerQueued(client: PoolClient, accountId: string, wo
 
 /**
  * Whether the item's stage keeps the platform from merging it by itself: sent back to discussion or not yet built again, closed, or waiting for a person who has
- * not pressed for it since.
+ * not pressed for it since. A stopped item (`halted_at`) is kept from it whatever its stage: parking it is only a courtesy of the board.
  */
 export async function readStageAgainstMerge(client: PoolClient, accountId: string, workItemId: string): Promise<boolean> {
-  const { rows } = await client.query<{ stage: string }>('SELECT stage FROM work_items WHERE account_id = $1 AND id = $2', [accountId, workItemId]);
+  const { rows } = await client.query<{ stage: string; halted: boolean }>('SELECT stage, halted_at IS NOT NULL AS halted FROM work_items WHERE account_id = $1 AND id = $2', [accountId, workItemId]);
+  if (rows[0]?.halted === true) return true;
   const stage = rows[0]?.stage;
   if (stage !== 'needs_human') return stage !== undefined && ['triaged', 'discussing', 'spec_ready', 'in_progress', 'closed'].includes(stage);
   const parked = "(SELECT max(t.created_at) FROM work_item_transitions t WHERE t.account_id = $1 AND t.work_item_id = $2 AND t.to_stage = 'needs_human')";

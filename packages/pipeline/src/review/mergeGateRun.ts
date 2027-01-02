@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { PLANE_MERGE_ORDER_DEADLINE_MINUTES } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { enqueueDedupeKey, enqueueGeneration, recordDriverEvent, toCode, protectedFileReason } from "@fx/core/src/work-items/driverEvents.js";
+import { enqueueDedupeKey, enqueueGeneration, recordDriverEvent, toCode, protectedFileReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import { PERSON_REQUEUE_REASON, queueAgainPending } from "@fx/core/src/work-items/queueIntent.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
@@ -603,7 +603,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   // TWO-LANE-QUEUE: written by the gate's `onEnqueued` while the repository's merge lease is still held, so the throttle (which reads this fact back) sees a jump before another gate can take
   // the lease and decide. The gate's own result is the only input; the facts below read the same variables the step 5 facts do.
   let enqueueRecorded = false;
-  const recordEnqueued = async (e: { headSha: string; entryId: string | null; via: "queue" | "auto_merge"; jump?: "applied" | "refused" | "throttled" }): Promise<void> => {
+  const recordEnqueued = async (e: { headSha: string; entryId: string | null; via: "queue" | "auto_merge"; jump?: "applied" | "refused" | "throttled"; foundInQueue?: true }): Promise<void> => {
     const enqueuedRow = publicPr !== null ? (SHA_PATTERN.test(headSha) ? headSha : null) : SHA_PATTERN.test(e.headSha) ? e.headSha : null;
     const dialFact = dialRead ? { dialVersion: mergeDial.version } : {};
     const keyHead = publicPr !== null ? `${enqueuedRow ?? "nohead"}:${SHA_PATTERN.test(e.headSha) ? e.headSha : "nopublic"}` : (enqueuedRow ?? "nohead");
@@ -619,6 +619,10 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         headSha: enqueuedRow,
         prNumber,
       });
+      // An entry read back from GitHub's queue is a person's unless the app recorded its id for this item before: a hold takes out only the app's own.
+      const notOurs =
+        e.foundInQueue === true &&
+        (await client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' AND queue_entry_id = $3 AND NOT ($4 = ANY(reasons)) LIMIT 1", [accountId, workItemId, e.entryId, SEEN_IN_QUEUE_REASON])).rows.length === 0;
       await recordDriverEvent(client, accountId, {
         ...dialFact,
         workItemId,
@@ -634,6 +638,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         code: e.via,
         // D#694 B6-5: an enqueue that answers a person's Queue again says so; the retry rule then counts only the removals after it.
         reasons: [
+          ...(notOurs ? [SEEN_IN_QUEUE_REASON] : []),
           ...(enqueuedRow !== null && (await queueAgainPending(client, accountId, workItemId, prNumber, enqueuedRow)) ? [PERSON_REQUEUE_REASON] : []),
           // TWO-LANE-QUEUE: the jump is recorded on the fact itself (the queue record), and the throttle reads these facts back.
           ...(e.jump === "applied" ? [QUEUE_JUMP_REASON] : e.jump === "refused" ? [JUMP_REFUSED_REASON] : e.jump === "throttled" ? [JUMP_THROTTLED_REASON] : []),

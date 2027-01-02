@@ -385,6 +385,17 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     expect(await facts(it, "merge_enqueued")).toHaveLength(2);
   });
 
+  it("an entry GitHub cannot merge, found after a removal, is not recorded as queued", async () => {
+    const r = await setup([7]);
+    const it = r.items.get(7)!;
+    await fact(r, it, "merge_dequeued", "dequeued:d1");
+    await age(it, 30);
+    const w = world(r, { 7: { mergeQueue: { exists: true, mutations: [], entry: { id: "MQE_kwDOentry1", state: "UNMERGEABLE", position: 1 } } } });
+    await run(r, w);
+    expect(await facts(it, "merge_enqueued")).toHaveLength(1);
+    expect(await queued(r, it)).toBe(false);
+  });
+
   it("still in GitHub's queue: left alone (no fact, no state change)", async () => {
     const r = await setup([7]);
     const it = r.items.get(7)!;

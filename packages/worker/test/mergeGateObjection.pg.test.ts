@@ -329,6 +329,13 @@ describe("a person's Request changes and the merge [pg]", () => {
     expect(merges(w)).toBe(0);
   });
 
+  it("a stopped item whose stage was not parked is not merged by the platform", async () => {
+    const w = await world();
+    await h.admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = gen_random_uuid() WHERE id = $1", [w.workItemId]);
+    expect(await gate(w)).toEqual(["ready_human_merges", ["item_sent_back"]]);
+    expect(merges(w)).toBe(0);
+  });
+
   it("at needs_human a person's own press lets it merge", async () => {
     const w = await world();
     await h.admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'review_passed', 'needs_human', now(), 'control_plane', 'test:parked')", [w.accountId, w.workItemId]);
