@@ -1,8 +1,9 @@
 import type { PoolClient } from 'pg';
-import { readPublicPull, readPlanePush } from '../repos/planePushRecord.js';
+import { readPublicPull, readPlanePush, SEND_HELD_EVENT } from '../repos/planePushRecord.js';
 import { BASE_SYNCED } from './baseSync.js';
 import { HOLD_SEEN, recordDriverEvent } from './driverEvents.js';
 import { personAskedSql } from './restackHold.js';
+import { TERMINAL_WORK_ITEM_STAGES } from './stages.js';
 
 /**
  * A person's presses against a merge. The merge gate and a press take the same lock on the item, each for one short transaction of its own statements: nothing
@@ -179,6 +180,100 @@ export async function readStandingObjection(client: PoolClient, accountId: strin
     [accountId, workItemId, OBJECTED_VERSION_CODE, [...heads]],
   );
   return rows.length === 0 ? null : rows[0]!.status === 'accepted' ? 'not_taken' : 'objected';
+}
+
+/** What a person's Request changes keeps from being published without being asked. */
+export interface PublishHold {
+  /** `untaken`: a note no run has taken. `run_failed`: a run took one, and neither it nor a later build run has succeeded (a stopped run too). */
+  waiting: 'untaken' | 'run_failed' | null;
+  /** The private commits the runs that took a note started from: the versions the person asked to change. */
+  turnedDown: string[];
+  /** The newest build run of the item, and whether it is still going. */
+  lastRun: string | null;
+  running: boolean;
+}
+
+export { SEND_HELD_EVENT };
+
+/** An item sent back to discussion: it is not being built or reviewed, and nothing is sent for it by itself. */
+export const IN_DISCUSSION_STAGES: readonly string[] = ['triaged', 'discussing', 'spec_ready'];
+
+export async function readPublishHold(client: PoolClient, accountId: string, workItemId: string): Promise<PublishHold> {
+  const { rows } = await client.query<{ status: string; head: string | null; failed: boolean }>(
+    `SELECT c.status, s.head_sha AS head, c.applied_run_id IS NOT NULL AND NOT EXISTS (
+              SELECT 1 FROM agent_runs took JOIN agent_runs r ON r.account_id = took.account_id AND r.work_item_id = took.work_item_id AND r.role = 'executor' AND r.status = 'succeeded' AND r.created_at >= took.created_at
+               WHERE took.account_id = c.account_id AND took.id = c.applied_run_id) AS failed
+       FROM work_item_transitions t
+       JOIN work_item_corrections c ON c.account_id = t.account_id AND c.work_item_id = t.work_item_id AND t.source_ref = 'request_changes:' || c.id::text
+       LEFT JOIN work_item_driver_events s ON s.account_id = c.account_id AND s.work_item_id = c.work_item_id AND s.kind = 'fix_round_started' AND s.run_id = c.applied_run_id
+      WHERE t.account_id = $1 AND t.work_item_id = $2 AND t.to_stage = 'changes_requested' AND c.kind = 'run_note' AND c.status IN ('accepted', 'applied')`,
+    [accountId, workItemId],
+  );
+  if (rows.length === 0) return { waiting: null, turnedDown: [], lastRun: null, running: false };
+  const { rows: last } = await client.query<{ id: string; status: string }>("SELECT id, status FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' ORDER BY created_at DESC, id LIMIT 1", [accountId, workItemId]);
+  return {
+    waiting: rows.some((r) => r.status === 'accepted') ? 'untaken' : rows.some((r) => r.failed) ? 'run_failed' : null,
+    turnedDown: [...new Set(rows.flatMap((r) => (r.head === null ? [] : [r.head])))],
+    lastRun: last[0]?.id ?? null,
+    running: last[0]?.status === 'pending' || last[0]?.status === 'running',
+  };
+}
+
+/**
+ * What the card says instead of anything that promises a send, while a person's note holds one. `owed`: something of this change is not in the public
+ * repository as far as the card knows. Null: the note holds nothing here, or the run that has it is still going.
+ */
+export async function readHeldSendSentence(client: PoolClient, accountId: string, workItemId: string, opts: { owed: boolean; canPress: boolean; canRequest: boolean }): Promise<string | null> {
+  const hold = await readPublishHold(client, accountId, workItemId);
+  if (hold.running || hold.lastRun === null) return null;
+  const { rows } = await client.query<{ why: string }>(
+    `SELECT e.payload->>'why' AS why FROM run_events e WHERE e.account_id = $1 AND e.run_id = $2 AND e.kind = $3
+       AND NOT EXISTS (SELECT 1 FROM plane_push_attempts a JOIN agent_runs pr ON pr.account_id = a.account_id AND pr.id = a.run_id WHERE a.account_id = e.account_id AND pr.parent_run_id = e.run_id)`,
+    [accountId, hold.lastRun, SEND_HELD_EVENT],
+  );
+  if (!opts.owed && rows.length === 0) return null;
+  // Only a button the card offers is named.
+  const press = 'Press Try the push again to send the version as it is';
+  const way = opts.canPress ? (opts.canRequest ? ` ${press}, or press Request changes for another round.` : ` ${press}.`) : opts.canRequest ? ' Press Request changes for another round.' : '';
+  if (hold.waiting === 'untaken') return 'Nothing is sent by itself while your Request changes waits for a fix run.';
+  if (hold.waiting === 'run_failed') return `Nothing is sent by itself: you asked for changes, and the run that took your note did not finish its work.${way}`;
+  return rows.some((r) => r.why === 'turned_down') ? `Nothing was sent: the run that took your note changed nothing, so this is still the version you asked to change.${way}` : null;
+}
+
+/**
+ * Items whose newest build run had a send held and that nothing holds any more. A send held before anything was pushed leaves no attempt behind, so no other
+ * list of the wake finds it: its run is settled again. A run that has made a publish attempt is not listed. However old the hold is: a note can be withdrawn late.
+ * An item parked for a person or sent back to discussion is not listed: its press is the way on.
+ */
+export async function readHeldSends(client: PoolClient, accountId: string, only: { repoId?: string; workItemId?: string }, opts: { limit: number }): Promise<Array<{ id: string; repo_id: string; run_id: string }>> {
+  // The limit counts only what can be sent, so neither held ones nor turned-down versions can keep another off the list. The two conditions on the notes are
+  // `readPublishHold`'s `waiting`, in one query.
+  const { rows } = await client.query<{ id: string; repo_id: string; run_id: string }>(
+    `SELECT w.id, w.repo_id, r.id AS run_id FROM work_items w
+       CROSS JOIN LATERAL (SELECT x.id, x.status FROM agent_runs x WHERE x.account_id = w.account_id AND x.work_item_id = w.id AND x.role = 'executor' ORDER BY x.created_at DESC, x.id LIMIT 1) r
+      WHERE w.account_id = $1 AND ($2::uuid IS NULL OR w.repo_id = $2) AND ($3::uuid IS NULL OR w.id = $3) AND w.halted_at IS NULL AND w.stage <> ALL($4::text[]) AND r.status = 'succeeded'
+        AND EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = w.account_id AND e.run_id = r.id AND e.kind = $5)
+        AND NOT EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = w.account_id AND e.run_id = r.id AND e.kind = $5 AND e.payload->>'why' = 'turned_down')
+        AND NOT EXISTS (SELECT 1 FROM plane_push_attempts a JOIN agent_runs pr ON pr.account_id = a.account_id AND pr.id = a.run_id WHERE a.account_id = w.account_id AND pr.parent_run_id = r.id)
+        AND NOT EXISTS (SELECT 1 FROM work_item_transitions t JOIN work_item_corrections c ON c.account_id = t.account_id AND c.work_item_id = t.work_item_id AND t.source_ref = 'request_changes:' || c.id::text
+                         WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'changes_requested' AND c.kind = 'run_note'
+                           AND (c.status = 'accepted' OR (c.status = 'applied' AND c.applied_run_id IS NOT NULL AND NOT EXISTS (
+                                 SELECT 1 FROM agent_runs took JOIN agent_runs ok ON ok.account_id = took.account_id AND ok.work_item_id = took.work_item_id AND ok.role = 'executor' AND ok.status = 'succeeded' AND ok.created_at >= took.created_at
+                                  WHERE took.account_id = c.account_id AND took.id = c.applied_run_id))))
+      ORDER BY w.created_at, w.id LIMIT $6`,
+    [accountId, only.repoId ?? null, only.workItemId ?? null, [...TERMINAL_WORK_ITEM_STAGES, ...IN_DISCUSSION_STAGES, 'needs_human'], SEND_HELD_EVENT, opts.limit],
+  );
+  return rows;
+}
+
+/** Whether a person asked for changes on the item after `since`. */
+export async function hasNoteSince(client: PoolClient, accountId: string, workItemId: string, since: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM work_item_transitions t JOIN work_item_corrections c ON c.account_id = t.account_id AND c.work_item_id = t.work_item_id AND t.source_ref = 'request_changes:' || c.id::text
+      WHERE t.account_id = $1 AND t.work_item_id = $2 AND t.to_stage = 'changes_requested' AND c.kind = 'run_note' AND c.status IN ('accepted', 'applied') AND c.created_at > $3::timestamptz LIMIT 1`,
+    [accountId, workItemId, since],
+  );
+  return rows.length > 0;
 }
 
 /** A person's note no fix run has taken, on an item nothing is running for: it holds every merge until a fix run takes it or it is withdrawn. */

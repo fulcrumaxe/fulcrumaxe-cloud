@@ -2,9 +2,10 @@ import { estimateOnlyAskSql, raisedPastAskSql } from '../decisions/spendAskState
 import type { PoolClient } from 'pg';
 import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
-import { RESTACK_CURES, mayPushRefusedUpdate, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, readRetryCommit, readRetryFacts, restackBlock, type PlanePushRow } from './planePushRecord.js';
+import { RESTACK_CURES, isDeterministicScanRefusal, mayPushRefusedUpdate, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, readRetryCommit, readRetryFacts, restackBlock, type PlanePushRow } from './planePushRecord.js';
 import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
 import { readHeldRestackSentence } from '../work-items/restackHold.js';
+import { readHeldSendSentence } from '../work-items/personObjection.js';
 import { readUpdateWakeCheck, readWakeCheck } from './publishWakeCheck.js';
 import { readTransientSentence } from './publishTransient.js';
 import { REPUBLISH_BRANCH_CHANGED, REPUBLISH_BRANCH_CHANGED_SENTENCE, REPUBLISH_NO_RECORD_SENTENCE } from '../work-items/baseSync.js';
@@ -191,14 +192,25 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
       notThere = refusedUpdateSentence(!wake.ok && (final || !wake.note) ? wake.why : (wake.note ?? null)) + (actions.includes('retry_push') ? ` The commit to push is ${retry.refusedHead!.slice(0, 7)}.` : '');
     }
   }
-  // A first publish held for a person names the commit the press will send, also after a press that was refused for something else.
-  const heldCommit = push.state === 'refused' ? heldCommitSentence(await readHeldHead(client, accountId, workItemId)) : '';
   // GitHub not answering is retried by the platform (publishTransient.ts): the card says so, or that it has stopped.
   const retrying = push.state === 'refused' || push.state === 'pushed_pr_not_opened' ? await readTransientSentence(client as PoolClient, accountId, workItemId) : '';
+  // A person's note holds every send nobody presses for: no other sentence may promise one.
+  // A send held for a person's note and never made is owed too.
+  const unsent = facts?.push?.unsent != null;
+  const retryCommit = actions.includes('retry_push') ? await readRetryCommit(client, accountId, workItemId) : null;
+  const held = await readHeldSendSentence(client as PoolClient, accountId, workItemId, { owed: unsent || notThere !== null || push.state === 'refused' || push.state === 'pushed_pr_not_opened', canPress: actions.includes('retry_push'), canRequest: facts !== null && operatorVerdict('request_changes', facts).ok });
+  // A commit other than the one the send was held at is said to be a new one, not only shown as another id.
+  const moved = retryCommit !== null && unsent && facts!.push!.unsent!.head !== retryCommit;
+  const named = retryCommit === null ? '' : moved ? ` The branch has changed since; this is the new version: ${retryCommit.slice(0, 7)}.` : ` The commit to push is ${retryCommit.slice(0, 7)}.`;
+  // A first publish held for a person names the commit the press will send, also after a press that was refused for something else. A record the scan
+  // refused, with a send held since, keeps the refusal named and names the commit the press sends.
+  const heldCommit = push.state !== 'refused' ? '' : unsent && retryCommit !== null && isDeterministicScanRefusal(code) ? named : heldCommitSentence(await readHeldHead(client, accountId, workItemId));
+  // The note has been withdrawn and nothing has gone out yet.
+  const notSent = unsent && push.state === 'pr_opened' && notThere === null && actions.includes('retry_push') ? `This version has not been sent. Press Try the push again to send it.${named}` : null;
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
-    sentence: heldUpdateSentence(facts) ?? notThere ?? (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
+    sentence: (held !== null && held.includes('Press Try the push again') ? held + named : held) ?? heldUpdateSentence(facts) ?? notThere ?? notSent ??(push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
       ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
       : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts), retrying].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts) + heldCommit),
     repo: push.codeRepo,
@@ -207,6 +219,6 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
     pr_url: push.prUrl,
     head_sha: push.headSha,
     actions,
-    retry_commit: actions.includes('retry_push') ? await readRetryCommit(client, accountId, workItemId) : null,
+    retry_commit: retryCommit,
   };
 }

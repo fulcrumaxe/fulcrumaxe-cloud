@@ -8,6 +8,7 @@ import { findMissedGateAsks } from "./gateReask.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { readLookDue } from "@fx/core/src/work-items/partContext.js";
 import { readOverlapUpdateDue } from "@fx/core/src/work-items/overlapUpdate.js";
+import { readHeldSends } from "@fx/core/src/work-items/personObjection.js";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
 import { PUBLISH_LOST_AFTER_MS, WAKE_RETRY_CODES } from "./planePublish.js";
 import { heldArms } from "./holdDisarm.js";
@@ -80,6 +81,7 @@ export async function refusedPublishItems(pool: Pool, input: { accountId: string
     ...(await pairedDueParts(c, input.accountId, input.repoId)),
     ...(await pairedOverlapped(c, input.accountId, input.repoId)),
     ...(await readTransientDue(c, input.accountId, { repoId: input.repoId }, WAKE_LIST_LIMIT)),
+    ...(await readHeldSends(c, input.accountId, { repoId: input.repoId }, { limit: WAKE_LIST_LIMIT })),
   ]);
   return [...new Set(rows.map((r) => r.id))].slice(0, WAKE_LIST_LIMIT);
 }
@@ -112,7 +114,7 @@ export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerP
   return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) => {
     const first = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows;
     const updates = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${UPDATE_CANDIDATE_SQL}`, updateArgs(accountId))).rows;
-    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId)), ...(await pairedOverlapped(c, accountId)), ...(await readTransientDue(c, accountId, {}, WAKE_LIST_LIMIT))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
+    return [...new Set([...first, ...updates, ...(await pairedDueParts(c, accountId)), ...(await pairedOverlapped(c, accountId)), ...(await readTransientDue(c, accountId, {}, WAKE_LIST_LIMIT)), ...(await readHeldSends(c, accountId, {}, { limit: WAKE_LIST_LIMIT }))].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
   });
 }
 

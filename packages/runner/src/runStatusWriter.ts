@@ -121,6 +121,8 @@ export interface InsertAgentRunParams {
    * create back (no run row, no claim). Absent, the create is exactly what it
    * was before this field existed. */
   inCreateTransaction?: (client: PoolClient, runId: string) => Promise<void>;
+  /** Runs first in the create transaction, before it takes any lock: for a lock that has to be got before the item's rows (creating the run locks them). A throw rolls the create back. */
+  beforeCreate?: (client: PoolClient) => Promise<void>;
   /** D#31 API-6b-2 (R-PERSIST): the run's start prompt, kept as one platform-only `run.input` event in the create transaction so a retry can re-use it. */
   startPrompt?: string;
   /** Platform-only facts about how the run was started (a retry's model and escalation), kept in the `run.input` payload under `meta`. */
@@ -504,6 +506,7 @@ export async function insertAgentRun(pool: Pool, params: InsertAgentRunParams): 
   const resolved = exposure;
   try {
     await withTenant(pool, params.accountId, async (client) => {
+      if (params.beforeCreate) await params.beforeCreate(client);
       let frozen = resolved;
       if (params.workItemId) {
         await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, [

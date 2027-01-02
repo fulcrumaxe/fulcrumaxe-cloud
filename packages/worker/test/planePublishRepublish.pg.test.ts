@@ -13,6 +13,7 @@ import { checkPublicBranch } from "../src/fixRoundHeads.js";
 import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { requestChanges } from "@fx/core/src/work-items/operatorMoves.js";
+import { markCorrectionApplied } from "@fx/core/src/corrections/index.js";
 import { loadPlanData } from "@fx/plan-data";
 import { PUBLIC_CHANGE_REFUSAL_REASON as REASON } from "@fx/core/src/repos/publicChangeCopy.js";
 import { republishFailedSentence, FIX_ROUND_STOP_SENTENCE, REPUBLISH_BRANCH_MOVED_SENTENCE, REPUBLISH_FAILED_PRESS_SENTENCE, REPUBLISH_FAILED_ROUNDS_SENTENCE, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE_SENTENCE, REPUBLISH_PAIRING_OFF_SENTENCE, REPUBLISH_PR_CLOSED_SENTENCE, REPUBLISH_PR_MERGED_SENTENCE, REPUBLISH_TIP_MOVED_SENTENCE } from "@fx/core/src/work-items/baseSync.js";
@@ -440,7 +441,13 @@ describe("a sandbox fix round updates the open public pull request [pg]", () => 
       await requestChanges({ pool: appPool, principal: { accountId: A.accountId, userId: A.userId, role: "owner" } }, A.workItemId, "Publish this again.");
       expect(await stageOf()).toBe("changes_requested");
       output = () => say(updated());
-      expect((await settle(await fixRound())).publish).toMatchObject({ kind: "updated" });
+      // As a real fix run does when it starts: it takes the note. While no run has, nothing is sent by itself.
+      const round = await fixRound();
+      await withTenant(writerPool, A.accountId, async (c) => {
+        const { rows } = await c.query("SELECT id FROM work_item_corrections WHERE work_item_id = $1 AND kind = 'run_note' AND status = 'accepted'", [A.workItemId]);
+        for (const note of rows) await markCorrectionApplied(c, { id: note.id as string, runId: round });
+      });
+      expect((await settle(round)).publish).toMatchObject({ kind: "updated" });
       expect(await planeRow()).toMatchObject({ state: "pr_opened", head_sha: NEW_HEAD, pr_number: 9 });
       expect(gh.opened).toBe(0);
     });

@@ -123,7 +123,8 @@ describe('retry_push and open_pr routes (D#598 P1f-6b)', { timeout: 120_000 }, (
     const res = await post(p, `/work-items/${item}/retry-push`);
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ work_item_id: item, state: 'started' });
-    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item, commit: null }]);
+    // The press's time is the database's own, which is the clock a person's note is stamped with.
+    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item, commit: null, pressedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+[+-]\d{2}:\d{2}$/) }]);
     const rows = await audits(p.accountId);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.payload).toMatchObject({ work_item_id: item, action: 'retry_push', public_change_state: 'refused', commit: null });
@@ -137,7 +138,7 @@ describe('retry_push and open_pr routes (D#598 P1f-6b)', { timeout: 120_000 }, (
     const item = await seed(p.accountId, REFUSED);
     await cardNames(p.accountId, item, SHA);
     expect((await post(p, `/work-items/${item}/retry-push`, { commit: SHA })).status).toBe(202);
-    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item, commit: SHA }]);
+    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item, commit: SHA, pressedAt: expect.any(String) }]);
     expect((await audits(p.accountId)).map((r) => r.payload.commit)).toEqual([SHA]);
   });
 

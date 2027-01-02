@@ -10,6 +10,10 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
+import { requestChanges } from "@fx/core/src/work-items/operatorMoves.js";
+import { decideCorrection, markCorrectionApplied } from "@fx/core/src/corrections/index.js";
+import { loadPlanData } from "@fx/plan-data";
+import { readHeldSends } from "@fx/core/src/work-items/personObjection.js";
 import { readPublicChange, RESTACK_FAILED_SENTENCE } from "@fx/core/src/repos/publicChange.js";
 import { readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
 import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
@@ -1710,6 +1714,355 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const askGate: PlanePublishDeps["askGate"] = async (i) => void asked.push(i.publicHead);
     const wakes = async () => (await admin.query("SELECT count(*)::int AS n FROM run_events WHERE account_id = $1 AND kind = 'plane.update_wake'", [A.accountId])).rows[0].n as number;
     beforeEach(() => void (asked.length = 0));
+
+    describe("with a person's Request changes that no fix run has done", () => {
+      // A person's note needs a published Spec to fix against.
+      beforeEach(async () => void (await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), 'system')", [A.accountId, A.workItemId])));
+      /** The person's own press. */
+      const requestChange = () => requestChanges({ pool: appPool, principal: { accountId: A.accountId, userId: A.userId, role: "owner" } }, A.workItemId, "Say it another way.");
+
+      it("a refused update is not sent once the mains agree", async () => {
+        await refusedUpdate();
+        const branch = await publicBranch();
+        const before = rev(pub, branch);
+        await requestChange();
+        caughtUp();
+        expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "skipped" });
+        expect({ attempts: await attempts(), head: rev(pub, branch), asked }).toEqual({ attempts: ["push:pr_opened", "fix_round:base_diverged"], head: before, asked: [] });
+      });
+
+      it("a note made while that send is being prepared still stops it", async () => {
+        await refusedUpdate();
+        caughtUp();
+        let pressed = 0;
+        // The live pull request is read after the send's last look at the note, so what stops it is the check made where its run is created.
+        const hosted = { ...deps().hosted, pullRequestState: async () => (++pressed === 1 && (await requestChange()), "open" as const) };
+        expect(await wake(A.workItemId, { hosted, askGate })).toMatchObject({ kind: "skipped" });
+        expect({ pressed, attempts: (await attempts()).length }).toEqual({ pressed: 1, attempts: 2 });
+      });
+
+      it("a note made while a person's press is being prepared stops that press", async () => {
+        await refusedUpdate();
+        caughtUp();
+        const commit = (await card()).retry_commit;
+        const before = (await attempts()).length;
+        const pressedAt = (await admin.query<{ at: string }>("SELECT to_jsonb(now()) #>> '{}' AS at")).rows[0]!.at;
+        let asked = 0;
+        const hosted = { ...deps().hosted, pullRequestState: async () => (++asked === 1 && (await requestChange()), "open" as const) };
+        const result = await createPlanePublish({ ...deps(), hosted }).retryPublish({ accountId: A.accountId, workItemId: A.workItemId, commit, pressedAt });
+        expect(result).toMatchObject({ kind: "skipped" });
+        expect({ asked, attempts: (await attempts()).length }).toEqual({ asked: 1, attempts: before });
+      });
+
+      it("a first publish the scan refused, held and then freed: the card names the refusal and the press sends the changed branch", async () => {
+        await publicRepoRow();
+        // A made-up value of a key's form, put together from parts: the real scan refuses it.
+        const key = ["Zq7", "w".repeat(29), "K".repeat(29), "4mT"].join("");
+        const base = rev(priv, "main");
+        commit(priv, BRANCH, { [GEN]: gen("ITEM"), "src/feature.txt": `token = "${key}"\n` }, "main");
+        const build = await run({ head: base, marker: 5 });
+        await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+        expect((await settle(build)).publish).toMatchObject({ code: "scan_refused" });
+        const round = await fixRun("succeeded", { "src/feature.txt": "feature\n" }, false);
+        // The note lands before the run's publish.
+        await requestChange();
+        expect((await settle(round)).publish).toMatchObject({ kind: "skipped" });
+        await withdraw();
+        expect((await card()).sentence).toContain("Refused: the scan found");
+        await pressSends("published");
+      });
+
+      it("a press made after the branch moved says there is a new version", async () => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        await requestChange();
+        await settle(round);
+        await fixRun("failed");
+        const old = (await card()).retry_commit;
+        commit(priv, BRANCH, { "src/later.txt": "later\n" });
+        await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId, commit: old });
+        expect((await card()).sentence).toContain(`The branch has changed since; this is the new version: ${rev(priv, BRANCH).slice(0, 7)}.`);
+      });
+
+      it.each(["discussing", "needs_human"])("a held send is not made by itself once the item is %s", async (stage) => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        await requestChange();
+        await settle(round);
+        await admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [A.workItemId, stage]);
+        await withdraw();
+        const before = await sent();
+        expect(await items()).toEqual([]);
+        expect(await wake(A.workItemId, { askGate })).not.toMatchObject({ kind: "updated" });
+        expect(await sent()).toEqual(before);
+      });
+
+      /** The fix run that takes the note: it starts from the private branch as it stands, commits `files` where given, and ends as `status`. */
+      async function fixRun(status: "succeeded" | "failed" | "cancelled", files?: Record<string, string>, update = true): Promise<string> {
+        const from = rev(priv, BRANCH);
+        const base = rev(priv, "main");
+        if (files) commit(priv, BRANCH, files);
+        const id = await run(update ? { base: { sha: base, branch: BRANCH } } : {});
+        await admin.query("UPDATE agent_runs SET status = $1 WHERE id = $2", [status, id]);
+        await withTenant(writerPool, A.accountId, async (c) => {
+          await recordDriverEvent(c, A.accountId, { workItemId: A.workItemId, kind: "fix_round_started", runId: id, headSha: from, dedupeKey: `fix:${id}`, round: 1 });
+          const { rows } = await c.query("SELECT id FROM work_item_corrections WHERE work_item_id = $1 AND kind = 'run_note' AND status = 'accepted'", [A.workItemId]);
+          for (const note of rows) await markCorrectionApplied(c, { id: note.id as string, runId: id });
+        });
+        return id;
+      }
+      const withdraw = async () => {
+        const { id } = (await admin.query("SELECT id FROM work_item_corrections WHERE work_item_id = $1 AND status = 'accepted'", [A.workItemId])).rows[0];
+        await decideCorrection({ pool: appPool, principal: { accountId: A.accountId, userId: A.userId } }, { id: id as string, to: "superseded", via: "workspace" });
+      };
+      const press = async () => worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId, commit: (await card()).retry_commit });
+      /** What stands in the public repository, and the sends counted for it. */
+      const sent = async () => ({ head: rev(pub, await publicBranch()), attempts: (await attempts()).length });
+
+      it.each(["failed", "cancelled"] as const)("a refused update stays held when the run that took the note %s, the card says why, and the person's press sends it", async (status) => {
+        await refusedUpdate();
+        const before = await sent();
+        await requestChange();
+        await fixRun(status);
+        caughtUp();
+        expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "skipped" });
+        expect(await sent()).toEqual(before);
+        const shown = await card();
+        expect(shown.sentence).toBe("Nothing is sent by itself: you asked for changes, and the run that took your note did not finish its work. Press Try the push again to send the version as it is, or press Request changes for another round. The commit to push is " + rev(priv, BRANCH).slice(0, 7) + ".");
+        expect(shown.actions).toContain("retry_push");
+        expect(await press()).toMatchObject({ kind: "updated" });
+      });
+
+      it("a refused first publish stays held when the run that took the note failed", async () => {
+        await refused();
+        await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+        await requestChange();
+        await fixRun("failed", undefined, false);
+        caughtUp();
+        expect(await wake()).toMatchObject({ kind: "skipped" });
+        expect(await attempts()).toEqual(["push:base_diverged"]);
+        expect((await card()).sentence).toContain("did not finish its work");
+      });
+
+      // A send is held and no note waits any more: the card offers the press, names the commit, and the press sends. Each of these had no way on.
+      const WAY = (commit: string) => `Press Try the push again to send the version as it is, or press Request changes for another round. The commit to push is ${commit.slice(0, 7)}.`;
+      async function pressSends(kind: "updated" | "published" = "updated"): Promise<void> {
+        const shown = await card();
+        expect(shown.actions).toContain("retry_push");
+        expect(shown.retry_commit).toBe(rev(priv, BRANCH));
+        expect(JSON.stringify(await press())).toContain(`"kind":"${kind}"`);
+        expect((await card()).sentence).not.toMatch(/Nothing|has not been sent/);
+        expect((await card()).actions).not.toContain("retry_push");
+      }
+
+      it("a refused update, then a run that changed nothing: the press sends", async () => {
+        await refusedUpdate();
+        await requestChange();
+        caughtUp();
+        const round = await fixRun("succeeded");
+        expect((await settle(round)).publish).toMatchObject({ kind: "skipped" });
+        expect((await card()).sentence).toContain(WAY(rev(priv, BRANCH)));
+        await pressSends();
+      });
+
+      it.each(["succeeded", "failed"] as const)("an update held and never sent, then a run that %s without a change: the press sends", async (status) => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        await requestChange();
+        expect((await settle(round)).publish).toMatchObject({ kind: "skipped" });
+        const next = await fixRun(status);
+        if (status === "succeeded") expect((await settle(next)).publish).toMatchObject({ kind: "skipped" });
+        expect((await card()).sentence).toContain(WAY(rev(priv, BRANCH)));
+        await pressSends();
+      });
+
+      it("with every fix round used, only the press is named", async () => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        await requestChange();
+        await settle(round);
+        await fixRun("failed");
+        for (let i = 0; i < loadPlanData().caps.maxFixRounds; i++) await withTenant(writerPool, A.accountId, (c) => recordDriverEvent(c, A.accountId, { workItemId: A.workItemId, kind: "fix_round_started", dedupeKey: `used:${i}` }));
+        expect((await card()).sentence).not.toContain("Request changes for another round");
+        await pressSends();
+      });
+
+      it("a first publish held and never sent, then a failed run: the press sends", async () => {
+        await publicRepoRow();
+        const build = await built();
+        await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+        await requestChange();
+        expect((await settle(build)).publish).toMatchObject({ kind: "skipped" });
+        await fixRun("failed", undefined, false);
+        await pressSends("published");
+      });
+
+      it("held sends older than a free one do not use up the limit of the list", async () => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        await requestChange();
+        await settle(round);
+        // A newer item whose held send nothing holds: a copy of this one, with no note.
+        const other = randomUUID();
+        const { rows } = await admin.query<{ c: string }>("SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position) AS c FROM information_schema.columns WHERE table_name = 'work_items' AND is_generated = 'NEVER'");
+        await admin.query(`INSERT INTO work_items (${rows[0]!.c}) SELECT ${rows[0]!.c} FROM (SELECT (jsonb_populate_record(w, jsonb_build_object('id', $2::text, 'github_number', 900, 'created_at', now() + interval '1 day'))).* FROM work_items w WHERE w.id = $1) x`, [A.workItemId, other]);
+        const its = await run({ item: other });
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.send_held', '{}')", [A.accountId, its]);
+        // And one between them whose held version was turned down: nothing will send that by itself.
+        const down = randomUUID();
+        await admin.query(`INSERT INTO work_items (${rows[0]!.c}) SELECT ${rows[0]!.c} FROM (SELECT (jsonb_populate_record(w, jsonb_build_object('id', $2::text, 'github_number', 901, 'created_at', now() + interval '1 hour'))).* FROM work_items w WHERE w.id = $1) x`, [A.workItemId, down]);
+        const turned = await run({ item: down });
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.send_held', '{\"why\":\"turned_down\"}')", [A.accountId, turned]);
+        const listed = (limit: number) => withTenant(writerPool, A.accountId, (c) => readHeldSends(c, A.accountId, {}, { limit }));
+        expect((await listed(1)).map((r) => r.id)).toEqual([other]);
+        expect((await listed(10)).map((r) => r.id)).toEqual([other]);
+      });
+
+      it("a held send is still taken up when the note is withdrawn more than a week later", async () => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        await requestChange();
+        await settle(round);
+        await admin.query("UPDATE run_events SET created_at = now() - interval '8 days' WHERE run_id = $1 AND kind = 'plane.send_held'", [round]);
+        await withdraw();
+        expect(await items()).toEqual([A.workItemId]);
+        expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "updated" });
+      });
+
+      it("a fix run that succeeded without a new commit sends nothing, the card says so, and another round is the way on", async () => {
+        await fixRoundReady();
+        await publicRepoRow();
+        const before = await sent();
+        await requestChange();
+        const round = await fixRun("succeeded");
+        expect((await settle(round)).publish).toMatchObject({ kind: "skipped" });
+        expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "skipped" });
+        expect(await sent()).toEqual(before);
+        expect((await card()).sentence).toContain("Nothing was sent: the run that took your note changed nothing, so this is still the version you asked to change.");
+        await requestChange();
+        const again = await fixRun("succeeded", { "src/feature.txt": "feature, answered\n" });
+        expect((await settle(again)).publish).toMatchObject({ kind: "updated" });
+        expect((await card()).sentence).not.toContain("Nothing was sent");
+      });
+
+      it("a press made before the note and carried out after it sends nothing; one made after it sends", async () => {
+        await refusedUpdate();
+        const before = await sent();
+        const commit = (await card()).retry_commit;
+        // Past the helper, which carries no time: the step itself, as the job calls it.
+        const press = (pressedAt: string) => createPlanePublish(deps()).retryPublish({ accountId: A.accountId, workItemId: A.workItemId, commit, pressedAt });
+        const early = new Date(Date.now() - 60_000).toISOString();
+        await requestChange();
+        caughtUp();
+        expect(await press(early)).toMatchObject({ kind: "skipped" });
+        expect(await sent()).toEqual(before);
+        expect((await card()).sentence).toBe("Nothing is sent by itself while your Request changes waits for a fix run.");
+        expect(await press(new Date(Date.now() + 60_000).toISOString())).toMatchObject({ kind: "updated" });
+      });
+
+      // The two sides of the item's lock, each held first. Creating a send's run locks the work item's row, so the shared lock has to be got before that.
+      it("while a note's press holds the item's lock, a send holds nothing of the item it waits for", async () => {
+        await refusedUpdate();
+        caughtUp();
+        const holder = await adminPool.connect();
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`merge_decision:${A.accountId}:${A.workItemId}`]);
+          const send = wake(A.workItemId, { askGate });
+          await expect.poll(async () => (await admin.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows[0].n, { timeout: 20_000, interval: 20 }).toBeGreaterThan(0);
+          // What the press goes on to lock, after the shared lock it holds.
+          await holder.query("SELECT 1 FROM work_items WHERE id = $1 FOR UPDATE NOWAIT", [A.workItemId]);
+          await holder.query("COMMIT");
+          expect(await send).toMatchObject({ kind: "updated" });
+        } finally {
+          await holder.query("ROLLBACK");
+          holder.release();
+        }
+      });
+
+      it("while a send holds the item's lock, a note's press waits for it and neither is lost to a deadlock", async () => {
+        await refusedUpdate();
+        caughtUp();
+        const holder = await adminPool.connect();
+        try {
+          await holder.query("BEGIN");
+          // Stops the send after it has the shared lock and has created its run, before it commits.
+          await holder.query("SELECT 1 FROM plane_pushes WHERE work_item_id = $1 FOR UPDATE", [A.workItemId]);
+          const send = wake(A.workItemId, { askGate });
+          const waiting = async (kind: string) => (await admin.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = $1 AND NOT granted", [kind])).rows[0].n as number;
+          await expect.poll(() => waiting("transactionid"), { timeout: 20_000, interval: 20 }).toBeGreaterThan(0);
+          const note = requestChange().then(
+            () => "stored",
+            (err: { code?: string }) => err.code ?? "refused",
+          );
+          await expect.poll(() => waiting("advisory"), { timeout: 20_000, interval: 20 }).toBeGreaterThan(0);
+          await holder.query("COMMIT");
+          expect(await send).toMatchObject({ kind: "updated" });
+          expect(await note).not.toBe("40P01");
+        } finally {
+          await holder.query("ROLLBACK");
+          holder.release();
+        }
+      });
+
+      it("the update of a finished fix run waits while a note waits, and goes out without a press once the note is withdrawn", async () => {
+        const round = await fixRoundReady();
+        await publicRepoRow();
+        const before = await sent();
+        await requestChange();
+        expect((await settle(round)).publish).toMatchObject({ kind: "skipped" });
+        expect(await sent()).toEqual(before);
+        expect((await card()).sentence).toBe("Nothing is sent by itself while your Request changes waits for a fix run.");
+        expect(await items()).toEqual([]);
+        await withdraw();
+        expect(await items()).toEqual([A.workItemId]);
+        expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "updated" });
+        expect(asked).toEqual([rev(pub, await publicBranch())]);
+        expect(await items()).toEqual([]);
+      });
+
+      it("a first publish held the same way goes out once the note is withdrawn", async () => {
+        await publicRepoRow();
+        const build = await built();
+        await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+        await requestChange();
+        expect((await settle(build)).publish).toMatchObject({ kind: "skipped" });
+        expect(await attempts()).toEqual([]);
+        await withdraw();
+        expect(await items()).toEqual([A.workItemId]);
+        expect(await wake()).toMatchObject({ kind: "published", state: "pr_opened" });
+      });
+
+      it("two notes in a row: only a version made after the second one goes out", async () => {
+        await fixRoundReady();
+        await publicRepoRow();
+        const before = await sent();
+        await requestChange();
+        const first = await fixRun("succeeded", { "src/feature.txt": "feature, first answer\n" });
+        await requestChange();
+        expect((await settle(first)).publish).toMatchObject({ kind: "skipped" });
+        await fixRun("failed");
+        expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "skipped" });
+        expect(await sent()).toEqual(before);
+        const third = await fixRun("succeeded", { "src/feature.txt": "feature, second answer\n" });
+        expect((await settle(third)).publish).toMatchObject({ kind: "updated" });
+        expect(git(pub, "show", `${await publicBranch()}:src/feature.txt`)).toBe("feature, second answer");
+      });
+
+      it("a first publish refused for a moved main is not sent either", async () => {
+        await refused();
+        await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+        await admin.query(
+          `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+           VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+          [randomUUID(), A.accountId, A.workItemId, `session:${A.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: A.workItemId, advance: "started" })],
+        );
+        await requestChange();
+        caughtUp();
+        expect(await wake()).toMatchObject({ kind: "skipped" });
+        expect(await attempts()).toEqual(["push:base_diverged"]);
+      });
+    });
 
     it("a refused update of an open pull request: nothing until the private main has the change, then the wake sends it and asks the merge check once", async () => {
       await refusedUpdate();

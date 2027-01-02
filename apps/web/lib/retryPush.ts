@@ -6,9 +6,10 @@ import { getWorker } from "./worker";
  * D#598 P1f-6b: the `startRetryPush` port of the work-item action route. Same shape as `createStartAdvance`: the Workflow start is injectable so a test needs no
  * service, and a start that is refused rejects (the route then answers 503 and no attempt was made).
  */
-export function createStartRetryPush(deps: { start: (workflow: typeof retryPushWorkflow, args: [RetryPushArgs]) => Promise<unknown> } = { start }): (args: { accountId: string; userId: string; workItemId: string; commit: string | null }) => Promise<void> {
-  return async ({ accountId, workItemId, commit }) => {
-    await deps.start(retryPushWorkflow, [{ accountId, workItemId, commit }]);
+export function createStartRetryPush(deps: { start: (workflow: typeof retryPushWorkflow, args: [RetryPushArgs]) => Promise<unknown> } = { start }): (args: { accountId: string; userId: string; workItemId: string; commit: string | null; pressedAt: string }) => Promise<void> {
+  return async ({ accountId, workItemId, commit, pressedAt }) => {
+    // When it was pressed goes along: the job can run later, and what the person said in between is newer than this press.
+    await deps.start(retryPushWorkflow, [{ accountId, workItemId, commit, pressedAt }]);
   };
 }
 

@@ -224,14 +224,17 @@ export async function reopenWorkItem(ctx: OperatorMoveCtx, workItemId: string): 
  * A press of Try the push again carries `commit`, the private commit the card named (null when it named none). A press without it, or for a commit the card no longer
  * names, is refused here, before anything is written or started; the worker checks the same commit against the branch before it sends.
  */
-export async function requestPublicChangeAction(ctx: OperatorMoveCtx, workItemId: string, action: 'retry_push' | 'open_pr', commit?: string | null): Promise<void> {
+export async function requestPublicChangeAction(ctx: OperatorMoveCtx, workItemId: string, action: 'retry_push' | 'open_pr', commit?: string | null): Promise<{ pressedAt: string }> {
   if (!UUID_RE.test(workItemId)) throw new NotFoundError('not found');
   const { accountId, userId } = ctx.principal;
-  await withTenant(ctx.pool, accountId, userId, async (client) => {
+  return withTenant(ctx.pool, accountId, userId, async (client) => {
     const facts = await allowed(client, ctx, workItemId, action);
     if (action === 'retry_push' && (commit === undefined || commit !== (await readRetryCommit(client, accountId, workItemId)))) throw new OperatorMovedOnError();
     // `commit`: the full id of the private commit the person approved for sending, or null when the card named none.
     await audit(client, 'work_item.sent_back', { work_item_id: workItemId, action, from_stage: facts.stage, public_change_state: facts.push?.state ?? null, ...(action === 'retry_push' ? { commit } : {}) });
+    // When it was pressed, by the database's clock: the one a person's note is stamped with, so that the two can be compared.
+    const { rows } = await client.query<{ at: string }>("SELECT to_jsonb(now()) #>> '{}' AS at");
+    return { pressedAt: rows[0]!.at };
   });
 }
 
