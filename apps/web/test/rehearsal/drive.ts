@@ -104,7 +104,9 @@ export interface Scenario {
    */
   privateSynced?: boolean;
   /** The same program, caught behind: it copies nothing until a publish has been refused for a public main that is ahead, and follows a few ticks after that. */
-  privateFollows?: "late";
+  privateFollows?: "late" | "asked";
+  /** The private repository starts from the public one's commit, as a real pair does. Without it the two share no history. */
+  sharedHistory?: boolean;
   /** The panel seat whose agent run fails. */
   failingSeat?: string;
   /** A real tree both repositories start from, instead of the two-file toy. */
@@ -243,6 +245,10 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
   if (scenario.tree) {
     github.addRepo(owner, "widgets-public", publicId, false, {}, scenario.tree);
     const privateRepo = github.addRepo(owner, "widgets", privateId, true, {}, scenario.tree);
+    github.commit(privateRepo, "main", { "docs/ops/notes.md": "private\n" }, "the private files");
+  } else if (scenario.sharedHistory) {
+    const first = github.addRepo(owner, "widgets-public", publicId, false, seed);
+    const privateRepo = github.addRepo(owner, "widgets", privateId, true, {}, { repo: first.dir, commit: github.head(first, "main")! });
     github.commit(privateRepo, "main", { "docs/ops/notes.md": "private\n" }, "the private files");
   } else {
     github.addRepo(owner, "widgets", privateId, true, { ...seed, "docs/ops/notes.md": "private\n" });
@@ -665,6 +671,17 @@ export async function runTicks(rig: Rig) {
       }
       if (did.some((d) => d.endsWith("refused:base_diverged"))) behind += 1;
       if (scenario.privateSynced || (scenario.privateFollows === "late" && behind >= 4)) sync();
+      if (scenario.privateFollows === "asked") {
+        // A booked comparison is a minute ahead and a repeated one five: the run's ticks stand for more than that.
+        await rig.db.admin.query("UPDATE plane_parity_checks SET due_at = now() WHERE due_at > now()");
+        // The person syncs only once the Inbox says that items wait for it.
+        const asked = await rig.db.admin.query<{ reason: string }>("SELECT reason FROM setup_requests WHERE account_id = $1 AND kind = 'parity_drift' AND state = 'open'", [rig.press.principal.accountId]);
+        expect(asked.rows.length, "one question for the pair").toBeLessThanOrEqual(1);
+        if (asked.rows[0] !== undefined && !rig.did.some((d) => d.startsWith("asked: "))) rig.did.push(`asked: ${asked.rows[0].reason}`);
+        if (asked.rows[0]?.reason.includes("go on by themselves")) sync();
+        // Every tenth step stands for half an hour gone by: what the cron then does for a refused publish no push will come for again.
+        if (tick % 10 === 9) await (await import("../../lib/refusedPublishRetry")).startBackstopRefusedPublishRetries();
+      }
       await pushed();
       const settled = async () => {
         do {

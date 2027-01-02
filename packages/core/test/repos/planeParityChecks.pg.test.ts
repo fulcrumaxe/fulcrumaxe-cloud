@@ -4,9 +4,11 @@ import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { clearRepoPairing } from '../../src/repos/pairing.js';
+import { recordVerifiedOutcome } from '../../src/repos/planePushRecord.js';
 import {
   markPlaneParityDue,
   sweepPlaneParity,
+  PARITY_BEHIND_RECHECK_SECONDS,
   PARITY_CONCURRENCY,
   PARITY_MAX_PER_TICK,
   PARITY_CHECK_MS,
@@ -414,6 +416,110 @@ describe('plane parity checks [pg]', () => {
       expect([ran, counts.skipped]).toEqual([0, 1]);
       expect((await row(A))!.secs).toBeNull();
       expect(await sweep(async () => (ran++, outcome('lag')))).toMatchObject({ listed: 0 });
+    });
+  });
+
+  describe('items that wait for private main', () => {
+    /** The account's item, reviewed, its first publish refused because the public branch moved under it. */
+    async function waiting(t: SeedRefs, code = 'base_diverged'): Promise<void> {
+      await admin.query(`UPDATE work_items SET stage = 'review_passed' WHERE id = $1`, [t.workItemId]);
+      await admin.query(`INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, code) VALUES ($1, $2, $3, 'acme-pub/x', $4, 'refused', $5)`,
+        [t.accountId, t.workItemId, t.repoId, 'a'.repeat(64), code]);
+    }
+    const checked = async (t: SeedRefs, o: ParityOutcome) => {
+      await makeDue(t);
+      await sweep(returning(o));
+      return (await requests(t)).filter((r) => r.state === 'open');
+    };
+
+    it('only behind asks nothing on its own, asks once when an item waits, and closes when private main has caught up', async () => {
+      const p = await pair(A);
+      await mark(A, p.pub, null);
+      expect(await checked(A, outcome('lag'))).toEqual([]);
+      await waiting(A);
+      const [open, ...more] = await checked(A, outcome('lag'));
+      expect(more).toEqual([]);
+      expect(open).toMatchObject({ target: p.pub, workItemId: null });
+      expect(open!.reason).toBe(`Private main of ${p.priv} is behind public main of ${p.pub}, and 1 item waits for it. Bring private main up to date with public main; the items that wait then go on by themselves.`);
+      expect(await checked(A, outcome('in_parity'))).toEqual([]);
+    });
+
+    it('a difference that is more than being behind also says that items wait', async () => {
+      const p = await pair(A);
+      await waiting(A);
+      await mark(A, p.pub, null);
+      const [open] = await checked(A, outcome('no_shared_history', { paths: ['src/a.ts'], pathCount: 1 }));
+      expect(open!.reason).toContain('src/a.ts');
+      expect(open!.reason.endsWith('1 item waits for this; once private main has what public main has, the items go on by themselves.')).toBe(true);
+    });
+
+    it('a pairing that is not in step is compared again five minutes on while it has items in flight, and not otherwise', async () => {
+      const p = await pair(A);
+      const after = async (o: ParityOutcome, stage: string) => {
+        await admin.query(`UPDATE work_items SET stage = $2 WHERE id = $1`, [A.workItemId, stage]);
+        await mark(A, p.pub, null);
+        await checked(A, o);
+        const secs = (await row(A))!.secs;
+        return secs === null ? null : Number(secs);
+      };
+      for (const result of ['lag', 'drift', 'no_shared_history'] as const) {
+        const secs = await after(outcome(result), 'pr_opened');
+        expect(secs).toBeGreaterThan(PARITY_BEHIND_RECHECK_SECONDS - 20);
+        expect(secs).toBeLessThanOrEqual(PARITY_BEHIND_RECHECK_SECONDS);
+      }
+      expect(await after(outcome('in_parity'), 'review_passed')).toBeNull();
+      expect(await after(outcome('lag'), 'merged')).toBeNull();
+    });
+
+    it('a publish refused because the public branch moved books the comparison itself, so an item approved long after the push still gets its question', async () => {
+      const p = await pair(A);
+      await mark(A, p.pub, null);
+      expect(await checked(A, outcome('lag'))).toEqual([]);
+      expect((await row(A))!.secs).toBeNull();
+      await waiting(A);
+      const pushId = (await admin.query('SELECT id FROM plane_pushes WHERE work_item_id = $1', [A.workItemId])).rows[0].id as string;
+      await inTenant(A, (c) => recordVerifiedOutcome(c, { accountId: A.accountId, id: pushId, outcome: { state: 'refused', code: 'base_diverged' } }));
+      const secs = Number((await row(A))!.secs);
+      expect(secs).toBeGreaterThan(30);
+      expect(secs).toBeLessThanOrEqual(60);
+      expect((await checked(A, outcome('lag'))).map((r) => r.reason)).toEqual([expect.stringContaining('1 item waits for it')]);
+    });
+
+    it('while both commits stay the same the gap doubles up to an hour, and is five minutes again when one moves', async () => {
+      const p = await pair(A);
+      await waiting(A);
+      await mark(A, p.pub, null);
+      const gapAfter = async (minutesSince: number, o: ParityOutcome) => {
+        await admin.query(`UPDATE plane_parity_checks SET checked_at = now() - make_interval(mins => $2::integer) WHERE repo_id = $1`, [A.repoId, minutesSince]);
+        await checked(A, o);
+        return Math.round(Number((await row(A))!.secs) / 60);
+      };
+      const behind = outcome('lag');
+      await checked(A, behind);
+      expect(await gapAfter(5, behind)).toBe(10);
+      expect(await gapAfter(20, behind)).toBe(40);
+      expect(await gapAfter(40, behind)).toBe(60);
+      expect(await gapAfter(600, behind)).toBe(60);
+      expect(await gapAfter(60, outcome('lag', { publicSha: 'd'.repeat(40) }))).toBe(5);
+    });
+
+    it('a question a person closed stays closed while nothing is new, and is asked again when more waits or a commit moves', async () => {
+      const p = await pair(A);
+      await waiting(A);
+      await mark(A, p.pub, null);
+      const behind = outcome('lag');
+      const [first] = await checked(A, behind);
+      await admin.query(`UPDATE setup_requests SET state = 'done', resolution = 'marked_done', resolved_by = $2, resolved_at = now() WHERE repo_id = $1 AND state = 'open'`, [A.repoId, A.userId]);
+      expect(await checked(A, behind)).toEqual([]);
+      const [again] = await checked(A, outcome('lag', { publicSha: 'd'.repeat(40) }));
+      expect(again!.reason).toBe(first!.reason);
+    });
+
+    it('an item refused for another reason does not count as waiting', async () => {
+      const p = await pair(A);
+      await waiting(A, 'bad_input');
+      await mark(A, p.pub, null);
+      expect(await checked(A, outcome('lag'))).toEqual([]);
     });
   });
 

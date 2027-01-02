@@ -105,35 +105,84 @@ async function readJob(client: PoolClient, accountId: string, repoId: string): P
   return { accountId, repoId, privateRepo: { owner: row.gh_owner, name: row.gh_name }, publicRepo: { owner: owner!, name: name! }, publicRepoId: row.public_repo_id, overlayGlobs: row.overlay_globs };
 }
 
-/** What the result does to the request: a request to hold, null to close it, undefined to leave it alone. Pure. */
-export function parityRequestFor(job: Pick<ParityJob, 'privateRepo' | 'publicRepo'>, o: ParityOutcome): { target: string; reason: string } | null | undefined {
+/**
+ * Items of a paired repository that stand still until private main has what public main has: reviewed, and either the first publish was refused because the
+ * public branch moved under it, or the merge check holds the item for changes that reach its branch only through private main. A stacked piece waits for its
+ * parent first and is not counted. SQL over alias `w`.
+ */
+const WAITS_ON_PRIVATE_MAIN_SQL = `w.stage = 'review_passed' AND w.halted_at IS NULL AND w.stack_parent_id IS NULL AND EXISTS (
+  SELECT 1 FROM plane_pushes p WHERE p.account_id = w.account_id AND p.work_item_id = w.id AND p.repo_id = w.repo_id AND p.managed_by_person_at IS NULL
+     AND ((p.state = 'refused' AND p.code = 'base_diverged')
+       OR (p.state = 'pr_opened' AND (SELECT e.reasons FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_gate'
+                                       ORDER BY e.seq DESC LIMIT 1) && ARRAY['overlap_unreviewed', 'ordered_resource_out_of_order'])))`;
+
+/**
+ * How soon a pairing that is not in step is compared again while it has items in flight. A push books a check too, but it may run before the items begin to
+ * wait, and nothing books another while nobody pushes. The repeat also keeps an open request's count true.
+ */
+export const PARITY_BEHIND_RECHECK_SECONDS = 300;
+export const PARITY_RECHECK_CEILING_SECONDS = 3600;
+/** The results under which an item can come to wait for private main. */
+const OUT_OF_STEP: readonly ParityResult[] = ['lag', 'drift', 'no_shared_history'];
+const IN_FLIGHT_STAGES: readonly string[] = ['in_progress', 'pr_opened', 'changes_requested', 'review_passed'];
+
+/**
+ * What the result does to the request: a request to hold, null to close it, undefined to leave it alone. Being only behind (`lag`) is the normal state after
+ * a public merge and asks nothing, unless items stand still for it (`waiting`). Pure.
+ */
+export function parityRequestFor(job: Pick<ParityJob, 'privateRepo' | 'publicRepo'>, o: ParityOutcome, waiting = 0): { target: string; reason: string } | null | undefined {
   const privateRepo = `${job.privateRepo.owner}/${job.privateRepo.name}`;
   const publicRepo = `${job.publicRepo.owner}/${job.publicRepo.name}`;
   if (o.result === 'unavailable') return undefined;
-  if (o.result === 'in_parity' || o.result === 'lag') return null;
+  if (o.result === 'in_parity' || (o.result === 'lag' && waiting === 0)) return null;
   const limitRepo = o.limitSide === 'private' ? privateRepo : publicRepo;
   const sha7 = (o.result === 'drift' ? o.syncSha : o.publicSha) ?? '';
-  return { target: publicRepo, reason: parityReason(o.result, { privateRepo, publicRepo, limitRepo, sha7, paths: o.paths, pathCount: o.pathCount }) };
+  return { target: publicRepo, reason: parityReason(o.result, { privateRepo, publicRepo, limitRepo, sha7, paths: o.paths, pathCount: o.pathCount, waiting }) };
 }
 
 /**
  * Writes the result row and the derived request in one transaction, as the account's writer. `lease` is the time the claim set: a push that moved
  * `due_at` meanwhile keeps its own time. "Unavailable" backs off 5 minutes, then 30 minutes from the third in a row, and leaves any request untouched.
  */
+/**
+ * Books a comparison for a pairing whose publish was just refused because the public branch moved under it. The push that moved it may have been compared
+ * long ago, with nothing waiting, and nothing else books one while nobody pushes. Nothing for a repository that is not paired or an account that is not active.
+ */
+export async function markParityDueForRefusedPush(client: Pick<PoolClient, 'query'>, input: { accountId: string; pushId: string }): Promise<void> {
+  await client.query(
+    `INSERT INTO plane_parity_checks (repo_id, account_id, due_at)
+     SELECT g.repo_id, g.account_id, now() + make_interval(secs => $3::integer) FROM plane_pushes p JOIN repo_pairing g ON g.account_id = p.account_id AND g.repo_id = p.repo_id
+      WHERE p.account_id = $1::uuid AND p.id = $2::uuid AND account_is_active($1::uuid)
+     ON CONFLICT (repo_id) DO UPDATE SET due_at = LEAST(plane_parity_checks.due_at, EXCLUDED.due_at)`,
+    [input.accountId, input.pushId, PARITY_DUE_AFTER_SECONDS],
+  );
+}
+
 export async function applyParityOutcome(client: PoolClient, job: ParityJob, outcome: ParityOutcome, lease: string): Promise<number | null> {
   const unavailable = outcome.result === 'unavailable';
+  const again = OUT_OF_STEP.includes(outcome.result) &&
+    ((await client.query('SELECT 1 FROM work_items WHERE repo_id = $1::uuid AND halted_at IS NULL AND stage = ANY($2::text[]) LIMIT 1', [job.repoId, IN_FLIGHT_STAGES])).rowCount ?? 0) > 0;
+  // The same two commits as at the last comparison: nothing is new, so the gap grows and a question a person closed is not asked again.
+  const { rows: before } = await client.query<{ same: boolean }>(
+    'SELECT private_sha IS NOT DISTINCT FROM $2 AND public_sha IS NOT DISTINCT FROM $3 AND checked_at IS NOT NULL AS same FROM plane_parity_checks WHERE repo_id = $1::uuid',
+    [job.repoId, outcome.privateSha, outcome.publicSha],
+  );
+  const same = before[0]?.same === true;
   const { rows } = await client.query<{ due_ms: string | null }>(
     `UPDATE plane_parity_checks
         SET last_result = $2, private_sha = $3, public_sha = $4, sync_sha = $5, checked_at = now(),
             unavailable_streak = CASE WHEN $6 THEN unavailable_streak + 1 ELSE 0 END,
             due_at = CASE WHEN due_at = $7::timestamptz THEN
-                       CASE WHEN $6 THEN now() + make_interval(secs => CASE WHEN unavailable_streak + 1 >= 3 THEN $8::integer ELSE $9::integer END) END
+                       CASE WHEN $6 THEN now() + make_interval(secs => CASE WHEN unavailable_streak + 1 >= 3 THEN $8::integer ELSE $9::integer END)
+                            -- Twice the time since the last one while nothing changes, from five minutes up to an hour.
+                            WHEN $10 THEN now() + make_interval(secs => CASE WHEN $12 THEN LEAST($13::double precision, GREATEST($11::double precision, 2 * extract(epoch FROM now() - checked_at)::double precision)) ELSE $11::double precision END) END
                      ELSE due_at END
       WHERE repo_id = $1::uuid RETURNING (extract(epoch FROM due_at) * 1000)::bigint AS due_ms`,
-    [job.repoId, outcome.result, outcome.privateSha, outcome.publicSha, outcome.syncSha, unavailable, lease, LONG_BACKOFF_SECONDS, BACKOFF_SECONDS],
+    [job.repoId, outcome.result, outcome.privateSha, outcome.publicSha, outcome.syncSha, unavailable, lease, LONG_BACKOFF_SECONDS, BACKOFF_SECONDS, again, PARITY_BEHIND_RECHECK_SECONDS, same, PARITY_RECHECK_CEILING_SECONDS],
   );
-  const current = parityRequestFor(job, outcome);
-  if (current !== undefined) await syncDerivedSetupRequest(client, { repoId: job.repoId, kind: 'parity_drift', current });
+  const { rows: held } = await client.query<{ n: number }>(`SELECT count(*)::integer AS n FROM work_items w WHERE w.repo_id = $1::uuid AND ${WAITS_ON_PRIVATE_MAIN_SQL}`, [job.repoId]);
+  const current = parityRequestFor(job, outcome, held[0]?.n ?? 0);
+  if (current !== undefined) await syncDerivedSetupRequest(client, { repoId: job.repoId, kind: 'parity_drift', current, unchanged: same && again });
   const due = rows[0]?.due_ms;
   return due === null || due === undefined ? null : Number(due);
 }

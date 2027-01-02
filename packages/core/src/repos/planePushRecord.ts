@@ -5,6 +5,7 @@ import { HELD_UPDATE_CODES } from '../work-items/baseSync.js';
 import { REFUSED_UPDATE_SQL } from './refusedUpdate.js';
 import { KEY_REFUSAL_KIND } from './publicChangeCopy.js';
 import { publishKeyShape } from '@fulcrumaxe/runner-protocol/redact';
+import { markParityDueForRefusedPush } from './planeParityChecks.js';
 import type { PoolClient } from 'pg';
 import { pairingDigest } from '@fulcrumaxe/runner-protocol/pairingDigest';
 
@@ -570,6 +571,7 @@ export async function recordVerifiedOutcome(client: Queryable, input: { accountI
       o.prNumber ?? null,
     ],
   );
+  if (rows[0] && o.state === 'refused' && o.code === 'base_diverged') await markParityDueForRefusedPush(client, { accountId: input.accountId, pushId: input.id });
   return rows[0] ? toRow(rows[0]) : null;
 }
 
