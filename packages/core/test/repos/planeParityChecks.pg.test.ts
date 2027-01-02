@@ -5,6 +5,7 @@ import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { clearRepoPairing } from '../../src/repos/pairing.js';
 import { recordVerifiedOutcome } from '../../src/repos/planePushRecord.js';
+import { recordDriverEvent } from '../../src/work-items/driverEvents.js';
 import {
   markPlaneParityDue,
   sweepPlaneParity,
@@ -483,6 +484,34 @@ describe('plane parity checks [pg]', () => {
       expect(secs).toBeGreaterThan(30);
       expect(secs).toBeLessThanOrEqual(60);
       expect((await checked(A, outcome('lag'))).map((r) => r.reason)).toEqual([expect.stringContaining('1 item waits for it')]);
+    });
+
+    it("a merge check's hold that only private main ends books a comparison, on every answer but never sooner than the repeat after the last one", async () => {
+      const p = await pair(A);
+      await mark(A, p.pub, null);
+      expect(await checked(A, outcome('lag'))).toEqual([]);
+      expect((await row(A))!.secs).toBeNull();
+      await admin.query(`UPDATE work_items SET stage = 'review_passed' WHERE id = $1`, [A.workItemId]);
+      await admin.query(`INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url) VALUES ($1, $2, $3, 'acme-pub/x', $4, 'pr_opened', $5, $5, 7, 'https://github.com/acme-pub/x/pull/7')`,
+        [A.accountId, A.workItemId, A.repoId, 'a'.repeat(64), 'b'.repeat(40)]);
+      const answer = (reason: string, dedupeKey: string) =>
+        inTenant(A, (c) => recordDriverEvent(c, A.accountId, { workItemId: A.workItemId, kind: 'merge_gate', dedupeKey, code: 'ready_human_merges', reasons: [reason] }));
+      const secs = async () => (await row(A))!.secs;
+      await answer('ci_not_green', 'first');
+      expect(await secs()).toBeNull();
+      // Just compared: the next one waits for the usual repeat.
+      await answer('overlap_unreviewed', 'held');
+      expect(Number(await secs())).toBeGreaterThan(PARITY_BEHIND_RECHECK_SECONDS - 20);
+      expect(Number(await secs())).toBeLessThanOrEqual(PARITY_BEHIND_RECHECK_SECONDS);
+      // Compared long ago: the same answer again, as a person's press gives it, books one within a minute.
+      await admin.query(`UPDATE plane_parity_checks SET due_at = NULL, checked_at = now() - interval '1 hour' WHERE repo_id = $1`, [A.repoId]);
+      await answer('overlap_unreviewed', 'held');
+      expect(Number(await secs())).toBeGreaterThan(30);
+      expect(Number(await secs())).toBeLessThanOrEqual(60);
+      expect((await checked(A, outcome('lag'))).map((r) => r.reason)).toEqual([expect.stringContaining('1 item waits for it')]);
+      await admin.query(`UPDATE plane_parity_checks SET due_at = NULL, checked_at = now() - interval '1 hour' WHERE repo_id = $1`, [A.repoId]);
+      await answer('ordered_resource_out_of_order', 'numbered');
+      expect(Number(await secs())).toBeLessThanOrEqual(60);
     });
 
     it('while both commits stay the same the gap doubles up to an hour, and is five minutes again when one moves', async () => {

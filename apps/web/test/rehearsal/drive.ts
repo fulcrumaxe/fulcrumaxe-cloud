@@ -107,6 +107,8 @@ export interface Scenario {
   privateFollows?: "late" | "asked";
   /** The private repository starts from the public one's commit, as a real pair does. Without it the two share no history. */
   sharedHistory?: boolean;
+  /** Once an item's public pull request is open, somebody changes another line of the shared file on public main, and nothing of that push is heard: it books no comparison. */
+  publicMovesUnheard?: boolean;
   /** The panel seat whose agent run fails. */
   failingSeat?: string;
   /** A real tree both repositories start from, instead of the two-file toy. */
@@ -530,6 +532,7 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
     const res = await githubWebhookHandler(new NextRequest("https://rehearsal.test/api/github/webhook", { method: "POST", headers, body: raw }), hookDeps);
     expect(res.status, `webhook ${event}`).toBe(200);
   };
+  const UNHEARD = "somebody changes public main, and nobody hears of it";
   // GitHub also says when a default branch moves.
   const mains = new Map([own, code].map((r) => [r, github.head(r, "main")!]));
   const pushed = async () => {
@@ -539,6 +542,11 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
       stale = "done";
       for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
       did.push("somebody moves both mains");
+    }
+    if (scenario.publicMovesUnheard && !did.includes(UNHEARD) && code.pulls.length > 0) {
+      github.commit(code, "main", { "src/shared.ts": `${github.git(code.dir, "show", "main:src/shared.ts")}\n`.replace("lineE = 0", "lineE = 9") }, "somebody else's change");
+      mains.set(code, github.head(code, "main")!);
+      did.push(UNHEARD);
     }
     for (const [repo, before] of mains) {
       const after = github.head(repo, "main")!;

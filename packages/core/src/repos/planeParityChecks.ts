@@ -2,6 +2,9 @@ import type { Pool, PoolClient } from 'pg';
 import { withTenant } from '../tenancy/withTenant.js';
 import { syncDerivedSetupRequest } from '../setup-requests/store.js';
 import { parityReason } from '../setup-requests/copy.js';
+import { PARITY_BEHIND_RECHECK_SECONDS, PARITY_DUE_AFTER_SECONDS } from './planeParityDue.js';
+
+export { PARITY_BEHIND_RECHECK_SECONDS, PARITY_DUE_AFTER_SECONDS };
 
 /**
  * D#598 P1d-3: the due mark and the result of the plane parity check (migration 0951, `plane_parity_checks`), and the sweep that runs the checks.
@@ -12,7 +15,6 @@ import { parityReason } from '../setup-requests/copy.js';
  * transaction (`applyParityOutcome`). The check itself is injected (`compute`): this package cannot import the pipeline's `computePlaneParity`.
  */
 
-export const PARITY_DUE_AFTER_SECONDS = 60;
 /** A claimed check that never reports is looked at again after this long. */
 export const PARITY_LEASE_SECONDS = 300;
 export const PARITY_MAX_PER_TICK = 20;
@@ -117,10 +119,9 @@ const WAITS_ON_PRIVATE_MAIN_SQL = `w.stage = 'review_passed' AND w.halted_at IS 
                                        ORDER BY e.seq DESC LIMIT 1) && ARRAY['overlap_unreviewed', 'ordered_resource_out_of_order'])))`;
 
 /**
- * How soon a pairing that is not in step is compared again while it has items in flight. A push books a check too, but it may run before the items begin to
- * wait, and nothing books another while nobody pushes. The repeat also keeps an open request's count true.
+ * A pairing that is not in step is compared again `PARITY_BEHIND_RECHECK_SECONDS` on while it has items in flight. A push books a check too, but it may run
+ * before the items begin to wait, and nothing books another while nobody pushes. The repeat also keeps an open request's count true.
  */
-export const PARITY_BEHIND_RECHECK_SECONDS = 300;
 export const PARITY_RECHECK_CEILING_SECONDS = 3600;
 /** The results under which an item can come to wait for private main. */
 const OUT_OF_STEP: readonly ParityResult[] = ['lag', 'drift', 'no_shared_history'];
