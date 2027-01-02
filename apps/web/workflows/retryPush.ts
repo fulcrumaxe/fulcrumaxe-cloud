@@ -10,13 +10,15 @@ export interface RetryPushArgs {
   workItemId: string;
   /** The private commit the card named when it was pressed (null: it named none). A run queued before this was carried has none, which sends nothing. */
   commit?: string | null;
+  /** When it was pressed. A run queued before this was carried has none, and is taken as a press made now. */
+  pressedAt?: string;
 }
 
-export async function retryPushStep(accountId: string, workItemId: string, commit: string | null): Promise<{ kind: string; code: string | null; reason?: string }> {
+export async function retryPushStep(accountId: string, workItemId: string, commit: string | null, pressedAt?: string): Promise<{ kind: string; code: string | null; reason?: string }> {
   "use step";
   const worker = await getWorker();
   if (worker === null) return { kind: "not_configured", code: null };
-  const result = await worker.retryPublish({ accountId, workItemId, commit });
+  const result = await worker.retryPublish({ accountId, workItemId, commit, ...(pressedAt === undefined ? {} : { pressedAt }) });
   const outcome = { kind: result.kind, code: result.kind === "refused" ? result.code : null, ...(result.kind === "refused" && result.reason !== undefined ? { reason: result.reason } : {}) };
   console.info(JSON.stringify({ event: "plane.retry_push", account_id: accountId, work_item_id: workItemId, ...outcome }));
   return outcome;
@@ -24,5 +26,5 @@ export async function retryPushStep(accountId: string, workItemId: string, commi
 
 export async function retryPushWorkflow(args: RetryPushArgs): Promise<{ kind: string; code: string | null; reason?: string }> {
   "use workflow";
-  return retryPushStep(args.accountId, args.workItemId, args.commit ?? null);
+  return retryPushStep(args.accountId, args.workItemId, args.commit ?? null, args.pressedAt);
 }

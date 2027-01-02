@@ -120,7 +120,7 @@ async function reopen(ctx: RouteContext, id: string) {
  */
 export const publicChangeDeps: {
   /** Starts the durable job that makes the next push attempt (one step: the worker's `retryPublish`). Resolves once the start is accepted. */
-  startRetryPush: ((args: { accountId: string; userId: string; workItemId: string; commit: string | null }) => Promise<void>) | null;
+  startRetryPush: ((args: { accountId: string; userId: string; workItemId: string; commit: string | null; pressedAt: string }) => Promise<void>) | null;
   /** Opens the public pull request for a pushed branch, now, and says how it ended. `skipped`: the item no longer allows it. */
   openPublicPullRequest: ((args: { accountId: string; workItemId: string }) => Promise<{ kind: "opened"; prNumber: number } | { kind: "refused"; code: string } | { kind: "skipped" } | { kind: "not_configured" }>) | null;
 } = { startRetryPush: null, openPublicPullRequest: null };
@@ -143,9 +143,9 @@ async function retryPush(ctx: RouteContext, id: string, commit: string | null | 
   if (!UUID_RE.test(id)) throw notFound();
   const start = publicChangeDeps.startRetryPush;
   if (!start) throw new RunActionsUnavailableError();
-  await guarded(() => requestPublicChangeAction({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id, "retry_push", commit));
+  const { pressedAt } = await guarded(() => requestPublicChangeAction({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id, "retry_push", commit));
   // fx-swallow-ok: the job did not start, so no attempt was made; the item still shows the refusal and the button, and the answer is the usual 503
-  await start({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, workItemId: id, commit: commit! }).catch(() => {
+  await start({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, workItemId: id, commit: commit!, pressedAt }).catch(() => {
     throw new RunActionsUnavailableError();
   });
   return { work_item_id: id, state: "started" as const };

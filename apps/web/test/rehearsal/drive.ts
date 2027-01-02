@@ -413,6 +413,8 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
           did.push("publish turned back: the public main moved");
           return `${phaseLine({ phase: "refused", code: "public_tip_moved" })}\n`;
         }
+        // The half-hourly sweep can come due here and send before the driver has moved the mains: they move first, so the order is the same whoever sends.
+        if (stale === "refused") moveBothMains();
         if (refusals > 0) {
           refusals -= 1;
           did.push("publish refused by the scan");
@@ -535,14 +537,15 @@ export async function setUpWorld(db: Database, n: number, scenario: Scenario, ho
   const UNHEARD = "somebody changes public main, and nobody hears of it";
   // GitHub also says when a default branch moves.
   const mains = new Map([own, code].map((r) => [r, github.head(r, "main")!]));
+  // A function, not a constant: the publish stub above calls it too.
+  function moveBothMains() {
+    stale = "done";
+    for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
+    did.push("somebody moves both mains");
+  }
   const pushed = async () => {
-    // The other change lands on both mains once the turned-back publish is written down. A push heard before that finds nothing to send again, and the
-    // half-hourly sweep that would cover it does not come round inside a run.
-    if (stale === "refused" && (await admin.query("SELECT 1 FROM plane_push_attempts WHERE account_id = $1 AND outcome = 'public_tip_moved'", [a.accountId])).rows.length > 0) {
-      stale = "done";
-      for (const repo of [own, code]) github.commit(repo, "main", { "docs/elsewhere.md": "somebody else's change\n" }, "somebody else's change");
-      did.push("somebody moves both mains");
-    }
+    // The other change lands on both mains once the turned-back publish is written down. A push heard before that finds nothing to send again.
+    if (stale === "refused" && (await admin.query("SELECT 1 FROM plane_push_attempts WHERE account_id = $1 AND outcome = 'public_tip_moved'", [a.accountId])).rows.length > 0) moveBothMains();
     if (scenario.publicMovesUnheard && !did.includes(UNHEARD) && code.pulls.length > 0) {
       github.commit(code, "main", { "src/shared.ts": `${github.git(code.dir, "show", "main:src/shared.ts")}\n`.replace("lineE = 0", "lineE = 9") }, "somebody else's change");
       mains.set(code, github.head(code, "main")!);

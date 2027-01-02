@@ -70,6 +70,23 @@ export interface RetryFacts {
   heldHead?: string | null;
   /** The private commit of an update of the open public pull request that a moved main refused and nothing has replaced (refusedUpdate.ts); else null. */
   refusedHead?: string | null;
+  /** A send held for a person's note that no longer waits and that nothing has delivered: the commit it was about, and the build run it was for. Else null. */
+  unsent?: { head: string; runId: string } | null;
+}
+
+/** On a build run: a send was held for a person's note, `{ why, head }`. */
+export const SEND_HELD_EVENT = 'plane.send_held';
+
+/** Rows of `plane.send_held` events (`e`, on the build run `r`) of the push row `p` that no publish attempt has come after. */
+export const UNSENT_HELD_SQL = `run_events e JOIN agent_runs r ON r.account_id = e.account_id AND r.id = e.run_id
+  WHERE r.account_id = p.account_id AND r.work_item_id = p.work_item_id AND e.kind = '${SEND_HELD_EVENT}'
+    AND NOT EXISTS (SELECT 1 FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.created_at >= e.created_at)`;
+
+/** Whether "Try the push again" applies to a send that was held for a person's note and never made. */
+export function mayPushUnsent(f: RetryFacts): boolean {
+  // A refused record only for the scan's refusals: a changed branch can pass those. Any other refused record is the ordinary retry's, or none at all.
+  const where = ['building', 'scanning', 'pr_opened'].includes(f.state) || (f.state === 'refused' && isDeterministicScanRefusal(f.code));
+  return f.unsent != null && where && f.publishing !== true && !f.managedByPerson && (f.state === 'pr_opened' || hasPushAttemptLeft(f.pushAttempts));
 }
 
 /** Whether "Try the push again" applies to an open public pull request whose update was refused because a main branch had moved on. */
@@ -104,6 +121,7 @@ export async function readRetryCommit(client: Pick<PoolClient, 'query'>, account
   if (facts === null) return null;
   if (mayPushHeldUpdate(facts)) return facts.heldHead ?? null;
   if (mayPushRefusedUpdate(facts)) return facts.refusedHead ?? null;
+  if (mayPushUnsent(facts) && !mayRetryPublish(facts)) return facts.unsent!.head;
   const held = await readHeldHead(client, accountId, workItemId);
   if (held !== null) return held;
   const { rows } = await client.query<{ head: string | null }>(
@@ -675,7 +693,7 @@ export const SCOPE_REFUSED_BRANCH_SQL = `COALESCE((SELECT EXISTS (SELECT 1 FROM 
  * has no attempt yet; its executor ran in the sandbox, so the retry is a sandbox retry (the worker's reader makes the same reading). Null for an item with no row.
  */
 export async function readRetryFacts(client: Queryable, workItemId: string): Promise<RetryFacts | null> {
-  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean; held: [string, string | null] | null; refused_update: string | null }>(
+  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean; held: [string, string | null] | null; refused_update: string | null; unsent: [string | null, string] | null }>(
     `SELECT p.state, p.code, p.managed_by_person_at IS NOT NULL AS managed,
             (SELECT json_build_array(e.code, e.head_sha) FROM work_item_driver_events e WHERE e.account_id = p.account_id AND e.work_item_id = p.work_item_id AND e.kind = 'escalated' AND e.code = ANY($2::text[])
                 AND NOT EXISTS (SELECT 1 FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'fix_round' AND a.created_at > e.created_at)
@@ -687,11 +705,16 @@ export async function readRetryFacts(client: Queryable, workItemId: string): Pro
             (SELECT r.job_signed IS NULL AND r.runtime = 'production' FROM agent_runs r WHERE r.account_id = p.account_id AND r.work_item_id = p.work_item_id AND r.role = 'executor'
               ORDER BY r.created_at DESC, r.id LIMIT 1) AS sandbox_side,
             ${SCOPE_REFUSED_BRANCH_SQL} AS scope_refused,
-            (SELECT ru.head FROM ${REFUSED_UPDATE_SQL} ru) AS refused_update
+            (SELECT ru.head FROM ${REFUSED_UPDATE_SQL} ru) AS refused_update,
+            (SELECT json_build_array(e.payload->>'head', r.id) FROM ${UNSENT_HELD_SQL}
+                AND NOT EXISTS (SELECT 1 FROM work_item_corrections c JOIN work_item_transitions t ON t.account_id = c.account_id AND t.work_item_id = c.work_item_id AND t.source_ref = 'request_changes:' || c.id::text
+                                 WHERE c.account_id = p.account_id AND c.work_item_id = p.work_item_id AND c.kind = 'run_note' AND c.status = 'accepted' AND t.to_stage = 'changes_requested')
+                AND NOT EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = p.account_id AND x.work_item_id = p.work_item_id AND x.role = 'executor' AND x.status IN ('pending', 'running'))
+              ORDER BY e.created_at DESC, e.seq DESC LIMIT 1) AS unsent
        FROM plane_pushes p WHERE p.work_item_id = $1 ORDER BY p.created_at DESC, p.id DESC LIMIT 1`,
     [workItemId, HELD_UPDATE_CODES],
   );
   const r = rows[0];
   if (!r) return null;
-  return { heldUpdate: r.held?.[0] ?? null, heldHead: r.held?.[1] ?? null, state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true, refusedHead: r.refused_update ?? null };
+  return { heldUpdate: r.held?.[0] ?? null, heldHead: r.held?.[1] ?? null, state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true, refusedHead: r.refused_update ?? null, unsent: r.unsent?.[0] ? { head: r.unsent[0], runId: r.unsent[1]! } : null };
 }
