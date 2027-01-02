@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { uncoveredRuleFiles, type RepoPairing } from "./repoPairing.js";
 import { PLANE_IDENTITY_EMAIL, PLANE_IDENTITY_NAME } from "./planePushIdentity.js";
 import { PLANE_TITLE_LINE } from "./planePushText.js";
-import { secretShaped } from "./planePushSecretShaped.js";
+import { publishKeyShape, scanKeys, secretShaped } from "./planePushSecretShaped.js";
 
 /** The pairing as the route needs it: defined once, in ./repoPairing.ts (the cloud's core pairing module re-exports it). */
 export type { RepoPairing };
@@ -461,6 +461,7 @@ async function routeAndPushOnce(input: PlaneRouteInput, deps: PlaneRouteDeps): P
   };
   const scan = await scanPlanePush({
     overlay: overlayGlobs,
+    keyShape: publishKeyShape,
     ruleFiles,
     readRuleFile: (p) => readRuleFile(input.repoDir, ruleRev, p),
     ...(baseSpec ? { baseRules: baseSpec } : {}),
@@ -491,6 +492,14 @@ async function routeAndPushOnce(input: PlaneRouteInput, deps: PlaneRouteDeps): P
       );
     }
   }
+  // A key in the text around the files is refused in every mode too, whatever the file scan found: the commit object (its message), the branch, the title, the body.
+  const published = decoder.decode(await git(input.repoDir, ["cat-file", "commit", commit]));
+  refusals.push(
+    ...scanKeys("commit object", published),
+    ...scanKeys("branch name", input.branch),
+    ...scanKeys("pull request title", input.title),
+    ...scanKeys("pull request body", input.body),
+  );
   // A change whose ONLY refusals are overlay (private-only) paths is not a leak the scan found in text: the item edited a file the public repo never receives. It gets
   // its own code so the card can name the paths and say what to change, instead of the generic "something must not be public".
   if (refusals.length > 0 && refusals.every((r) => r.kind === "overlay_path")) {

@@ -565,8 +565,8 @@ describe("secret_shaped in export mode", () => {
     expect(r.plane).toBe("paired");
   });
 
-  it("is not part of the default mode: the same content is not refused there", async () => {
-    put(priv, { "src/a.ts": `export const a = 1;\n${SECRET_LINE}\n` });
+  it("is not part of the default mode: a line only the redactor's wider list reads as a secret is not refused there", async () => {
+    put(priv, { "src/a.ts": `export const a = 1;\nconst env = "API_KEY=abc123xyz";\n` });
     commitAll(priv, "add a secret");
     const r = await routeAndPush(input({ mode: "refuse", privateDefaultTip: privateBase }), deps());
     expect(r.plane).toBe("paired");

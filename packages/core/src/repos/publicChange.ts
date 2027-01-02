@@ -8,7 +8,7 @@ import { readHeldRestackSentence } from '../work-items/restackHold.js';
 import { readUpdateWakeCheck, readWakeCheck } from './publishWakeCheck.js';
 import { readTransientSentence } from './publishTransient.js';
 import { REPUBLISH_BRANCH_CHANGED, REPUBLISH_BRANCH_CHANGED_SENTENCE, REPUBLISH_NO_RECORD_SENTENCE } from '../work-items/baseSync.js';
-import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, refusedUpdateSentence, type PublicChangeState } from './publicChangeCopy.js';
+import { KEY_ADVICE, KEY_REFUSAL_KIND, NEWER_MAIN_REFUSALS,OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, refusedUpdateSentence, type PublicChangeState } from './publicChangeCopy.js';
 
 /** What the caller may do to a public change. `build_again` is reserved for the runner-run refusal: the item's top-level `actions` already lists it. */
 export type PublicChangeAction = 'retry_push' | 'open_pr' | 'build_again';
@@ -123,7 +123,8 @@ async function scanRefusalSentence(client: Pick<PoolClient, 'query'>, accountId:
   const next = await scanFixNext(client, accountId, workItemId, push.id, pushing, facts);
   // The private-paths sentence already names its paths.
   const places = code === 'private_path_change' ? '' : scanRefusalPlaces(push.refusals, facts?.role === 'owner' || facts?.role === 'admin');
-  return `${places === '' ? '' : `. Found at: ${places}`}${next === '' ? '' : `. ${next}`}`;
+  const advice = push.refusals.some((r) => r.kind === KEY_REFUSAL_KIND) ? `. ${KEY_ADVICE.replace(/\.$/, '')}` : '';
+  return `${places === '' ? '' : `. Found at: ${places}`}${advice}${next === '' ? '' : `. ${next}`}`;
 }
 
 /**

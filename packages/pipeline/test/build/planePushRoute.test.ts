@@ -900,3 +900,91 @@ describe("a first publish after a round merged the base into the branch", () => 
     expect(paths(publicTip, r.commit)).toEqual(["src/c.ts"]);
   });
 });
+
+describe("a key in what would become public is refused before the push, naming the place and the kind, never the value", () => {
+  // Made up, and put together from parts so that no file here holds a whole one.
+  const LIVE = ["sk", "live", "51Nw0rdInvented0000"].join("_");
+  const GH = ["ghp", "Inv3nted".repeat(5)].join("_");
+  const headOf = (branch: string): string | null => {
+    try {
+      return sh(bare, "rev-parse", "--verify", "-q", `refs/heads/${branch}`);
+    } catch {
+      return null;
+    }
+  };
+  const apiWithHead = (): PublicApi => fakeApi({ async branchHead({ branch }: { branch: string }) { return headOf(branch); } });
+  const everything = (e: PlaneRouteError): string => JSON.stringify([e.message, e.refusals]);
+
+  it("first send: refused with file, line and kind, and nothing is pushed", async () => {
+    put(priv, { "src/pay.ts": `export const a = 1;\nexport const key = "${LIVE}";\n` });
+    commitAll(priv, "work");
+    const e = await refusal(routeAndPush(input(), deps()));
+    expect(e.code).toBe("scan_refused");
+    expect(e.refusals.map((r) => [r.kind, r.path, r.line, r.rule])).toEqual([["secret_shaped", "src/pay.ts", 2, "stripe_key"]]);
+    expect(everything(e)).not.toContain(LIVE);
+    expect(pushes()).toBe(0);
+  });
+
+  it("a repeated send: refused, and the public branch stays where it was", async () => {
+    put(priv, { "src/c.ts": "export const c = 1;\n" });
+    commitAll(priv, "work");
+    const sent = await routeAndPush(input(), deps({ api: apiWithHead() }));
+    if (sent.plane !== "paired") throw new Error("unreachable");
+    put(priv, { "src/c.ts": `export const c = "${GH}";\n` });
+    commitAll(priv, "fix round");
+    const e = await refusal(routeAndPush(input({ updateOf: sent.commit }), deps({ api: apiWithHead() })));
+    expect(e.refusals.map((r) => [r.kind, r.path, r.line, r.rule])).toEqual([["secret_shaped", "src/c.ts", 1, "github_prefixed_token"]]);
+    expect(everything(e)).not.toContain(GH);
+    expect(headOf("item-1")).toBe(sent.commit);
+  });
+
+  it.each([
+    ["the title, which is also the commit message", { title: `Use ${LIVE}` }, ["commit object", "pull request title"]],
+    ["the body", { body: `Set it to\n${LIVE}` }, ["pull request body"]],
+    ["the branch name", { branch: `fix-${LIVE}` }, ["branch name"]],
+  ])("%s: refused", async (_label, over, places) => {
+    put(priv, { "src/c.ts": "export const c = 1;\n" });
+    commitAll(priv, "work");
+    const e = await refusal(routeAndPush(input(over), deps()));
+    expect(e.code).toBe("scan_refused");
+    expect([...new Set(e.refusals.map((r) => r.path))]).toEqual(places);
+    expect(e.refusals.every((r) => r.kind === "secret_shaped" && r.rule === "stripe_key")).toBe(true);
+    expect(everything(e)).not.toContain(LIVE);
+    expect(pushes()).toBe(0);
+  });
+
+  it("a file name that holds a key: refused by its number in the change list, never by name", async () => {
+    put(priv, { [`src/${LIVE}.ts`]: "export const c = 1;\n" });
+    commitAll(priv, "work");
+    const e = await refusal(routeAndPush(input(), deps()));
+    expect(e.refusals.map((r) => [r.kind, r.path, r.rule])).toEqual([["secret_shaped", "changed path #1", "stripe_key"]]);
+    expect(everything(e)).not.toContain(LIVE);
+  });
+
+  it("a key that an earlier private commit held and a later one took out is not sent: what goes out is one fresh commit on the public main", async () => {
+    put(priv, { "src/c.ts": `export const c = "${LIVE}";\n` });
+    commitAll(priv, "work");
+    put(priv, { "src/c.ts": "export const c = 1;\n" });
+    commitAll(priv, "take it out");
+    const r = await routeAndPush(input(), deps());
+    if (r.plane !== "paired") throw new Error("unreachable");
+    expect(sh(bare, "rev-list", "--parents", "-n1", "item-1")).toBe(`${r.commit} ${publicTip}`);
+    expect(sh(bare, "log", "-p", "main..item-1")).not.toContain(LIVE);
+  });
+
+  it("an address with a password is sent when its host is this machine or a reserved name, or the password is only a variable", async () => {
+    const at = (host: string, password = "pw" + "x1"): string => `${"postgres"}://app:${password}@${host}/db`;
+    const lines = [at("localhost:5432"), at("127.0.0.1"), at("[::1]:5432"), at("db.example.com"), at("pg.test"), at("h.invalid"), at("x.localhost"), at("db.internal.net", "${password}"), `git clone https://x-access-token:${"$"}{token}@github.com/o/r`];
+    put(priv, { "src/c.ts": lines.map((l) => `// ${l}`).join("\n") + "\n" });
+    commitAll(priv, "work");
+    expect((await routeAndPush(input(), deps())).plane).toBe("paired");
+  });
+
+  it.each(["db.internal.net", "localhost.evil.net", "127.0.0.1.evil.net", "example.com.evil.net", "notexample.com", "localhost@db.internal.net", "localhost,db.internal.net"])("an address with a password for %s is refused", async (host) => {
+    put(priv, { "src/c.ts": `// ${"postgres"}://app:${"pw" + "x1"}@${host}/db\n` });
+    commitAll(priv, "work");
+    const e = await refusal(routeAndPush(input(), deps()));
+    expect(e.refusals.map((r) => r.kind)).toEqual(["secret_shaped"]);
+    expect(pushes()).toBe(0);
+  });
+});

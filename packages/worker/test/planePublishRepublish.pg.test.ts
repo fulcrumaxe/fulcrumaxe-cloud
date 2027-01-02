@@ -398,6 +398,21 @@ describe("a sandbox fix round updates the open public pull request [pg]", () => 
       expect(gh.opened).toBe(0);
     });
 
+    it("an update refused for a key names the file, the line and the kind on the card, and never a name that holds a key", async () => {
+      const key = ["sk", "live", "51Nw0rdInvented0000"].join("_"); // made up, put together from parts
+      const refused = (refusals: Array<{ kind: string; place: string; rule_key: string }>) => () => say({ phase: "refused", code: "scan_refused", refusals });
+      output = refused([
+        { kind: "secret_shaped", place: "src/pay.ts:2", rule_key: "stripe_key" },
+        { kind: "secret_shaped", place: `src/${key}.ts:1`, rule_key: "stripe_key" },
+        { kind: "identifier_hit", place: "src/other.ts:9", rule_key: "identifier-rule#1" },
+      ]);
+      expect((await settle(await fixRound())).publish).toMatchObject({ kind: "refused", code: "republish_failed" });
+      const reason = (await noticeOf())!.reason as string;
+      expect(reason).toContain(`${REASON.scan_refused}: src/pay.ts:2 (looks like a key: stripe_key), looks like a key: stripe_key. Take the value out; a made-up one in a test is put together from parts.`);
+      expect(reason).not.toContain("src/other.ts");
+      expect(JSON.stringify([reason, await planeRow()])).not.toContain(key);
+    });
+
     it("D#6 REPUBLISH-FAILED-DEADEND: the stop names the one step that works, Request changes, in the words of what the viewer's card lists, and pressing it leads to a new republish", async () => {
       await admin.query("UPDATE account_members SET role = 'owner' WHERE account_id = $1 AND user_id = $2", [A.accountId, A.userId]);
       await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), 'system')", [A.accountId, A.workItemId]);

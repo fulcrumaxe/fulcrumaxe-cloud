@@ -3,6 +3,8 @@ import { TERMINAL_WORK_ITEM_STAGES } from '../work-items/stages.js';
 import { SCOPE_REFUSAL_EVENT } from '../work-items/scopeRefusal.js';
 import { HELD_UPDATE_CODES } from '../work-items/baseSync.js';
 import { REFUSED_UPDATE_SQL } from './refusedUpdate.js';
+import { KEY_REFUSAL_KIND } from './publicChangeCopy.js';
+import { publishKeyShape } from '@fulcrumaxe/runner-protocol/redact';
 import type { PoolClient } from 'pg';
 import { pairingDigest } from '@fulcrumaxe/runner-protocol/pairingDigest';
 
@@ -432,13 +434,24 @@ function clean(text: unknown, max: number): string {
   return typeof text === 'string' ? text.replace(CONTROL, ' ').slice(0, max) : '';
 }
 
-/** At most 100 entries, each `{kind, place, rule_key}` and nothing else: any other field a caller supplies is dropped here. */
+/** At most 100 entries, each `{kind, place, rule_key}` and nothing else: any other field a caller supplies is dropped here. A place that holds a key shape is not kept. */
 export function cleanRefusals(list: readonly PlaneRefusalEntry[] | undefined): PlaneRefusalEntry[] {
-  return (list ?? []).slice(0, MAX_REFUSALS).map((r) => ({
-    kind: KIND.test(String(r?.kind)) ? String(r.kind) : 'unknown',
-    place: clean(r?.place, 300),
-    rule_key: clean(r?.rule_key, 200),
-  }));
+  return (list ?? []).slice(0, MAX_REFUSALS).map((r) => {
+    const place = clean(r?.place, 300);
+    return {
+      kind: KIND.test(String(r?.kind)) ? String(r.kind) : 'unknown',
+      place: publishKeyShape(place) === null ? place : '-',
+      rule_key: clean(r?.rule_key, 200),
+    };
+  });
+}
+
+/**
+ * What an update of the open public pull request was refused for, kept so the card can name the places: only the key findings, and empty for any other refusal, so
+ * an earlier update's places are never shown for a later one. The row's state and code are left alone.
+ */
+export async function recordUpdateKeyRefusals(client: Queryable, accountId: string, pushId: string, refusals: readonly PlaneRefusalEntry[] | undefined): Promise<void> {
+  await client.query('UPDATE plane_pushes SET refusals = $3::jsonb WHERE account_id = $1 AND id = $2', [accountId, pushId, JSON.stringify(cleanRefusals(refusals?.filter((r) => r.kind === KEY_REFUSAL_KIND)))]);
 }
 
 /** The states in which the item's public pull request can be the one a merge names. */

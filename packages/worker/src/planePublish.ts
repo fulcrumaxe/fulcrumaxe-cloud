@@ -6,7 +6,7 @@ import { CHILD_BODY_CLOSING_CODE, buildPlanePushText, prFooterSkipReason } from 
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND } from "@fx/core/src/repos/publicChangeCopy.js";
-import { PUBLISH_ATTEMPT_LIMIT, PROOF_HELD_EVENT, hasPushAttemptLeft, isDeterministicScanRefusal, readHeldHead, mayPushHeldUpdate, mayPushRefusedUpdate, mayRetryPublish,readRetryFacts, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
+import { PUBLISH_ATTEMPT_LIMIT, PROOF_HELD_EVENT, hasPushAttemptLeft, isDeterministicScanRefusal, readHeldHead, mayPushHeldUpdate, mayPushRefusedUpdate, mayRetryPublish,readRetryFacts, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdateKeyRefusals, recordUpdatedHead,SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
 import { proveHead, type Unproven } from "./publishProof.js";
 import { BASE_SYNCED, REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD, REPUBLISH_PARTS_NOT_SHOWN, REPLACE_ROUND_CODES,REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
@@ -609,11 +609,11 @@ export const HISTORY_REWRITTEN = "history_rewritten";
 const REFUSED = (code: string, refusals?: PlanePublishLine["refusals"]): { outcome: VerifiedOutcome; label: string } => ({ outcome: { state: "refused", code, ...(refusals ? { refusals } : {}) }, label: code });
 
 /** What an update attempt ends with: the stamp moves (`updated`), or the item goes to a person with the code the round's refusal is recorded under. */
-type UpdateEnd = { kind: "updated"; headSha: string; tipSha: string } | { kind: "refused"; code: string; label: string; failureClass?: string };
+type UpdateEnd = { kind: "updated"; headSha: string; tipSha: string } | { kind: "refused"; code: string; label: string; failureClass?: string; refusals?: PlanePublishLine["refusals"] };
 
 /** The hook's terminal line for an UPDATE, believed only after GitHub confirms it (the same read of the branch as a first push). Anything doubtful is a failed update. */
 async function verifyUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts, line: PlanePublishLine, roundTip: string | null = null): Promise<UpdateEnd> {
-  const failed = (label: string): UpdateEnd => ({ kind: "refused", code: REPUBLISH_FAILED, label, ...(label === "private_read_failed" ? { failureClass: line.failure_class ?? "other" } : {}) });
+  const failed = (label: string): UpdateEnd => ({ kind: "refused", code: REPUBLISH_FAILED, label, ...(label === "private_read_failed" ? { failureClass: line.failure_class ?? "other" } : {}), ...(label === "scan_refused" ? { refusals: line.refusals } : {}) });
   switch (line.phase) {
     case "no_change":
       return { kind: "refused", code: REPUBLISH_NO_CHANGE, label: "no_change" };
@@ -787,7 +787,8 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
           // A later send of a refused update: the item leaves the stop that refusal put it in.
           if (wake !== undefined || press !== undefined) await resumeAfterRefusedUpdate(client, accountId, facts.workItemId, attemptId);
         } else if (!toRecover(end)) {
-          recorded = await recordRepublishRefusal(client, who, { code: end.code, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId });
+          await recordUpdateKeyRefusals(client, accountId, facts.pushId, end.refusals);
+          recorded =await recordRepublishRefusal(client, who, { code: end.code, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId });
         }
       },
     });

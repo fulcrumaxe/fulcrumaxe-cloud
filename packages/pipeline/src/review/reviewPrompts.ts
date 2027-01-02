@@ -7,7 +7,7 @@ import { DEEPEN_SCRIPT, MAX_CLONE_KB } from "@fx/runner";
 import { assemblePrompt, type AssembledPrompt, type AssembleOptions, type NoteItem, type RenderedMemory } from "../prompt/assemblePrompt.js";
 import { MAX_FINDINGS, MAX_FINDING_CHARS } from "./findingCaps.js";
 import { isSafeRepoPath } from "../discovery/verifierOutput.js";
-import { PRIVATE_PLAN_DATA_LINE, BOT_EMAIL, BOT_NAME, RUNNER_TESTS_LINE, SANDBOX_TESTS_LINE,type PromptRuntime } from "../advance/build.js";
+import { MADE_UP_KEYS_LINE, PRIVATE_PLAN_DATA_LINE,BOT_EMAIL, BOT_NAME, RUNNER_TESTS_LINE, SANDBOX_TESTS_LINE,type PromptRuntime } from "../advance/build.js";
 import { REVIEWER_FOLLOW_UPS_LINE } from "./followUps.js";
 import { PROBE_REPORT_LINE, probes, reviewCheckLines, SANDBOX_BROWSER_LINES, UNVERIFIABLE_MEANS, WEAKENED_TESTS_LINE } from "./reviewChecks.js";
 import type { OutsideFile } from "./specList.js";
@@ -516,6 +516,8 @@ export function assembleFixPrompt(input: FixPromptInput, options?: AssembleOptio
   if (input.privatePaths && input.privatePaths.length > 0) lines.push(fixPrivatePathsLine(input.privatePaths, input.publishRefused === true));
   // Every round that writes code, the one after a refused publish most of all. The Replace round's words are fixed.
   if (input.replace !== true) lines.push(PRIVATE_PLAN_DATA_LINE);
+  // A paired repository's fix round: its update is scanned, and a refused one goes to a person.
+  if (input.publishRefused === true || (input.privatePaths?.length ?? 0) > 0) lines.push(MADE_UP_KEYS_LINE);
   if (input.replace !== true && input.publishRefused !== true) {
     lines.push(...builderFileScopeLines(input.runtime, input.spec, input.person === true));
     if (!runner && hasFileList(input.spec)) lines.push(input.privatePaths && input.privatePaths.length > 0 ? NAME_THE_FILE_PAIRED_LINE : NAME_THE_FILE_LINE);

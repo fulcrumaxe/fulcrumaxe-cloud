@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { buildExecutorPrompt } from "../src/advance/build.js";
+import { MADE_UP_KEYS_LINE, buildExecutorPrompt } from "../src/advance/build.js";
 import { expectOneGenuineEnvelope } from "./plan/helpers/panelFixtures.js";
 
 /**
@@ -54,6 +54,12 @@ describe("the paired sandbox prompt", () => {
     const p = buildExecutorPrompt(variants.plain);
     expect(p).toContain('"verdict":"done","branch":"fx/issue-41","tests":"passed"');
     expect(p).toContain("The platform opens the pull request for you.");
+  });
+
+  it("a paired build's and fix round's prompt says to put made-up keys together from parts; an unpaired one does not", () => {
+    expect(buildExecutorPrompt({ ...BUILD, planeBase: { sha: SHA } })).toContain(MADE_UP_KEYS_LINE);
+    expect(buildExecutorPrompt({ ...BUILD, runtime: "runner", privatePaths: ["docs/ops/"] })).toContain(MADE_UP_KEYS_LINE);
+    expect(buildExecutorPrompt(BUILD)).not.toContain(MADE_UP_KEYS_LINE);
   });
 
   it("an unpaired prompt (no planeBase) is byte-identical to the one before this change", () => {

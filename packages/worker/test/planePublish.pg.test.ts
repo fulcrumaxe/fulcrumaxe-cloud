@@ -16,6 +16,7 @@ import { PUBLISH_ATTEMPT_LIMIT, createPlanePublish, createPublishSettler, mayRet
 import { pressAsShown } from "./pressAsShown.js";
 import { createStalePublishScan } from "../src/publishWake.js";
 import { publicChangeSentence } from "@fx/core/src/repos/publicChangeCopy.js";
+import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
 
 /**
  * [pg] D#598 P1f-5b: the publish step against the real tables and constraints. The sandbox is the runner package's strict fake (the same
@@ -251,6 +252,16 @@ describe("the paired publish step [pg]", () => {
       output = () => say({ phase: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
       expect(await publish().publishPairedChange({ accountId: A.accountId, executorRunId })).toEqual({ kind: "refused", code: "scan_refused", attemptNo: 1 });
       expect(await planeRow()).toMatchObject({ state: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
+    });
+
+    it("a first publish refused for a key names the place and kind to anyone, and says what to do; a place that holds a key is not kept", async () => {
+      const key = ["sk", "live", "51Nw0rdInvented0000"].join("_"); // made up, put together from parts
+      output = () => say({ phase: "refused", code: "scan_refused", refusals: [{ kind: "secret_shaped", place: "src/pay.ts:2", rule_key: "stripe_key" }, { kind: "secret_shaped", place: `src/${key}.ts:1`, rule_key: "stripe_key" }] });
+      await publish().publishPairedChange({ accountId: A.accountId, executorRunId });
+      expect((await planeRow()).refusals).toEqual([{ kind: "secret_shaped", place: "src/pay.ts:2", rule_key: "stripe_key" }, { kind: "secret_shaped", place: "-", rule_key: "stripe_key" }]);
+      const card = (await getWorkItemActivity({ pool: adminPool, principal: { accountId: A.accountId, userId: A.userId } }, A.workItemId)).public_change!.sentence;
+      expect(card).toContain("Found at: src/pay.ts:2 (looks like a key: stripe_key), looks like a key: stripe_key. Take the value out; a made-up one in a test is put together from parts");
+      expect(card).not.toContain(key);
     });
 
     it("a private read failure stores the closed class as one refusal entry and logs one plane.publish_refused line with the item, code and class only", async () => {
