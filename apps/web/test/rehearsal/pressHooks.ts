@@ -26,6 +26,8 @@ export interface PressRow {
   did: Effect;
   /** What the person must have had to press afterwards, by name, before the item merged. */
   follows?: readonly string[];
+  /** The way forward the card must offer after the row's presses, beside closing the item. */
+  offers?: "build_again" | "continue_review";
   /** The last version built must be the one merged. */
   lastBuildMerged?: boolean;
 }
@@ -61,7 +63,14 @@ export interface PressLog {
   followed: string[];
   /** Where the card or the product did not hold up. */
   faults: string[];
+  /** The card's buttons each time the person looked at it. */
+  offered: string[][];
+  /** What every build was given to work from. */
+  builds: string[];
 }
+
+/** What a person's change requests say, one text per press: a build that has only one of them is told apart. */
+export const NOTES = ["Say a little more in the comment.", "Name the file in the comment."] as const;
 
 interface Item {
   id: string;
@@ -102,7 +111,8 @@ async function mergeOnGitHub(rig: Rig): Promise<string> {
   return answer.status === 200 ? "accepted" : `refused ${answer.status}`;
 }
 
-async function doPress(rig: Rig, press: Press): Promise<Answer> {
+/** `nth` is the press's place in its row. */
+async function doPress(rig: Rig, press: Press, nth = 0): Promise<Answer> {
   const none = (why: string): Answer => ({ said: `refused ${why}`, data: {} });
   if (press === "approve_proposal") {
     const { id, work_item_id } = (await rig.db.admin.query<{ id: string; work_item_id: string }>("SELECT id, work_item_id FROM proposals WHERE account_id = $1 ORDER BY discussion_number DESC LIMIT 1", [rig.account.accountId])).rows[0]!;
@@ -117,7 +127,7 @@ async function doPress(rig: Rig, press: Press): Promise<Answer> {
     return send(rig, "POST", `/work-items/${item.id}/approve`, {});
   }
   if (press === "stop") return send(rig, "POST", `/work-items/${item.id}/cancel`);
-  if (press === "changes") return send(rig, "POST", `/work-items/${item.id}/request-changes`, { note: "Say a little more in the comment." });
+  if (press === "changes") return send(rig, "POST", `/work-items/${item.id}/request-changes`, { note: NOTES[nth] });
   if (item.envelope_id === null) return none("no_limit_yet");
   return send(rig, "PUT", `/envelopes/${item.envelope_id}`, { amount_usd: press === "raise" ? RAISED_USD : press === "lower" ? LOW_USD : LOWERED_USD });
 }
@@ -127,6 +137,7 @@ async function followCard(rig: Rig, item: Item, log: PressLog): Promise<void> {
   const { getWorkItemActivity } = await import("../../../../packages/core/src/work-items/activity.js");
   const card = await getWorkItemActivity({ pool: rig.press.pool, principal: { accountId: rig.account.accountId, userId: rig.account.userId, role: "owner" } }, item.id);
   const offered: readonly string[] = card.actions;
+  log.offered.push([...offered]);
   const tried = (name: string) => log.followed.filter((f) => f.startsWith(`${name}:`)).length;
   const press = async (name: string, answer: Promise<string>) => {
     const said = await answer;
@@ -169,7 +180,7 @@ async function cancelled(rig: Rig, role: string): Promise<void> {
 }
 
 export function pressHooks(row: PressRow) {
-  const log: PressLog = { answers: [], followed: [], faults: [] };
+  const log: PressLog = { answers: [], followed: [], faults: [], offered: [], builds: [] };
   const builds = new Set<string>();
   const reviews = new Set<string>();
   let last = "";
@@ -178,8 +189,8 @@ export function pressHooks(row: PressRow) {
   const now = async (rig: Rig) => {
     if (log.pressed !== undefined) return;
     log.pressed = [];
-    if (row.together) log.answers = await Promise.all(row.presses.map((press) => doPress(rig, press)));
-    else for (const press of row.presses) log.answers.push(await doPress(rig, press));
+    if (row.together) log.answers = await Promise.all(row.presses.map((press, nth) => doPress(rig, press, nth)));
+    else for (const [nth, press] of row.presses.entries()) log.answers.push(await doPress(rig, press, nth));
     log.pressed = log.answers.map((a) => a.said);
     rig.did.push(`person presses ${row.row}: ${log.pressed.join(", ")}`);
   };
@@ -187,8 +198,9 @@ export function pressHooks(row: PressRow) {
   const hooks: Hooks = {
     ownPrompt: true,
     // The agent is still working when the person presses.
-    agent: async ({ call, branch }, rig) => {
+    agent: async ({ call, prompt, branch }, rig) => {
       if (branch) {
+        log.builds.push(prompt);
         builds.add(call.sandbox);
         if ((row.moment === "building" && builds.size === 1) || (row.moment === "fixing" && builds.size === 2)) {
           const first = log.pressed === undefined;

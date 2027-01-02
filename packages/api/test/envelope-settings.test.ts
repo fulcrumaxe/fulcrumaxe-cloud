@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
@@ -10,7 +10,7 @@ import { firstRunReservationUsd } from '@fx/pipeline/estimate';
 import { childFirstRunUsd } from '@fx/pipeline';
 import { resetPlanDataCache } from '@fx/plan-data';
 import { setPendingHooks } from '@fx/core/src/pendingWork.js';
-import { childEnvelopeRoom, foregroundBudgetUsd } from '@fx/spend';
+import { changeEnvelope, childEnvelopeRoom, foregroundBudgetUsd } from '@fx/spend';
 import { plannedFixture, row } from '@fx/db/test/helpers/plannedChildren.js';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
@@ -217,6 +217,75 @@ describe('envelope edits, the weekly auto-start envelope and the default margin 
       // The first row is the very same tuple: a changed row would carry a new xmin.
       expect(after[0]).toEqual(before[0]);
       expect(after.map((r) => r.created_by)).toEqual([t.owner.userId, t.owner.userId, t.adminUser.userId]);
+    });
+
+    /** A limit of 10 on an item envelope, and the ways two saves of it can meet. */
+    async function twoSaves() {
+      const t = await team();
+      const repo = await repoFor(t.owner.accountId);
+      const envelope = await seedEnvelope(t.owner, { amount: 10, repoId: repo });
+      const raised = (await floorFor(t.owner, repo)) + 40;
+      const put = (amount_usd: number) => call(t.owner, 'PUT', `/envelopes/${envelope}`, { amount_usd });
+      const change = (amountUsd: number, firstRunUsd: () => Promise<number>, hold: Promise<void> = Promise.resolve()) =>
+        withTenant(appUserPool, t.owner.accountId, t.owner.userId, async (c) => {
+          const out = await changeEnvelope(c, { accountId: t.owner.accountId, envelopeId: envelope, amountUsd, firstRunUsd });
+          await hold;
+          return out;
+        });
+      const savedOnce = async (amount: number) => {
+        expect((await envelopeRows(envelope)).map((r) => [r.version, Number(r.amount_usd)])).toEqual([[1, 10], [2, amount]]);
+        expect(await audits(t.owner.accountId, 'envelope.changed')).toHaveLength(1);
+      };
+      return { envelope, raised, put, change, savedOnce };
+    }
+
+    /** Runs `second` while a save of `held` is written and not yet committed, so both read the same version; the first commits once the second waits on it. */
+    async function whileUncommitted(s: Awaited<ReturnType<typeof twoSaves>>, held: number, second: () => Promise<Response>): Promise<Response> {
+      let commit!: () => void;
+      const first = s.change(held, async () => 0, new Promise<void>((resolve) => (commit = resolve)));
+      const answer = second();
+      await vi.waitFor(async () => {
+        const waiting = await admin.query(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO approval_envelopes%'`);
+        expect(waiting.rows).toHaveLength(1);
+      }, { timeout: 30_000, interval: 50 });
+      commit();
+      await first;
+      return answer;
+    }
+
+    it('the limit already in force, saved again after the first save: accepted, and nothing more is written', async () => {
+      const s = await twoSaves();
+      expect((await s.put(s.raised)).status).toBe(200);
+      const again = await s.put(s.raised);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ envelope_id: s.envelope, scope: 'item', version: 2, amount_usd: s.raised, from_amount_usd: s.raised, from_version: 2 });
+      await s.savedOnce(s.raised);
+    });
+
+    it('the same limit saved twice, both reading before either commits: both are accepted and it is written once', async () => {
+      const s = await twoSaves();
+      const second = await whileUncommitted(s, s.raised, () => s.put(s.raised));
+      expect(second.status).toBe(200);
+      expect(await second.json()).toMatchObject({ version: 2, amount_usd: s.raised });
+      await s.savedOnce(s.raised);
+    });
+
+    it('the same limit committed between a save reading and writing: accepted, and it is written once', async () => {
+      const s = await twoSaves();
+      const out = await s.change(s.raised, async () => {
+        expect((await s.put(s.raised)).status).toBe(200);
+        return 0;
+      });
+      expect(out).toMatchObject({ version: 2, amountUsd: s.raised });
+      await s.savedOnce(s.raised);
+    });
+
+    it('two different limits, both reading before either commits: the second is still refused setting_changed', async () => {
+      const s = await twoSaves();
+      const second = await whileUncommitted(s, s.raised, () => s.put(s.raised + 1));
+      expect(second.status).toBe(409);
+      expect(await code(second)).toBe('setting_changed');
+      await s.savedOnce(s.raised);
     });
 
     it('no-UPDATE: app_user holds no UPDATE or DELETE on approval_envelopes, so a route could not issue one', async () => {
