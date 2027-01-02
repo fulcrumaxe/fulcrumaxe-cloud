@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent, type WaitingStage } from "@fx/core/src/work-items/driverEvents.js";
 import { checkHeadroom, envelopeRunUsd } from "@fx/spend";
-import { headroomSpendFor } from "./panelHeadroom.js";
+import { headroomSpendFor, waitingRoundUsd, type RoundSeats } from "./panelHeadroom.js";
 import { STAGE_TERMINAL_STATUSES, stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
 import { makeSplitChildrenByDial } from "./splitSpecChildren.js";
@@ -60,6 +60,8 @@ export interface ParkedStageEntryInput {
   headBound?: boolean;
   /** D#483 S5-k1d: runs of the stage that really started are expected beside the denied ones (a review with several reviewers); not read as "the stage already ran". */
   startedRunsOk?: boolean;
+  /** The seats that start together in this stage (the registry's field of the same name). */
+  roundSeats?(item: { kind: string | null; title: string; body: string }): RoundSeats;
   /** D#483 S5-k1d: the facts that, written after the latest waiting fact, end the sweep's claim on the item. Absent: `build_refused` and `stopped`. */
   progressKinds?: readonly string[];
   /** D#483 S5-k1e: begin above the attempts the workflow wrote on its own waiting facts too, not only above the run keys (the panel's asks leave facts and no run row). */
@@ -225,6 +227,23 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     return withTenant(runnerPool, accountId, async (client) => (await recordDriverEvent(client, accountId, { workItemId, kind: "stage_waiting", stage: entry.stage, code: pause, attempt, dedupeKey: key, ...onHead })).recorded);
   }
 
+  /** What the spending question of a still-denied stage has to name: every waiting seat of its round, or `one` where the stage starts one run at a time. */
+  async function roomUsd(entry: ParkedStageEntryInput, c: { account_id: string; work_item_id: string }, plan: Plan, one: number): Promise<number> {
+    if (entry.roundSeats === undefined) return one;
+    const item = await withTenant(runnerPool, c.account_id, async (client) =>
+      (
+        await client.query<{ kind: string | null; title: string | null; body: string | null }>(
+          `SELECT d.kind, d.title, (SELECT r.body FROM discussion_revisions r WHERE r.discussion_id = d.id ORDER BY r.rev DESC LIMIT 1) AS body
+             FROM work_items w LEFT JOIN discussions d ON d.id = w.discussion_id WHERE w.account_id = $1 AND w.id = $2`,
+          [c.account_id, c.work_item_id],
+        )
+      ).rows[0],
+    );
+    const seats = entry.roundSeats({ kind: item?.kind ?? null, title: item?.title ?? "", body: item?.body ?? "" });
+    const round = await waitingRoundUsd(runnerPool, deps.resolveRunSeat, { accountId: c.account_id, workItemId: c.work_item_id }, seats, { head: plan.head?.sha, isOperatorAccount: deps.isOperatorAccount });
+    return Math.max(one, round);
+  }
+
   /**
    * Whether the limit that parked an item no longer holds, counting a pass that decides "not yet" (a refresh, or a skip) in `counts`.
    * The runner's daily limit is resumed by the clock only: before the reset the fact is refreshed (the card keeps saying so), after it the claim below starts the review.
@@ -265,7 +284,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       log(JSON.stringify({ event: "stage_resume.skipped", stage: entry.stage, work_item_id: c.work_item_id, reason: `not_a_pause_${answer.reason}` }));
       return false;
     }
-    if (answer.reason === "envelope_exceeded") await askForRoom(deps.raiseEnvelopeAsk, c.account_id, c.work_item_id, envelopeRunUsd(seat.seat.spend) ?? 0);
+    if (answer.reason === "envelope_exceeded") await askForRoom(deps.raiseEnvelopeAsk, c.account_id, c.work_item_id, await roomUsd(entry, c, plan, envelopeRunUsd(seat.seat.spend) ?? 0));
     // Still denied: no run row. The fact is refreshed so the card keeps naming the limit (and the pause window, three passes, does not run out).
     await fact(entry, c.account_id, c.work_item_id, pause, plan.attempt, `sweep:${plan.actionId}:${bucket}`, plan.head);
     counts.refreshed += 1;

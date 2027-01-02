@@ -17,7 +17,8 @@ import { CHECK_FIX_PARK, PARKED_STAGE_REGISTRY, type ParkedStageEntry } from "@f
 import { createAdvanceModule } from "../src/advance.js";
 import { sweepAskWithdrawals } from "../src/askWithdrawSweep.js";
 import { createAutoStartSweep } from "../src/autoStartSweep.js";
-import { createEnvelopeAsk } from "../src/envelopeAsk.js";
+import { askForRoom, createEnvelopeAsk } from "../src/envelopeAsk.js";
+import { checkRoundHeadroom } from "../src/panelHeadroom.js";
 import { createItemEnvelopeRaiser } from "../src/envelopeRaise.js";
 import { createResumeModule } from "../src/resumeDecision.js";
 import { createRunActionFacade } from "../src/runActions.js";
@@ -36,14 +37,16 @@ const HEAD = "a".repeat(40);
 const PRICE = 2.05;
 const ROLE_PRICES: Readonly<Record<string, number>> = { "code-reviewer": 2.05, "security-reviewer": 3.15, "acceptance-tester": 2.35, debater: 2.45 };
 
-type Case = { name: string; entry: ParkedStageEntry; itemStage: string; kind: string; spec: boolean; approval: string; head: boolean };
+/** `together`: what the parked pass's question adds to the spent money, where the stage starts more than one seat at a time. */
+type Case = { name: string; entry: ParkedStageEntry; itemStage: string; kind: string; spec: boolean; approval: string; head: boolean; together?: number };
 const entry = (s: keyof typeof PARKED_STAGE_REGISTRY): ParkedStageEntry => PARKED_STAGE_REGISTRY[s]!;
 const CASES: Case[] = [
   { name: "build", entry: entry("build"), itemStage: "spec_ready", kind: "feature", spec: true, approval: "advance_work_item", head: false },
   { name: "classify", entry: entry("classify"), itemStage: "triaged", kind: "issue", spec: false, approval: "advance_work_item", head: false },
   { name: "spec", entry: entry("spec"), itemStage: "discussing", kind: "feature", spec: false, approval: "advance_work_item", head: false },
   { name: "respec", entry: entry("respec"), itemStage: "spec_ready", kind: "feature", spec: true, approval: "respec_work_item", head: false },
-  { name: "review", entry: entry("review"), itemStage: "pr_opened", kind: "feature", spec: true, approval: "advance_work_item", head: true },
+  // The code reviewer and the acceptance tester.
+  { name: "review", entry: entry("review"), itemStage: "pr_opened", kind: "feature", spec: true, approval: "advance_work_item", head: true, together: 4.4 },
   { name: "fix_round", entry: entry("fix_round"), itemStage: "changes_requested", kind: "feature", spec: true, approval: "advance_work_item", head: true },
   { name: "check fix round", entry: CHECK_FIX_PARK, itemStage: "in_progress", kind: "feature", spec: true, approval: "advance_work_item", head: false },
   { name: "panel", entry: entry("panel"), itemStage: "discussing", kind: "feature", spec: false, approval: "advance_work_item", head: false },
@@ -162,9 +165,10 @@ describe("parked work that does not fit its limit has one open question [pg]", {
     await press(p, p.w, "raise_limit");
     await grow(p, 1.5);
     expect(await sweep(p, c.entry, 3)).toBe(false);
-    expect(await open(p.w)).toEqual(["Raise the limit to $8.65"]);
+    const again = `Raise the limit to $${(6.6 + (c.together ?? PRICE)).toFixed(2)}`;
+    expect(await open(p.w)).toEqual([again]);
     await ticks();
-    expect(await open(p.w)).toEqual(["Raise the limit to $8.65"]);
+    expect(await open(p.w)).toEqual([again]);
     expect(await asks(p.w)).toHaveLength(2);
     // The way out: the new question is answered and the next pass starts the stage.
     await press(p, p.w, "raise_limit");
@@ -174,7 +178,7 @@ describe("parked work that does not fit its limit has one open question [pg]", {
   it.each(CASES.map((c) => [c.name, c] as const))("%s: parked and never asked: one question", async (_name, c) => {
     const p = await parked(c);
     expect(await sweep(p, c.entry, 3)).toBe(false);
-    expect(await open(p.w)).toEqual(["Raise the limit to $7.15"]);
+    expect(await open(p.w)).toEqual([`Raise the limit to $${(5.1 + (c.together ?? PRICE)).toFixed(2)}`]);
     expect(await asks(p.w)).toHaveLength(1);
   });
 
@@ -194,6 +198,60 @@ describe("parked work that does not fit its limit has one open question [pg]", {
     await grow(p, 1.5);
     await sweep(p, p.c.entry, 2);
     expect(await open(p.w)).toEqual(["Raise the limit to $8.65"]);
+  });
+
+  /** A feature whose text asks for both extra seats of the panel: five in all. */
+  const FIVE = ["technical-architect", "product-owner", "performance-expert", "researcher", "ux-designer"];
+  async function fiveSeatPanel(): Promise<Parked> {
+    const p = await parked(CASES.find((c) => c.name === "panel")!);
+    const d = randomUUID();
+    await admin.query("INSERT INTO discussions (id, account_id, number, kind, title, root_work_item_id, provenance, created_by_kind) VALUES ($1, $2, 4402, 'feature', 'Use an npm package', $3, 'internal', 'user')", [d, p.a.accountId, p.w]);
+    await admin.query("INSERT INTO discussion_revisions (account_id, discussion_id, rev, body, author_kind) VALUES ($1, $2, 1, 'Add a button.', 'user')", [p.a.accountId, d]);
+    await admin.query("UPDATE work_items SET discussion_id = $2 WHERE id = $1", [p.w, d]);
+    return p;
+  }
+  const round = (p: Parked, needsRoom?: (usd: number) => Promise<void>) => checkRoundHeadroom(runnerPool, seat, { accountId: p.a.accountId, workItemId: p.w }, FIVE, undefined, needsRoom);
+
+  it("a panel of five seats: the parked pass's question names all five, not one, and one \"raise\" is enough for the round", async () => {
+    const p = await fiveSeatPanel();
+    expect(await sweep(p, p.c.entry, 3)).toBe(false);
+    // 5.10 used, five seats at 2.05.
+    expect(await open(p.w)).toEqual(["Raise the limit to $15.35"]);
+    expect(await asks(p.w)).toHaveLength(1);
+    await press(p, p.w, "raise_limit");
+    expect(await round(p)).toEqual({ ok: true });
+    expect(await sweep(p, p.c.entry)).toBe(true);
+  });
+
+  it("a panel of five seats, asked as the panel asks before it starts: the same figure", async () => {
+    const p = await fiveSeatPanel();
+    expect(await round(p, (usd) => askForRoom(createEnvelopeAsk(receiptPool), p.a.accountId, p.w, usd))).toEqual({ ok: false, reason: "envelope_exceeded" });
+    expect(await open(p.w)).toEqual(["Raise the limit to $15.35"]);
+    expect(await sweep(p, p.c.entry, 2)).toBe(false);
+    expect(await asks(p.w)).toHaveLength(1);
+  });
+
+  it("a panel of five seats with two posted: the question names the three that are left", async () => {
+    const p = await fiveSeatPanel();
+    for (const role of FIVE.slice(0, 2)) await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'local', 'succeeded')", [p.a.accountId, p.w, role]);
+    expect(await sweep(p, p.c.entry, 2)).toBe(false);
+    expect(await open(p.w)).toEqual(["Raise the limit to $11.25"]);
+  });
+
+  it("three reviewers asked together: the first refusal's question names all three, and with one of them running only the two that wait", async () => {
+    const roles = ["code-reviewer", "acceptance-tester", "security-reviewer"];
+    const refusedStart = async (p: Parked) => {
+      const req = { accountId: p.a.accountId, workItemId: p.w, step: `review:${HEAD}:code-reviewer`, role: "code-reviewer", prompt: "review", headSha: HEAD, roundRoles: roles, haltEpoch: 0 } as never;
+      expect(await advance().advanceStartRun(req)).toEqual({ ok: false, reason: "envelope_exceeded" });
+    };
+    const p = await parked(CASES.find((c) => c.name === "review")!);
+    await refusedStart(p);
+    // 5.10 used; 2.05, 2.35 and 3.15.
+    expect(await open(p.w)).toEqual(["Raise the limit to $12.65"]);
+    const q = await parked(CASES.find((c) => c.name === "review")!);
+    await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, 'acceptance-tester', 'local', 'running', $3)", [q.a.accountId, q.w, HEAD]);
+    await refusedStart(q);
+    expect(await open(q.w)).toEqual(["Raise the limit to $10.30"]);
   });
 
   it("the monthly budget is not the item's limit: the wait goes on with no question", async () => {

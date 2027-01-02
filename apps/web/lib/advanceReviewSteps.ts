@@ -303,6 +303,7 @@ export async function startReviewerBody(
   attempt = 0,
   delta?: DeltaReviewInput,
   retryReason?: string,
+  roundRoles?: string[],
 ): Promise<StartedReviewer> {
   if (!worker) return { role, runId: null, reason: "worker_unavailable" };
   if (!REVIEW_ROLES.includes(role)) return { role, runId: null, reason: "invalid_input" };
@@ -361,6 +362,7 @@ export async function startReviewerBody(
     headSha: pr.headSha,
     reviewBase: pr.baseRef,
     ...(retryReason !== undefined ? { lastReviewRun: true } : {}),
+    ...(roundRoles !== undefined ? { roundRoles } : {}),
     expectedExecutionMode: ctx.executionMode,
   }));
   if (!started.ok) return { role, runId: null, reason: started.reason };

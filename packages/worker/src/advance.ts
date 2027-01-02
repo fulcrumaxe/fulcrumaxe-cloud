@@ -33,7 +33,7 @@ import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { LIVE_REVIEWER_INDEX, debaterAsReviewed, environmentRestartSql,environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
-import { checkRoundHeadroom } from "./panelHeadroom.js";
+import { checkRoundHeadroom, waitingRoundUsd } from "./panelHeadroom.js";
 import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { ingestRunMemoryProposals } from "./memoryIntake.js";
 import { isItemWaitingOnAnswer } from "@fx/db/src/decisionAsks.js";
@@ -589,6 +589,8 @@ export interface AdvanceRunRequest {
   reviewBase?: string;
   /** Reviewer runs: this one replaces a run that was lost, so it is the last of the review and must end with a verdict. Absent: the first run. */
   lastReviewRun?: boolean;
+  /** Reviewer runs asked together, this one included: a refusal for the item's limit asks the person for room for all of them that still wait. */
+  roundRoles?: string[];
   /** The halt epoch the caller's workflow was started under. A start under an older epoch is refused (`halted_since_approval`). */
   haltEpoch: number;
   /** D#6 R4d-1 (C32): the repository's execution mode the prompt was built for. Another mode at start refuses `execution_mode_changed`, and the role card is the one for this mode. */
@@ -1459,7 +1461,16 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     console.info(JSON.stringify({ event: "advance.run_started", work_item_id: req.workItemId, step: req.step, role: req.role, run_id: started.runId, refused: started.refused ?? null }));
     if (started.refused) {
       // D#483 S5-d: a start the item's spend envelope denied asks the person. The ask never changes the answer: a failure to raise it is logged.
-      if (started.refused === "envelope_exceeded") await askForRoom(deps.raiseEnvelopeAsk, req.accountId, req.workItemId, envelopeRunUsd(seat.seat.spend) ?? 0);
+      if (started.refused === "envelope_exceeded") {
+        const one = envelopeRunUsd(seat.seat.spend) ?? 0;
+        // Reviewers start side by side and the first refusal raises the one question, so it names what every seat of the round still needs.
+        const together = REVIEWER_ROLES.includes(req.role) && Array.isArray(req.roundRoles) ? req.roundRoles.filter((r) => REVIEWER_ROLES.includes(r)) : [];
+        const round = together.length === 0 ? one : await waitingRoundUsd(runnerPool, deps.resolveRunSeat, req, { roles: together }, { head: req.headSha, asking: req.role, isOperatorAccount: deps.isOperatorAccount }).catch((err: unknown) => {
+          reportError(err, { stage: "advance.envelope_ask" });
+          return one;
+        });
+        await askForRoom(deps.raiseEnvelopeAsk, req.accountId, req.workItemId, Math.max(one, round));
+      }
       return { ok: false, reason: started.refused };
     }
     return { ok: true, runId: started.runId };

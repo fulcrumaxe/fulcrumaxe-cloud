@@ -38,7 +38,7 @@ import { RunActionInputError, RunActionRefusedError, RunActionUnavailableError, 
 export const RETRY_OF_START_REQUEST: Record<keyof AdvanceRunRequest, "restored" | "not_kept" | "fresh" | "checked"> = {
   accountId: "restored", workItemId: "restored", role: "restored", prompt: "restored", clone: "restored", pr: "restored", headSha: "restored",
   expectedExecutionMode: "restored", reviewBase: "restored", specVersionId: "restored", parentRunId: "restored", buildBranch: "restored", fixedBranch: "restored",
-  contextSections: "not_kept", contextAssembly: "not_kept", contextSpill: "not_kept", memoryTokens: "not_kept", jobMemory: "not_kept",
+  contextSections: "not_kept", contextAssembly: "not_kept", contextSpill: "not_kept", memoryTokens: "not_kept", jobMemory: "not_kept", roundRoles: "not_kept",
   step: "fresh", runId: "fresh", decisionSnapshot: "fresh", lastReviewRun: "fresh",
   haltEpoch: "checked", exclusive: "checked",
 };
