@@ -2,7 +2,10 @@ import type { Pool } from "pg";
 import { cleanText } from "@fx/core/src/plan/roadmapFile.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { PREVIEW_WORKDIR } from "@fx/runner";
+import { insertRunEvent, PREVIEW_WORKDIR } from "@fx/runner";
+
+/** The run event that says how many of a run's follow-ups were not kept (`left_out`). The Runs app words it. */
+export const FOLLOW_UPS_LEFT_OUT = "review.follow_ups_left_out";
 
 /**
  * D#483 S5-b2d-1: the follow-ups a reviewer or an executor raised in its envelope (`follow_ups`), read and handed to the database's one writer.
@@ -116,8 +119,15 @@ export async function recordRunFollowUps(pool: Pool, accountId: string, runId: s
       const run = (await client.query<{ status: string; envelope: unknown }>("SELECT status, envelope FROM agent_runs WHERE id = $1 AND account_id = $2", [runId, accountId])).rows[0];
       const items = run ? readFollowUps(run.status, run.envelope) : [];
       if (items.length === 0) return 0;
-      const answer = (await client.query<{ r: { recorded?: unknown } | null }>("SELECT follow_ups_record($1, $2::jsonb) AS r", [runId, JSON.stringify(items)])).rows[0]?.r;
-      return typeof answer?.recorded === "number" ? answer.recorded : 0;
+      const answer = (await client.query<{ r: { recorded?: unknown; dropped?: unknown; capped?: unknown } | null }>("SELECT follow_ups_record($1, $2::jsonb) AS r", [runId, JSON.stringify(items)])).rows[0]?.r;
+      // What the limits (3 from one run) or a malformed entry left out is said on the run's log, once: nothing else would show that there was more.
+      const count = (v: unknown): number => (typeof v === "number" ? v : 0);
+      const raw = (run!.envelope as { follow_ups?: unknown }).follow_ups;
+      const leftOut = count(answer?.dropped) + count(answer?.capped) + Math.max(0, (Array.isArray(raw) ? raw.length : 0) - items.length);
+      if (leftOut > 0 && (await client.query("SELECT 1 FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3", [accountId, runId, FOLLOW_UPS_LEFT_OUT])).rows.length === 0) {
+        await insertRunEvent(client, accountId, runId, FOLLOW_UPS_LEFT_OUT, { left_out: leftOut });
+      }
+      return count(answer?.recorded);
     });
     if (recorded > 0) void markWorkPending("proposal-verify-sweep");
   } catch {

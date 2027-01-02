@@ -89,6 +89,8 @@ function body(ev) {
       return plainLine(short(displayText(ev.kind), 80));
     case "runner.event":
       return plainLine(runnerEventLine(p));
+    case "review.follow_ups_left_out":
+      return plainLine(isObj(p) && Number.isSafeInteger(p.left_out) && p.left_out > 0 ? "Follow-ups not kept: " + p.left_out + " (at most 3 are kept from one run)" : "Some follow-ups were not kept");
     default:
       return plainLine(short(displayText(ev.kind), 80));
   }

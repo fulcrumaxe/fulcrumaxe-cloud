@@ -297,6 +297,56 @@ describe("advance: fix rounds and reviewer runs under a spending limit [pg]", { 
       for (const bad of [-1, 1.5, 101]) expect(await lookup(a, w, HEAD, bad)).toEqual([]);
     });
 
+    describe("advanceEarlierReviews", () => {
+      const THIRD = "c".repeat(40);
+      const earlier = (a: SeedRefs, w: string, headSha: string) => module(resumeWith().fn).advanceEarlierReviews(who(a, w), { headSha });
+      async function review(a: SeedRefs, w: string, head: string, at: string, envelope: Record<string, unknown> | null, over: { role?: string; status?: string; key?: string } = {}): Promise<string> {
+        const role = over.role ?? "code-reviewer";
+        // The head and the time of a run cannot be changed after it is made, so it is made here rather than by `runWithKey`.
+        const run = randomUUID();
+        await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha, envelope, created_at) VALUES ($1, $2, $3, $4, 'production', $5, $6, $7::jsonb, $8)", [
+          run, a.accountId, w, role, over.status ?? "succeeded", head, envelope === null ? null : JSON.stringify(envelope), at,
+        ]);
+        await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash, created_at) VALUES ($1, $2, $3, $4, $5)", [a.accountId, over.key ?? `advance:${w}:review:${head}:${role}:${at}`, run, "0".repeat(64), at]);
+        return run;
+      }
+
+      it("answers each reviewer's newest review that said something on another commit; a run that failed, said nothing or reviewed a merge commit is passed over", async () => {
+        const a = await seedAccount(admin, randomUUID());
+        const w = await item(a, "pr_opened");
+        await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "needs-fix", findings: ["a"] });
+        const newest = await review(a, w, THIRD, "2026-01-02T00:00:00Z", { verdict: "pass" });
+        await review(a, w, THIRD, "2026-01-03T00:00:00Z", null, { status: "failed" });
+        await review(a, w, THIRD, "2026-01-04T00:00:00Z", { summary: "nothing said" });
+        await review(a, w, THIRD, "2026-01-05T00:00:00Z", { verdict: "pass" }, { key: `advance:${w}:delta:${THIRD}:code-reviewer` });
+        await review(a, w, HEAD, "2026-01-06T00:00:00Z", { verdict: "pass" });
+        await review(a, w, OTHER, "2026-01-07T00:00:00Z", { verdict: "pass" }, { role: "security-reviewer" });
+        const tester = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "unverifiable" }, { role: "acceptance-tester" });
+        const out = (await earlier(a, w, HEAD)).sort((x, y) => x.role.localeCompare(y.role));
+        expect(out.map((r) => [r.role, r.runId, r.headSha])).toEqual([["acceptance-tester", tester, OTHER], ["code-reviewer", newest, THIRD]]);
+      });
+
+      it("after Continue the review, the run that continued answers in place of the one cut off", async () => {
+        const a = await seedAccount(admin, randomUUID());
+        const w = await item(a, "pr_opened");
+        const cut = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "review_incomplete", findings: ["half"] });
+        const done = await review(a, w, OTHER, "2026-01-02T00:00:00Z", { verdict: "needs-fix", findings: ["whole"] }, { key: `${cut}:continue` });
+        expect((await earlier(a, w, HEAD)).map((r) => r.runId)).toEqual([done]);
+      });
+
+      it("another item's and another account's reviews are never returned, and malformed input answers nothing", async () => {
+        const a = await seedAccount(admin, randomUUID());
+        const b = await seedAccount(admin, randomUUID());
+        const w = await item(a, "pr_opened");
+        const w2 = await item(a, "pr_opened");
+        const wb = await item(b, "pr_opened");
+        await review(a, w2, OTHER, "2026-01-01T00:00:00Z", { verdict: "pass" });
+        await review(b, wb, OTHER, "2026-01-01T00:00:00Z", { verdict: "pass" });
+        expect(await earlier(a, w, HEAD)).toEqual([]);
+        for (const bad of ["", "zz", "A".repeat(40)]) expect(await earlier(a, w2, bad)).toEqual([]);
+      });
+    });
+
     describe("advanceDeltaRuns (MQ3-b-2b)", () => {
       const delta = (a: SeedRefs, w: string, headSha: string) => module(resumeWith().fn).advanceDeltaRuns(who(a, w), { headSha });
 

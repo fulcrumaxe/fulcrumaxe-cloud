@@ -927,6 +927,11 @@ export interface AdvanceFacade {
    */
   advanceReviewRuns(who: AdvanceStepWho, req: { headSha: string; rereview: number }): Promise<Array<{ role: string; runId: string; attempt: number; noVerdictEnds: number }>>;
   /**
+   * The newest succeeded review of each of the code reviewer and the acceptance tester, with a verdict or findings, of this item on a commit other than `headSha`
+   * (delta reviews of a merge commit left out). What the next review is told it said before. A run that is gone is simply not answered.
+   */
+  advanceEarlierReviews(who: AdvanceStepWho, req: { headSha: string }): Promise<Array<{ role: string; runId: string; headSha: string; envelope: Record<string, unknown> }>>;
+  /**
    * D#519 MQ3-b-2b: the newest delta-review run of each role on one merge commit, found by key (`advance:<item>:delta:<head>:<role>[:s<n>]`). `attempt` is the
    * highest `:s<n>` any run of the role has; `reusable` is false for a run that ended `cancelled` or `refused_spend` (its key cannot start the role again).
    */
@@ -2820,6 +2825,23 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return [...newest].flatMap(([role, runId]) => (runId === null ? [] : [{ role, runId: stands.get(role) ?? runId, attempt: highest.get(role) ?? 0, noVerdictEnds: ends.get(role) ?? 0 }]));
   }
 
+  async function advanceEarlierReviews(who: AdvanceStepWho, req: { headSha: string }): Promise<Array<{ role: string; runId: string; headSha: string; envelope: Record<string, unknown> }>> {
+    if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !SHA_RE.test(req.headSha)) return [];
+    return withTenant(runnerPool, who.accountId, async (client) =>
+      (
+        await client.query<{ role: string; run_id: string; head_sha: string; envelope: Record<string, unknown> }>(
+          `SELECT DISTINCT ON (r.role) r.role, r.id AS run_id, r.head_sha, r.envelope
+             FROM agent_runs r
+            WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role IN ('code-reviewer', 'acceptance-tester') AND r.status = 'succeeded'
+              AND r.head_sha IS NOT NULL AND r.head_sha <> $3 AND jsonb_typeof(r.envelope) = 'object' AND (r.envelope ? 'verdict' OR r.envelope ? 'findings')
+              AND NOT EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = r.account_id AND k.run_id = r.id AND starts_with(k.idempotency_key, $4))
+            ORDER BY r.role, r.created_at DESC, r.id DESC`,
+          [who.accountId, who.workItemId, req.headSha, `advance:${who.workItemId}:delta:`],
+        )
+      ).rows.map((row) => ({ role: row.role, runId: row.run_id, headSha: row.head_sha, envelope: row.envelope })),
+    );
+  }
+
   async function advanceDeltaRuns(who: AdvanceStepWho, req: { headSha: string }): Promise<Array<{ role: string; runId: string; attempt: number; reusable: boolean }>> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !SHA_RE.test(req.headSha)) return [];
     const prefix = `advance:${who.workItemId}:delta:${req.headSha}:`;
@@ -2938,6 +2960,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     advanceContinue,
     advanceReviewRuns,
     advanceDeltaRuns,
+    advanceEarlierReviews,
     advanceMergeGate,
     advanceMergeOrder,
     advanceVerifiedReviewGate,

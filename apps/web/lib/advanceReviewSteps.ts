@@ -35,6 +35,7 @@ import {
   type DeltaReviewInput,
   type FixFinding,
   type ReviewPromptRole,
+  type EarlierReview,
 } from "@fx/pipeline";
 import { openForRepo } from "./github/localOnlyHttp";
 import type { StepWho } from "./advanceStageSteps";
@@ -73,7 +74,19 @@ export type ReviewWorker = Pick<
   | "advancePrFound"
 > &
   /** D#483 S5-k1d: optional so a worker built before it (and a test's fake) still works; absent reads as "no reviewer run is known". */
-  Partial<Pick<AdvanceFacade, "advanceReviewRuns" | "advanceDeltaRuns" | "advanceFailedChecks">>;
+  Partial<Pick<AdvanceFacade, "advanceReviewRuns" | "advanceDeltaRuns" | "advanceEarlierReviews" | "advanceFailedChecks">>;
+
+/** What the code reviewer and the acceptance tester said on an earlier commit, as the next one's prompt takes it. A run that is gone is not answered by the worker. */
+async function earlierReviews(worker: ReviewWorker, who: StepWho, headSha: string): Promise<EarlierReview[]> {
+  if (typeof worker.advanceEarlierReviews !== "function") return [];
+  return (await worker.advanceEarlierReviews(who, { headSha })).map((r) => {
+    const said = readVerdict("succeeded", r.envelope);
+    // Only a verdict of the three words narrows the next review: "could not verify", a review cut off and findings with no verdict do not.
+    const word = r.envelope["verdict"];
+    const complete = (word === "pass" || word === "needs-fix" || word === "fail") && r.envelope["environment_failure"] !== true;
+    return { role: r.role as EarlierReview["role"], headSha: r.headSha, verdict: said.verdict, findings: said.findings, fullFindings: said.fullFindings ?? said.findings, summary: said.summary, complete };
+  });
+}
 
 /** Opens the GitHub client for one repository (apps/web/lib/github/installationHttp.ts in production). */
 export type OpenHttp = (kind: InstallationHttpKind, target: InstallationHttpTarget) => Promise<InstallationHttp>;
@@ -304,6 +317,7 @@ export async function startReviewerBody(
       priorSummaries.push({ role: p.role, summary: readVerdict(o.status, o.envelope).summary });
     }
   }
+  const earlier = delta === undefined && (role === "code-reviewer" || role === "acceptance-tester") ? await earlierReviews(worker, who, pr.headSha) : [];
   let assembled: AssembledPrompt;
   // D#600 CX-10a: a review prompt has no map, so the span is the assembler call alone and `cold` stays unset.
   const assemblyStarted = performance.now();
@@ -324,7 +338,7 @@ export async function startReviewerBody(
       runtime: promptRuntimeOf(ctx.executionMode, role),
       ...(spec.parts ? { parts: spec.parts } : {}),
       round: (ctx.fixRoundsStarted ?? 0) + 1,
-      ...(delta !== undefined ? { delta } : role === "debater" ? { prior: priorSummaries } : {}),
+      ...(delta !== undefined ? { delta } : role === "debater" ? { prior: priorSummaries } : earlier.length > 0 ? { earlier } : {}),
       ...(delta === undefined && spec.requestNotes ? { notes: spec.requestNotes.map(({ at, text }) => ({ code: "note" as const, text, label: requestNoteLabel(at) })) } : {}),
       ...(retryReason !== undefined ? { retryReason } : {}),
     });

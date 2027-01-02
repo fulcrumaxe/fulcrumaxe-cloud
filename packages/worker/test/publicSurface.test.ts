@@ -66,6 +66,8 @@ describe("C70 / CARRY-8: what createWorker hands a web route", () => {
       "advanceContinue",
       "advanceDecision",
       "advanceDeltaRuns",
+      // What the code reviewer and the acceptance tester said on an earlier commit of the item; the next review's prompt carries it, fenced.
+      "advanceEarlierReviews",
       // Item 525: the fix round (the web builds its prompt) asks what the failed checks said. It answers with strings; the client it reads with stays in the worker.
       "advanceFailedChecks",
       "advanceFixGate",

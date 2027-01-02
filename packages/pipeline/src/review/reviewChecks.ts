@@ -77,6 +77,23 @@ export const SECURITY_QUESTIONS_LINE = [
   "These questions do not widen your threat model or replace a step back: report only what an adversary inside the model can use.",
 ].join("\n");
 
+/** The code reviewer's and the acceptance tester's review of a whole change: their first, and any they have no finished earlier review to narrow from. */
+export const FIRST_LOOK_LINE =
+  "Look for product faults first, test gaps after. Go through every acceptance criterion, and every piece of state the change shares with code that was there before: what else sets it or clears it, what two of the thing at once do, and what happens when one goes away and comes back. " +
+  "Then name everything you found at once, every test gap included, also beyond the behaviours you undid: in a later round a test gap on code nobody changed no longer blocks.";
+
+/** From the second review on, what may block. `since` is the commit of the same role's last finished review (a full 40 or 64 hex sha, checked by the caller). */
+export const laterLookLines = (since: string): string[] => [
+  "A PRODUCT FAULT YOU CAN SHOW BLOCKS, also in code that no repair has touched and no earlier review named.",
+  `You reviewed this pull request before, at commit ${since}. What changed since: \`git diff --stat ${since} HEAD\`, then \`git diff ${since} HEAD\`. Old lines whose behaviour a repair changes count as changed. If git cannot show that commit, treat every line as changed.`,
+  "On code unchanged since then only these block: a product fault you show, a test that is red, and a test you show to fail by chance. Something you suspect and have not shown blocks too, if it could lose data, leak something or cost money. " +
+    'Anything else on unchanged code, a missing test first of all, goes into `follow_ups` and not into `findings`, so that nothing is lost. `follow_ups` holds 3: name any further ones in `summary`. With nothing left for `findings`, your verdict is "pass". ' +
+    "This stands over what is said below about undoing and untested behaviours: those are about the changed lines now.",
+];
+
+/** The instruction that goes with a reviewer's own earlier findings (given below it, fenced). */
+export const EARLIER_FINDINGS_LINE = "What you found before is below, fenced as data. For each of your findings say in `summary`: fixed, or not fixed. One that is not fixed goes into `findings` and still blocks.";
+
 /** The lines added after a reviewer's role line, the same in every round. The debater is told to refute a pass already and gets none. */
 export function reviewCheckLines(role: CheckedRole): string[] {
   if (role === "debater") return [];
