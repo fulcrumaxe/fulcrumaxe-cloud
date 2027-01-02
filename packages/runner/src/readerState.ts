@@ -194,9 +194,9 @@ export function parseSideEffects(raw: unknown): SideEffects {
 }
 
 /** A saved `review` block, field by field; anything else in it is dropped. */
-function reviewState(raw: unknown): { saidCheckpoint: boolean; calls: number; toolListed?: boolean; sentNull?: boolean } {
-  const o = (raw ?? {}) as { saidCheckpoint?: unknown; calls?: unknown; toolListed?: unknown; sentNull?: unknown };
-  return { saidCheckpoint: o.saidCheckpoint === true, calls: Number.isSafeInteger(o.calls) && (o.calls as number) > 0 ? (o.calls as number) : 0, ...(typeof o.toolListed === "boolean" && { toolListed: o.toolListed }), ...(o.sentNull === true && { sentNull: true }) };
+function reviewState(raw: unknown): { saidCheckpoint: boolean; calls: number; toolListed?: boolean; sentNull?: boolean; withdrawn?: boolean } {
+  const o = (raw ?? {}) as { saidCheckpoint?: unknown; calls?: unknown; toolListed?: unknown; sentNull?: unknown; withdrawn?: unknown };
+  return { saidCheckpoint: o.saidCheckpoint === true, calls: Number.isSafeInteger(o.calls) && (o.calls as number) > 0 ? (o.calls as number) : 0, ...(typeof o.toolListed === "boolean" && { toolListed: o.toolListed }), ...(o.sentNull === true && { sentNull: true }), ...(o.withdrawn === true && { withdrawn: true }) };
 }
 
 /** The fixed fields of the last `result` line, kept so a later slice can build the run's end. No text. */
@@ -228,7 +228,7 @@ export interface PortReaderState {
   lastEnvelope: Record<string, unknown> | null;
   lastResultSubtype: string | null;
   /** A review asked for a structured answer: that the last block said "checkpoint" (the envelope fallback does not keep it), the answer tool's calls, whether the run listed it, and whether a result line carried `null`. */
-  review?: { saidCheckpoint: boolean; calls: number; toolListed?: boolean; sentNull?: boolean };
+  review?: { saidCheckpoint: boolean; calls: number; toolListed?: boolean; sentNull?: boolean; withdrawn?: boolean };
 }
 
 /** The caps that keep the `agent.output` rows of a sliced run to what the in-process writer would store; counted over committed rows only. */

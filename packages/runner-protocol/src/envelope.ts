@@ -1,3 +1,5 @@
+import type { NormalizedEvent } from "./agentRuntime.js";
+
 /**
  * Extracts the `<!-- AGENT_OUTPUT --> ```json {...}``` <!-- /AGENT_OUTPUT -->`
  * block every role card asks agents to end their final message with. Pure
@@ -78,4 +80,51 @@ export function endsWithEnvelopeBlock(text: string): boolean {
   // The closing marker that counts is the LAST COMPLETE block's own: a bare closing marker typed after prose does not make an earlier quoted block "the end".
   const block = lastBlock(text);
   return block !== undefined && text.slice(block.end).trim() === "";
+}
+
+/** True when the text writes an opening marker at all, whether or not a usable block follows it. */
+export function writesBlockMarker(text: string | undefined): boolean {
+  return (text ?? "").search(MARKER) !== -1;
+}
+
+/** The only verdicts that let the work go on, and so the only ones a later word can take back. */
+const LETS_WORK_GO_ON: ReadonlySet<string> = new Set(["pass", "done"]);
+const wordOf = (answer: Record<string, unknown> | undefined): string => (typeof answer?.verdict === "string" ? answer.verdict.trim().toLowerCase() : "");
+const holdsBack = (answer: Record<string, unknown> | undefined): boolean => answer !== undefined && !LETS_WORK_GO_ON.has(wordOf(answer));
+
+/*
+ * What becomes of the agent's own answer (a block that ended a message of its own) when something comes after it. Verdicts are compared trimmed and
+ * in lower case. "Other" is every verdict but pass and done, and an answer with none.
+ *
+ *   what comes later                                              | own pass / done             | own other
+ *   --------------------------------------------------------------+-----------------------------+----------------------------
+ *   a message with no marker                                      | stays                       | stays
+ *   a message that ends with a block                              | the new block               | the new block
+ *   a message with a marker that does not end it in a block       | withdrawn (no answer)       | stays
+ *   a result that ends with a block                               | that result's answer        | that result's answer
+ *   ... and a later result with no block                          | withdrawn if words differ   | the own answer again
+ *   a result whose block does not end it (quoted, or words after) | that result's answer        | the own answer, not that one
+ *   a result with no block                                        | stays                       | stays
+ *
+ * Only `answerStands` and `answerOfResult` decide this, on both runners.
+ */
+export function answerStands(answer: Record<string, unknown> | undefined, later: { message: string | undefined } | { result: Record<string, unknown> | undefined }): boolean {
+  if ("result" in later) return holdsBack(answer) || later.result === undefined || wordOf(later.result) === wordOf(answer);
+  return !writesBlockMarker(later.message) || (holdsBack(answer) && !endsWithEnvelopeBlock(later.message!));
+}
+
+/** The answer of a result line: the block read from its text, unless that block does not end the text and the agent's own answer holds the work back. */
+export function answerOfResult(own: Record<string, unknown> | undefined, text: string | undefined, found: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  return found !== undefined && holdsBack(own) && !endsWithEnvelopeBlock(text ?? "") ? own : found;
+}
+
+/**
+ * One more turn can follow a run's answer: a background command ends, the CLI wakes the agent, and it writes a second `result` with no block. Such a
+ * result keeps the answer of the result before it; everything else on it is its own. A later result stays as it is when it has its own answer, when it
+ * writes a marker at all (a broken or cut-off block: the last marker wins, or nothing), or when it is not a success.
+ */
+export function withEarlierAnswer(earlier: Pick<NormalizedEvent, "type" | "agentOutput"> | undefined, later: NormalizedEvent, subtype: unknown): NormalizedEvent {
+  const ended = later.type !== "result" || (subtype !== undefined && subtype !== "success");
+  if (ended || later.agentOutput !== undefined || writesBlockMarker(later.text)) return later;
+  return earlier?.type === "result" && earlier.agentOutput !== undefined ? { ...later, agentOutput: earlier.agentOutput } : later;
 }

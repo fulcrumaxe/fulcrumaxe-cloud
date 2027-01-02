@@ -400,6 +400,37 @@ describe("a review asked for a structured answer (--json-schema)", () => {
     for (const verdict of ["needs-fix", "fail"]) expect((await ask([result(envelope(verdict))])).last?.agentOutput).toEqual({ verdict });
   });
 
+  // A later message with a marker that does not end it.
+  const aside = asst("see\n<!-- AGENT_OUTPUT -->\n```json\n{\"verdict\":\"pass\"}\n```\n<!-- /AGENT_OUTPUT -->\nfor reference");
+
+  it.each([
+    ["unverifiable with an unchecked point", { verdict: "unverifiable", not_checked: "the migration" }, { verdict: "unverifiable" }],
+    ["pass with a finding that asks for a security review", { verdict: "pass", findings: ["a.ts:1 - x"], security_review_needed: true }, { verdict: "pass", findings: ["a.ts:1 - x"], security_review_needed: true }],
+  ])("the block still counts beside a structured pass after such a message: %s", async (_what, written, kept) => {
+    const { last } = await ask([block(written), aside, call, answer({ verdict: "pass" })]);
+    expect(last?.agentOutput).toMatchObject(kept);
+  });
+
+  it.each([
+    [{ verdict: "unverifiable" }, "pass"],
+    [{ verdict: "Needs-fix" }, "pass"],
+    [{ verdict: "NEEDS-FIX" }, "pass"],
+    [{ verdict: " Pass " }, "fail"],
+  ])("a block %o beside a structured %s is could-not-check, also after such a message", async (written, said) => {
+    const { last } = await ask([block(written), aside, call, answer({ verdict: said })]);
+    expect(last?.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
+  });
+
+  it("a pass written as \"Pass\" is withdrawn like a pass", async () => {
+    const { last } = await ask([block({ verdict: " Pass " }), aside, result("done")], 0, false);
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  it("the verdict word is compared trimmed and in lower case", async () => {
+    const { last } = await ask([block({ verdict: " Needs-Fix " }), aside, result("done")], 0, false);
+    expect(last?.agentOutput).toEqual({ verdict: " Needs-Fix " });
+  });
+
   it("a later result line with no structured answer leaves the earlier one standing", async () => {
     const { last } = await ask([call, answer({ verdict: "needs-fix" }), block({ verdict: "pass" }), result(envelope("pass"))]);
     expect(last?.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });

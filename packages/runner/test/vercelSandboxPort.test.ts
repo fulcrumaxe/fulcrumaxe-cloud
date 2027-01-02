@@ -785,6 +785,92 @@ describe("the verdict envelope across a run's lines (empty_agent_output)", () =>
     expect(buildTerminalReport(last, "s1")).toMatchObject({ status: "succeeded", envelope: { verdict: "pass" } });
   });
 
+  it("a result with its block and prose after it keeps that answer when a late, block-free result follows", async () => {
+    const withTail = block("pass") + "\n\nA background command is still running.";
+    const last = await lastOf([assistant(withTail), result(withTail), assistant("no action needed"), result("no action needed"), result("still none")]);
+    expect(buildTerminalReport(last, "s1")).toMatchObject({ status: "succeeded", envelope: { verdict: "pass" } });
+  });
+
+  it("the block the agent ended a message with is preferred over one a result carried, when a late, block-free result follows", async () => {
+    const mixed = "before\n" + block("pass") + "\nafter";
+    for (const between of [[], [assistant(mixed)]]) {
+      const last = await lastOf([assistant(block("needs-fix")), ...between, result(mixed), assistant("no action needed"), result("no action needed")]);
+      expect(buildTerminalReport(last, "s1")).toMatchObject({ status: "succeeded", envelope: { verdict: "needs-fix" } });
+    }
+    const checkpoint = await lastOf([assistant(block("checkpoint")), result(mixed), result("no action needed")]);
+    expect(checkpoint?.agentOutput).toEqual({ verdict: "checkpoint" });
+  });
+
+  it("a block the agent starts writing after a result ends that result's answer for a later, block-free result", async () => {
+    const withTail = block("pass") + "\n\nmore";
+    const last = await lastOf([result(withTail), assistant("correction\n<!-- AGENT_OUTPUT -->\n```json\n{"), result("no action needed")]);
+    expect(buildTerminalReport(last, "s1")).toMatchObject({ status: "failed", failureReason: "empty_agent_output" });
+  });
+
+  it.each([
+    ["pass", "needs-fix with a sentence after it", block("needs-fix") + "\nmore", undefined],
+    ["pass", "a half-written correction", "correction\n<!-- AGENT_OUTPUT -->\n```json\n{", undefined],
+    ["pass", "a pass block with text around it", "before\n" + block("pass") + "\nafter", undefined],
+    ["done", "blocked with a sentence after it", block("blocked") + "\nmore", undefined],
+    ["pass", "a complete needs-fix", block("needs-fix"), "needs-fix"],
+    ["needs-fix", "a pass block with text around it", "before\n" + block("pass") + "\nafter", "needs-fix"],
+    ["needs-fix", "a half-written block", "<!-- AGENT_OUTPUT -->\n```json\n{", "needs-fix"],
+    ["blocked", "a done block with text around it", "before\n" + block("done") + "\nafter", "blocked"],
+  ])("after an answer of %s, %s, then a block-free result", async (first, _what, later, verdict) => {
+    const opening = [assistant(block(first)), result(block(first))];
+    // In a further turn, and in the same one.
+    for (const head of [opening, opening.slice(0, 1)]) {
+      const last = await lastOf([...head, assistant(later), assistant("anything else"), result("anything else")]);
+      if (verdict === undefined) expect(buildTerminalReport(last, "s1")).toMatchObject({ status: "failed", failureReason: "empty_agent_output" });
+      else expect(buildTerminalReport(last, "s1")).toMatchObject({ status: "succeeded", envelope: { verdict } });
+    }
+  });
+
+  it("a pass counts only while nothing later speaks against it", async () => {
+    const pass = block("pass");
+    const against = block("needs-fix") + "\nmore";
+    for (const stream of [
+      [assistant(pass), result(pass), assistant(against), result(against), assistant("anything else"), result("anything else")],
+      [assistant("before\n" + pass), assistant(against), result(against), assistant("anything else"), result("anything else")],
+      [assistant(pass), result(against), result("anything else")],
+    ]) {
+      expect(buildTerminalReport(await lastOf(stream), "s1")).toMatchObject({ status: "succeeded", envelope: { verdict: "needs-fix" } });
+    }
+  });
+
+  it.each(["needs-fix", "Needs-Fix", "unverifiable"])("an own %s is not lost to a block with words around it in a result", async (verdict) => {
+    const aside = "before\n" + block("pass") + "\nafter";
+    const mine = assistant(block(verdict));
+    for (const stream of [
+      [mine, result(aside), result("anything else")],
+      [mine, assistant(aside), result(aside), result("anything else")],
+      [mine, result(block(verdict)), result(aside), result("anything else")],
+      [mine, assistant(aside), result(aside)],
+      [mine, result(block(verdict)), assistant(aside), result(aside)],
+    ]) {
+      expect(buildTerminalReport(await lastOf(stream), "s1")).toMatchObject({ status: "succeeded", envelope: { verdict } });
+    }
+    // The only block there is, with words after it, counts as it always did.
+    const only = block(verdict) + "\nafter";
+    expect(buildTerminalReport(await lastOf([assistant(only), result(only)]), "s1")).toMatchObject({ status: "succeeded", envelope: { verdict } });
+  });
+
+  it("an own checkpoint is not turned into a pass by a block with words around it in a result", async () => {
+    const last = await lastOf([assistant(block("checkpoint")), result("before\n" + block("pass") + "\nafter")]);
+    expect(last?.agentOutput).toEqual({ verdict: "checkpoint" });
+  });
+
+  it("an answer given by a result is not carried onto a later error result, a later broken block, or from an error result", async () => {
+    const withTail = block("pass") + "\n\nmore";
+    const error = await lastOf([result(withTail), result("boom", true)]);
+    expect(buildTerminalReport(error, "s1")).toMatchObject({ status: "failed" });
+    expect(error?.agentOutput).toBeUndefined();
+    const broken = await lastOf([result(withTail), result(malformed)]);
+    expect(buildTerminalReport(broken, "s1")).toMatchObject({ status: "failed", failureReason: "empty_agent_output" });
+    const fromError = await lastOf([result(withTail, true), result("done")]);
+    expect(buildTerminalReport(fromError, "s1")).toMatchObject({ status: "failed", failureReason: "empty_agent_output" });
+  });
+
   it("a subagent envelope never becomes the verdict, and never replaces or clears the main thread's", async () => {
     const only = await lastOf([assistant(block("pass"), "toolu_1"), assistant("done"), result("done")]);
     expect(buildTerminalReport(only, "s1")).toMatchObject({ status: "failed", failureReason: "empty_agent_output" });
