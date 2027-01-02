@@ -1,4 +1,4 @@
-import { ContextLedgerCapture, createUsageMeter, SESSION_ID_PATTERN, disabledToolsFor, normalizeMessage, blockIn, combineReviewAnswer, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, type LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
+import { ContextLedgerCapture, createUsageMeter, SESSION_ID_PATTERN, disabledToolsFor, normalizeMessage, blockIn, combineReviewAnswer, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, withEarlierAnswer, answerStands, answerOfResult,endsWithEnvelopeBlock, extractAgentOutputEnvelope, type LocalOnlyEvent, type NormalizedEvent } from "@fulcrumaxe/runner-protocol";
 import type { CredentialMode } from "../../job/cleanEnv.js";
 import { initCredentialMatches, isInitLine } from "./credentialCheck.js";
 import { verifyServerUp } from "./settingsFile.js";
@@ -159,6 +159,11 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
   let result: Record<string, unknown> | undefined;
   let sessionId: string | undefined;
   let agentOutput: Record<string, unknown> | undefined;
+  // The last result's event, with its answer: a later result with none of its own keeps it.
+  let answered: Pick<NormalizedEvent, "type" | "agentOutput"> | undefined;
+  let gave = false;
+  // The block of the last main-thread message of the agent that ended with one.
+  let ended: Record<string, unknown> | undefined;
   // A review that was asked for a structured answer: the last block it wrote and the calls of the tool that hands the answer in.
   let block: Record<string, unknown> | undefined;
   let structuredCalls = 0;
@@ -223,7 +228,21 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
       const wrote = blockIn(message);
       if (wrote !== null) block = wrote.block;
     }
-    const normalized = normalizeMessage({ runId: opts.runId, role: opts.role }, message, seq++, workdir);
+    const read = normalizeMessage({ runId: opts.runId, role: opts.role }, message, seq++, workdir);
+    // What the agent says later may withdraw an answer it gave before: one from a message of its own, or one a result carried.
+    if (read.type === "assistant" && message.parent_tool_use_id == null) {
+      if (!answerStands(ended, { message: read.text })) ended = undefined;
+      if (endsWithEnvelopeBlock(read.text ?? "")) ended = extractAgentOutputEnvelope(read.text ?? "");
+      if (answered?.agentOutput !== undefined && !answerStands(answered.agentOutput, { message: read.text })) answered = undefined;    }
+    if (message.type === "result") {
+      if (read.agentOutput !== undefined && structuredOutputOf(message.structured_output) === undefined) read.agentOutput = answerOfResult(ended, read.text, read.agentOutput);
+      if (!answerStands(ended, { result: read.agentOutput })) ended = undefined;
+    }
+    // The job reads its answer off the last event it was given, so a late result carries the earlier answer on the event itself.
+    // Once a result has given an answer, the agent's own block is the answer of a later result that has none: the one it had, or a newer correction.
+    const earlier = gave && ended !== undefined ? ({ type: "result", agentOutput: ended } as const) : answered;
+    const normalized = message.type === "result" ? (answered = withEarlierAnswer(earlier, read, message.subtype)) : read;
+    gave ||= message.type === "result" && normalized.agentOutput !== undefined;
     // D#600 CX-9b: beside the integers, the window the job named (when it did), so the cloud can say how full the context was.
     const windowNow = opts.contextWindowTokens;
     const event = message.type === "result" ? { ...normalized, contextLedger: { ...ledger.snapshot(), ...(windowNow === undefined ? {} : { window_tokens: windowNow }) } } : normalized;

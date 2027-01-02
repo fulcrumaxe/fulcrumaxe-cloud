@@ -30,6 +30,15 @@ describe("RLR-4 a slice boundary changes nothing (B3: the cursor, the state and 
     }
   });
 
+  it("an answer and a late, block-free result in different slices: the answer stands, ending with its block or with prose after it", async () => {
+    for (const answer of [envelopeBlock("pass"), `${envelopeBlock("pass")}\n\nA background command is still running.`]) {
+      const script: SliceScript = { lines: [initLine(), assistantLine("m1", 10, answer), resultLine(answer), assistantLine("m2", 20, "no action needed"), resultLine("no action needed")] };
+      const base = await sliceRig({ script }).inProcess();
+      expect(base.final?.agentOutput).toEqual({ verdict: "pass" });
+      for (const n of [1, 2, 3]) expect(await sliceRig({ script }).sliced(() => n), `a boundary every ${n}`).toEqual(base);
+    }
+  });
+
   it("a boundary after every record, every two and every three give the same figures", async () => {
     const base = await sliceRig({ script: STREAM }).inProcess();
     for (const n of [1, 2, 3]) {
@@ -111,6 +120,17 @@ describe("a review asked for a structured answer saves it once", () => {
     expect(base.final?.agentOutput).toEqual(answer);
     expect(reader.lastResult).toMatchObject({ structured: answer });
     expect(reader.lastResult).not.toHaveProperty("agentOutput");
+  });
+
+  it("a withdrawn pass stays withdrawn as an answer, and is still compared with the structured one, across slice boundaries", async () => {
+    const mention = assistantLine("m2", 10, "see <!-- AGENT_OUTPUT --> above");
+    const script: SliceScript = { lines: [initLine(), assistantLine("m1", 10, envelopeBlock("pass")), mention, assistantLine("m3", 10, "anything else"), resultLine("", { structured_output: { verdict: "fail" } })] };
+    const without: SliceScript = { lines: [initLine(), assistantLine("m1", 10, envelopeBlock("pass")), mention, resultLine("anything else")] };
+    for (const [each, structuredReviews, verdict] of [[script, true, "unverifiable"], [without, false, undefined]] as const) {
+      const base = await sliceRig({ script: each, structuredReviews }).inProcess();
+      expect(base.final?.agentOutput).toEqual(verdict === undefined ? undefined : expect.objectContaining({ verdict }));
+      for (const n of [1, 2, 3]) expect(await sliceRig({ script: each, structuredReviews }).sliced(() => n), `a boundary every ${n}`).toEqual(base);
+    }
   });
 
   it("nor is a block alone kept beside the same block", async () => {

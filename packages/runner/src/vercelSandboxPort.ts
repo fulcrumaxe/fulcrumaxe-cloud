@@ -9,7 +9,7 @@ import { BEHAVIOURS_ASK_MARK, BEHAVIOURS_ASKED_KEY, DOC_PATH, readBehaviours } f
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, INSTALL_PHASE_REGISTRY_ALLOWLIST, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
 import { contextWindowTokensFor, type ModelId } from "@fx/spend";
-import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE,ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, reviewSchemaFor, combineReviewAnswer, REVIEW_SCHEMA_ON, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
+import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE,ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, reviewSchemaFor, combineReviewAnswer, REVIEW_SCHEMA_ON, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, contextPct, contextSpillWrites, modelIdForCliName, withEarlierAnswer, answerStands, answerOfResult } from "@fulcrumaxe/runner-protocol";
 import {
   DETECT_NONE,
   DETECT_NPM,
@@ -2009,6 +2009,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
        * followed by any later marker, even a malformed one, fails closed.
        */
       let lastEnvelope: Record<string, unknown> | undefined = restored?.lastEnvelope ?? undefined;
+      // Something said later took `lastEnvelope` back as an answer. The block is kept, for the comparison with a structured answer.
+      let ownWithdrawn = restored?.review?.withdrawn === true;
+      const standing = (): Record<string, unknown> | undefined => (ownWithdrawn ? undefined : lastEnvelope);
       /** The `subtype` of that raw `result` line; read for nothing else. */
       let lastResultSubtype: unknown = restored?.lastResultSubtype ?? undefined;
       /** How the session ended, in fixed words and counts, for the log line of a run that gave no answer: what its last main-thread block was, whether a block marker was seen at all, and how many calls were made that go on beside the session. */
@@ -2164,11 +2167,21 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         const event = dropInvalidUsage(normalizeMessage({ ...opts, backend: backend.name }, parsed, seq++, opts.workdir), reportInvalid);
         const text = event.type === "assistant" || parsed.type === "result" ? event.text : undefined;
         if (parsed.parent_tool_use_id == null && typeof text === "string" && ENVELOPE_MARKER.test(text)) ending.markerSeen = true;
+        // What the agent says later may withdraw an answer it gave before: one from a message of its own, or one a result carried.
+        if (parsed.type === "assistant" && parsed.parent_tool_use_id == null) {
+          if (!answerStands(lastEnvelope, { message: text })) ownWithdrawn = true;
+          if (lastResult?.agentOutput !== undefined && !answerStands(lastResult.agentOutput, { message: text })) lastResult = { ...lastResult, agentOutput: undefined };
+        }
+        if (parsed.type === "result") {
+          if (event.agentOutput !== undefined && structuredOutputOf(parsed.structured_output) === undefined) event.agentOutput = answerOfResult(standing() ?? (saidCheckpoint ? { verdict: "checkpoint" } : undefined), text, event.agentOutput);
+          if (!answerStands(lastEnvelope, { result: event.agentOutput })) ownWithdrawn = true;
+        }
         noteEnding(parsed);
         if (parsed.parent_tool_use_id == null && typeof text === "string" && ENVELOPE_MARKER.test(text) && endsWithEnvelopeBlock(text)) {
           const found = extractAgentOutputEnvelope(text);
           saidCheckpoint = found?.verdict === "checkpoint";
           lastEnvelope = saidCheckpoint ? undefined : found;
+          ownWithdrawn = false;
         }
         structuredCalls += structuredCallsIn(parsed);
         toolListed = answerToolListed(parsed) ?? toolListed;
@@ -2181,7 +2194,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           if (parsed.structured_output === null) structuredNull = true;
           else if (parsed.structured_output !== undefined) structured = structuredOutputOf(parsed.structured_output) ?? null;
           delete structured?.behaviours_asked;
-          lastResult = event;
+          // A block the agent ended a message with comes before one a result carried: then nothing is carried, and `lastEnvelope` is the answer at the end.
+          const own = standing() !== undefined || (saidCheckpoint && lastResult?.agentOutput?.verdict !== "checkpoint");
+          lastResult = withEarlierAnswer(own ? undefined : lastResult, event, parsed.subtype);
           lastResultSubtype = parsed.subtype;
         }
         checkTail();
@@ -2339,10 +2354,11 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 ...(lastResult.costUsd !== undefined && { costUsd: lastResult.costUsd }),
                 ...(lastResult.usage !== undefined && { usage: { ...lastResult.usage } as Record<string, number> }),
                 // A review's answer is saved once: not beside the structured answer (which decides then), nor beside the same block in `env`.
-                ...(lastResult.agentOutput !== undefined && !(reviewSchema !== undefined && (structured != null || sameJson(lastResult.agentOutput, lastEnvelope))) && { agentOutput: lastResult.agentOutput }),
+                ...(lastResult.agentOutput !== undefined && !(reviewSchema !== undefined && (structured != null || sameJson(lastResult.agentOutput, standing()))) && { agentOutput: lastResult.agentOutput }),
                 ...(reviewSchema !== undefined && structured !== undefined && { structured }),
               };
-        return { lr, env: lastEnvelope ?? null };
+        // A review also keeps a withdrawn block (`review.withdrawn` says so); any other run has no use for it.
+        return { lr, env: (reviewSchema === undefined ? standing() : lastEnvelope) ?? null };
       };
       /**
        * The verdict a later slice builds the end from is bounded by what the state column holds, MEASURED THE WAY jsonb PRINTS IT (a number such as 1e300 is 301
@@ -2361,7 +2377,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         const { lr, env } = tailTooLarge ? { lr: null, env: null } : tailOf();
         return {
           // Saved before there is any result line: a later slice still knows what was said and how often the answer tool was called.
-          ...(reviewSchema !== undefined && { review: { saidCheckpoint, calls: structuredCalls, ...(toolListed !== undefined && { toolListed }), ...(structuredNull && { sentNull: true }) } }),
+          ...(reviewSchema !== undefined && { review: { saidCheckpoint, calls: structuredCalls, ...(toolListed !== undefined && { toolListed }), ...(structuredNull && { sentNull: true }), ...(ownWithdrawn && { withdrawn: true }) } }),
           file: fileRecords.state(),
           trailer: fileTrailer,
           seq,
@@ -2661,7 +2677,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       const unanswered = (): boolean =>
         lastResult?.type === "result" &&
         lastResult.agentOutput === undefined &&
-        lastEnvelope === undefined &&
+        standing() === undefined &&
         (reviewSchema === undefined || (structured == null && !saidCheckpoint));
       /** Appends a command's stdout to `into`; false once it is past the size cap, where reading stops (what was read is kept). */
       const readOutput = async (command: SdkCommand, abort: AbortSignal, into: { out: string }): Promise<boolean> => {
@@ -2681,7 +2697,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       /** A run whose answer gives a verdict and no list of behaviours, though its prompt asked for one. */
       const lacksList = (): boolean => {
         if (fx.listBase === undefined || lastResult?.type !== "result") return false;
-        const block = lastResult.agentOutput ?? lastEnvelope;
+        const block = lastResult.agentOutput ?? standing();
         const answer = reviewSchema === undefined ? block : combineReviewAnswer(structured, structured == null ? block : lastEnvelope).answer;
         return (answer?.verdict === "pass" || answer?.verdict === "needs-fix") && readBehaviours(answer) === null;
       };
@@ -2714,7 +2730,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         // A run asked for its list has ended with its verdict: none of its limits may fire on the ask, which has its own (time, turns, the money left).
         if (wanted === "list") guard.stop();
         await checkpoint(true); // saved before the command, so a slice that takes over never asks a second time
-        const kept = { lastResult: lastResult!, lastResultSubtype, structured, lastEnvelope, saidCheckpoint };
+        const kept = { lastResult: lastResult!, lastResultSubtype, structured, lastEnvelope, ownWithdrawn, saidCheckpoint };
         const read = { out: "" };
         let whole = false;
         let exit: number | undefined;
@@ -2774,8 +2790,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         readingList = false;
         const costUsd = lastResult === kept.lastResult ? kept.lastResult.costUsd : kept.lastResult.costUsd === undefined && lastResult!.costUsd === undefined ? undefined : (kept.lastResult.costUsd ?? 0) + (lastResult!.costUsd ?? 0);
         const answered = exit === 0 && lastResult !== kept.lastResult && lastResult!.type === "result" && !unanswered();
-        const list = wanted === "list" && answered ? [structured, lastResult!.agentOutput, lastEnvelope].find((o) => readBehaviours(o ?? null) !== null)?.behaviours : undefined;
-        if (!answered || wanted === "list") ({ lastResult, lastResultSubtype, structured, lastEnvelope, saidCheckpoint } = kept);
+        const list = wanted === "list" && answered ? [structured, lastResult!.agentOutput, standing()].find((o) => readBehaviours(o ?? null) !== null)?.behaviours : undefined;
+        if (!answered || wanted === "list") ({ lastResult, lastResultSubtype, structured, lastEnvelope, ownWithdrawn, saidCheckpoint } = kept);
         if (list !== undefined) {
           // Marked: a list asked for afterwards was written with no tools, so its gaps are told and held on, and never cost a fix round.
           const added = { behaviours: list, [BEHAVIOURS_ASKED_KEY]: true };
@@ -2962,14 +2978,14 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       if (reviewSchema !== undefined) console.log(JSON.stringify({ event: "review.structured_answer", run_id: opts.runId, role: opts.role, how: structuredHow(structuredCalls, structured, toolListed, structuredNull), tool_listed: toolListed ?? null, calls: structuredCalls, block: lastEnvelope !== undefined || saidCheckpoint, run_ok: ok }));
       if (ok) {
         if (reviewSchema !== undefined) {
-          const block = structured == null ? (lastResult!.agentOutput ?? lastEnvelope) : (lastEnvelope ?? (saidCheckpoint ? { verdict: "checkpoint" } : undefined));
+          const block = structured == null ? (lastResult!.agentOutput ?? standing()) :(lastEnvelope ?? (saidCheckpoint ? { verdict: "checkpoint" } : undefined));
           const { answer, differ } = combineReviewAnswer(structured, block);
           if (differ !== undefined) console.log(JSON.stringify({ event: "review.verdicts_differ", run_id: opts.runId, role: opts.role, ...differ }));
           return { ...lastResult!, agentOutput: answer };
         }
         // A builder that wrote its account and no block: told apart from one that wrote nothing, because its pushed work is there to look at.
         if (proseOnly && opts.role === "executor" && unanswered()) return { ...lastResult!, noReportBlock: true };
-        return lastResult!.agentOutput === undefined && lastEnvelope !== undefined ? { ...lastResult!, agentOutput: lastEnvelope } : lastResult!;
+        return lastResult!.agentOutput === undefined && standing() !== undefined ? { ...lastResult!, agentOutput: standing() } : lastResult!;
       }
       return {
         runId: opts.runId,
