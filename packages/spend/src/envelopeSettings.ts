@@ -109,7 +109,8 @@ export interface EnvelopeChange {
 
 /**
  * Appends a new version to an item or batch envelope and writes one `envelope.changed` audit row with both amounts. The writer's own refusals pass through
- * (`over_account_budget`, `envelope_below_first_run`, `invalid_amount`, `version_conflict`). The weekly auto-start envelope is not edited here: it is
+ * (`over_account_budget`, `envelope_below_first_run`, `invalid_amount`, `version_conflict`). The amount already in force writes nothing and answers the
+ * current version, also when another save of the same amount got there between this one reading and writing. The weekly auto-start envelope is not edited here: it is
  * confirmed through `changeAutostart`, so this refuses it `envelope_scope`. `firstRunUsd` answers the first run's reservation for the envelope's repository, the floor of any new amount.
  */
 export async function changeEnvelope(
@@ -117,23 +118,38 @@ export async function changeEnvelope(
   input: { accountId: string; envelopeId: string; amountUsd: number; firstRunUsd: (repoId: string) => Promise<number>; operator?: boolean },
 ): Promise<EnvelopeChange> {
   const { accountId, envelopeId, amountUsd } = input;
-  const { rows } = await client.query<{ scope: EnvelopeScope; repo_id: string | null; version: number; amount_usd: string }>(
-    'SELECT scope, repo_id, version, amount_usd::text AS amount_usd FROM approval_envelopes WHERE account_id = $1 AND id = $2 ORDER BY version DESC LIMIT 1',
-    [accountId, envelopeId],
-  );
-  const current = rows[0];
+  const latest = async () =>
+    (
+      await client.query<{ scope: EnvelopeScope; repo_id: string | null; version: number; amount_usd: string }>(
+        'SELECT scope, repo_id, version, amount_usd::text AS amount_usd FROM approval_envelopes WHERE account_id = $1 AND id = $2 ORDER BY version DESC LIMIT 1',
+        [accountId, envelopeId],
+      )
+    ).rows[0];
+  const current = await latest();
   if (current === undefined) throw new EnvelopeSettingError('envelope_not_found');
   if (current.scope === 'weekly_autostart') throw new EnvelopeSettingError('envelope_scope');
+  const unchanged = (version: number): EnvelopeChange => ({ envelopeId, scope: current.scope, repoId: current.repo_id, version, amountUsd, fromAmountUsd: amountUsd, fromVersion: version });
+  if (Number(current.amount_usd) === amountUsd) return unchanged(current.version);
   const minAmountUsd = current.repo_id === null ? undefined : await input.firstRunUsd(current.repo_id);
-  const written = await writeEnvelopeVersion(client, {
-    accountId,
-    envelopeId,
-    scope: current.scope,
-    repoId: current.repo_id,
-    amountUsd,
-    ...(minAmountUsd === undefined ? {} : { minAmountUsd }),
-    ...(input.operator === undefined ? {} : { operator: input.operator }),
-  });
+  let written: { version: number };
+  try {
+    written = await writeEnvelopeVersion(client, {
+      accountId,
+      envelopeId,
+      scope: current.scope,
+      repoId: current.repo_id,
+      amountUsd,
+      // The version read above: a save that got in since is a conflict, never a second version on top of it.
+      fromVersion: current.version,
+      ...(minAmountUsd === undefined ? {} : { minAmountUsd }),
+      ...(input.operator === undefined ? {} : { operator: input.operator }),
+    });
+  } catch (err) {
+    if (!(err instanceof EnvelopeWriteError && err.code === 'version_conflict')) throw err;
+    const now = await latest();
+    if (now === undefined || Number(now.amount_usd) !== amountUsd) throw err;
+    return unchanged(now.version);
+  }
   await audit(client, 'envelope.changed', {
     envelope_id: envelopeId,
     scope: current.scope,

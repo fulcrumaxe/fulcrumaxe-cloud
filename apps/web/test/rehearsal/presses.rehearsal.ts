@@ -11,7 +11,7 @@ import { provisionEphemeralPostgres, type EphemeralPostgres } from "@fx/db/test/
 import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/run-writer-login.js";
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
 import { runTicks, setUpWorld, world, type Database, type Rig } from "./drive";
-import { LOWERED_USD, pressHooks, RAISED_USD, theItems, type Effect, type PressRow } from "./pressHooks";
+import { LOWERED_USD, NOTES, pressHooks, RAISED_USD, theItems, type Effect, type PressRow } from "./pressHooks";
 
 vi.mock("workflow", () => ({
   sleep: () => world.scheduler!.sleep(),
@@ -74,22 +74,32 @@ const stopped = (role: string): Effect => async ({ rig, log, item }) => {
   expect((await runs(rig, item.id, role)).filter((s) => s === "cancelled"), `the ${role} run was cancelled`).toHaveLength(1);
 };
 const noNote: Effect = async ({ rig, item }) => expect(await notes(rig, item.id), "a refused press writes nothing").toBe(0);
-const twoNotes: Effect = async ({ rig, item }) => expect(await notes(rig, item.id), "each accepted press wrote its note").toBe(2);
+const twoNotes: Effect = async ({ rig, log, item }) => {
+  expect(await notes(rig, item.id), "each accepted press wrote its note").toBe(2);
+  for (const note of NOTES) expect.soft(log.builds.filter((p) => p.includes(note)).length, `a build was given "${note}"`).toBeGreaterThan(0);
+};
 const limitIs = (usd: number): Effect => async ({ rig, item }) => expect(await limit(rig, item.envelope_id)).toBe(usd);
+
+/** The same raise pressed twice is one change: the first version and the raised one. */
+const raisedOnce: Effect = async (at) => {
+  await limitIs(RAISED_USD)(at);
+  const versions = await rows(at.rig, "SELECT amount_usd FROM approval_envelopes WHERE id = $1 ORDER BY version", [at.item.envelope_id]);
+  expect(versions.map((v) => Number(v.amount_usd)), "the raised limit was written once").toEqual([200, RAISED_USD]);
+};
 
 /** The presses of a normal round; two close together and a press during a running step count most. */
 const ROWS: readonly PressRow[] = [
   { row: "approve the proposal again at once", moment: "start", presses: ["approve_proposal"], says: [OK], did: repeatedApproval },
   { row: "approve the Spec twice at the same moment", moment: "spec", presses: ["approve_spec", "approve_spec"], together: true, says: [OK, OK], did: oneBuild },
-  { row: "stop while the build runs", moment: "building", presses: ["stop"], says: [OK], did: stopped("executor") },
-  { row: "stop twice at the same moment while the build runs", moment: "building", presses: ["stop", "stop"], together: true, says: [OK, OK], did: stopped("executor") },
-  { row: "stop, and a build again right after it is refused as already running", moment: "building", presses: ["stop", "build_again"], says: [OK, "refused already_running"], did: stopped("executor") },
+  { row: "stop while the build runs", moment: "building", presses: ["stop"], says: [OK], did: stopped("executor"), offers: "build_again", follows: ["build_again"] },
+  { row: "stop twice at the same moment while the build runs", moment: "building", presses: ["stop", "stop"], together: true, says: [OK, OK], did: stopped("executor"), offers: "build_again", follows: ["build_again"] },
+  { row: "stop, and a build again right after it is refused as already running", moment: "building", presses: ["stop", "build_again"], says: [OK, "refused already_running"], did: stopped("executor"), offers: "build_again", follows: ["build_again"] },
   // The pull request is already open: the card offers to continue the review, and nothing is built again.
-  { row: "stop while the review runs", moment: "reviewing", presses: ["stop"], says: [OK], did: stopped("code-reviewer"), follows: ["continue_review"] },
+  { row: "stop while the review runs", moment: "reviewing", presses: ["stop"], says: [OK], did: stopped("code-reviewer"), offers: "continue_review", follows: ["continue_review"] },
   { row: "request changes while the review runs is refused as already running", moment: "reviewing", presses: ["changes"], says: ["refused already_running"], did: noNote },
   // The change is asked for, twice, while CI runs on the version already published: that version is not merged, each press is built, and the last build is merged.
   { row: "request changes twice at the same moment while CI runs on the fix", moment: "waiting_ci", presses: ["changes", "changes"], together: true, says: [OK, OK], did: twoNotes, lastBuildMerged: true },
-  { row: "raise the limit twice at the same moment while the build runs", moment: "building", presses: ["raise", "raise"], together: true, says: [OK, OK], did: limitIs(RAISED_USD) },
+  { row: "raise the limit twice at the same moment while the build runs", moment: "building", presses: ["raise", "raise"], together: true, says: [OK, OK], did: raisedOnce },
   { row: "a limit below the first run is refused while the build runs", moment: "building", presses: ["lower"], says: ["refused envelope_below_first_run"], did: limitIs(200) },
   { row: "a lower limit is taken while the build runs", moment: "building", presses: ["lower_a_little"], says: [OK], did: limitIs(LOWERED_USD) },
 ];
@@ -154,11 +164,10 @@ describe("rehearsal: a person presses during a normal round [pg]", { timeout: 60
     expect(items.length, `one work item, ${out.at}`).toBe(1);
     expect(log.pressed, `what each press was answered, ${out.at}`).toEqual(row.says);
     await row.did({ rig, log, item: items[0]! });
-    expect.soft(["merged", "closed", "closed_unmerged"], `the item ends merged or closed, ${out.at}`).toContain(items[0]?.stage);
-    if (row.follows) {
-      expect(log.followed.map((f) => f.split(":")[0]), out.at).toEqual(row.follows);
-      expect(items[0]?.stage, out.at).toBe("merged");
-    }
+    if (row.offers) expect(log.offered[0] ?? [], `the card after the press offers a way forward, ${out.at}`).toContain(row.offers);
+    if (row.follows) expect(log.followed.map((f) => f.split(":")[0]), out.at).toEqual(row.follows);
+    // No row's person means to give the item up: every one ends merged.
+    expect.soft(items[0]?.stage, `the item ends merged, ${out.at}`).toBe("merged");
     expect.soft(log.faults, out.at).toEqual([]);
     // The seeded item has a run of its own, still "running" and holding its money: it is not part of the round.
     const held = await admin.query("SELECT r.role, r.status, s.usd_reserved FROM spend_reservations s JOIN agent_runs r ON r.id = s.run_id WHERE s.account_id = $1 AND s.state = 'open' AND r.work_item_id <> $2", [rig.account.accountId, rig.account.workItemId]);
@@ -166,7 +175,6 @@ describe("rehearsal: a person presses during a normal round [pg]", { timeout: 60
     const open = out.state.pulls.filter((p) => p.endsWith(":open"));
     expect.soft(open, `no pull request is left open, ${out.at}`).toEqual([]);
     if (row.lastBuildMerged) {
-      expect(items[0]?.stage, out.at).toBe("merged");
       // The two accepted presses are answered by one build or by two, as they fall; the content is the number of the push that made it.
       const pushes = out.did.filter((d) => /^push A\d+$/.test(d)).length;
       expect(pushes, `the change asked for was built, ${out.at}`).toBeGreaterThanOrEqual(3);
