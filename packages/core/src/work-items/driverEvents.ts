@@ -1,6 +1,7 @@
 import { lostCheckSql } from './checkFailure.js';
 import type { PoolClient } from 'pg';
 import { markWorkPending } from '../pendingWork.js';
+import { markParityDueForHold } from '../repos/planeParityDue.js';
 import { isPersonOnlyStop, SLOT_RELEASE_STAGES } from './slotRelease.js';
 import { ACTOR_YOU, PERSON_REQUEUE_REASON, QUEUE_AGAIN_ACTION, queueAuditAtSql, queuePressSql } from './queueIntent.js';
 
@@ -455,6 +456,8 @@ export async function recordDriverEvent(client: PoolClient, accountId: string, e
      ON CONFLICT (account_id, work_item_id, kind, dedupe_key) DO NOTHING RETURNING id`,
     [accountId, e.workItemId, e.kind, e.code ?? null, [...(e.reasons ?? [])], e.headSha ?? null, e.prNumber ?? null, e.round ?? null, e.runId ?? null, e.dedupeKey, e.stage ?? null, e.attempt ?? null, e.queueEntryId ?? null, e.dialVersion ?? null],
   );
+  // A replayed answer too: a person's press on an unchanged pull request is one.
+  if (e.kind === 'merge_gate') await markParityDueForHold(client, { accountId, workItemId: e.workItemId, reasons: e.reasons ?? [] });
   const d = e.detail;
   if (r.rowCount === 1 && d !== undefined && ((d.conflictFiles?.length ?? 0) > 0 || (d.baseRef ?? null) !== null)) {
     await client.query(`INSERT INTO work_item_driver_event_details (driver_event_id, account_id, conflict_files, base_ref) VALUES ($1, $2, $3::text[], $4)`, [r.rows[0].id, accountId, [...(d.conflictFiles ?? [])], d.baseRef ?? null]);

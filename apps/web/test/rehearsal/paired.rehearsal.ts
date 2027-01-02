@@ -122,6 +122,8 @@ const CASES: Case[] = [
   { name: "CI takes a while and mergeability is unknown at first", scenario: { items: [one], slowCi: true }, happens: [...opened, "CI finishes"] },
   // No race at all: the second item is built after the first one's change is on the public main only.
   { name: "sync when asked: a second item", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1, privateFollows: "asked", sharedHistory: true } },
+  // Nothing else is in flight and no push is heard: only the merge check's own answer can have the two mains compared.
+  { name: "one item held for a change of public main that nobody heard of", scenario: { items: [FIVE[1]!], slowCi: true, privateFollows: "asked", sharedHistory: true, publicMovesUnheard: true } },
   { name: "private main follows the first merge late", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1, privateFollows: "late" } },
   {
     name: "an item whose agents are replayed from a recording",
