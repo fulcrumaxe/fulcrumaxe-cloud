@@ -31,8 +31,6 @@ interface Case {
   scenario: Scenario;
   /** What a person and the agents are expected to do, in order; left out where the order is the product's to choose. */
   happens?: string[];
-  /** A product bug that keeps this case from finishing. The case then expects the items to be stuck, so it turns red as soon as they all merge. */
-  bug?: number;
 }
 
 // The Workflow service: a plain promise per workflow, with sleeps and hooks the driver controls.
@@ -96,13 +94,6 @@ const recorded: Recording = process.env.FX_REHEARSAL_RECORDING
       ],
     };
 
-/**
- * How an item may be left when bug 192 stops it: merged, or reviewed and waiting for one of the reasons seen in these cases. Which one
- * varies from run to run. A refused publish may only be `base_diverged`.
- */
-const WAITS_AS_BUG_192 =
-  /^ITEM-[A-E]: (?:merged\b|review_passed \| recorded: (?:base_overlap_review \(after_pr_\d+\)|ready_human_merges \((?:public_pr_not_open|overlap_unreviewed|ordered_resource_out_of_order)\)))(?!.*\| publish: (?!base_diverged\b))/;
-
 const CASES: Case[] = [
   { name: "a small item goes through", scenario: { items: [one] }, happens: opened },
   // An item whose Spec a person approves, because only such an item asks the platform's own setting before it repairs anything.
@@ -126,7 +117,7 @@ const CASES: Case[] = [
   { name: "webhooks come twice, and one late",scenario: { items: [one], badDelivery: true } },
   { name: "CI takes a while and mergeability is unknown at first", scenario: { items: [one], slowCi: true }, happens: [...opened, "CI finishes"] },
   // No race at all: the second item is built after the first one's change is on the public main only.
-  { name: "known bug 192: a second item changes a file the first one already merged",scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1 }, bug: 192 },
+  { name: "sync when asked: a second item", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1, privateFollows: "asked", sharedHistory: true } },
   { name: "private main follows the first merge late", scenario: { items: [FIVE[1]!, FIVE[2]!], buildsAtOnce: 1, privateFollows: "late" } },
   {
     name: "an item whose agents are replayed from a recording",
@@ -137,10 +128,10 @@ const CASES: Case[] = [
   },
   // The way a round runs: five at once on one pair, every public pull request open before CI lets any of them merge. B and C change one file (cleanly); D and E each
   // bring a migration with the same number.
-  { name: "known bug 192: five items at once",scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true }, bug: 192 },
+  { name: "sync when asked: five at once", scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true, privateFollows: "asked" } },
   { name: "five items at once, private main kept in step", scenario: { items: FIVE, buildsAtOnce: 5, ciWaitsForAll: true, privateSynced: true } },
   // The limits a new account has (two builds per repository), and CI that answers at once: a later item publishes after a sibling has already merged.
-  { name: "known bug 192: five items, two at a time",scenario: { items: FIVE }, bug: 192 },
+  { name: "sync when asked: five, two a time", scenario: { items: FIVE, privateFollows: "asked" } },
   { name: "five items, two at a time, private main kept in step", scenario: { items: FIVE, privateSynced: true } },
 ];
 
@@ -339,21 +330,16 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     expect(runs.length, runs.join(", ")).toBe(seats.length);
   });
 
-  it.each(CASES.map((c, n) => ({ ...c, n })))("$name",async ({ n, scenario, happens, bug }) => {
+  it.each(CASES.map((c, n) => ({ ...c, n })))("$name",async ({ n, scenario, happens }) => {
     const out = await rehearse(db, n, scenario);
     // One line per item, whether or not it got there.
     process.stdout.write(`\n[${CASES[n]!.name}]\n${out.lines.join("\n")}\n`);
     if (process.env.REHEARSAL_LOG === "1") process.stdout.write(`${out.at}\n`);
-    if (bug !== undefined) {
-      // Only the known way of not finishing passes: every item merged, or reviewed and left waiting (which of the waiting states varies from run to run). A failed job does not.
-      expect(out.done, `every item merged: bug ${bug} no longer shows, so take the mark off this case`).toBe(false);
-      // One line for each item of the scenario: one that was closed, or never created, is not a way of waiting.
-      expect(out.lines.map((line) => line.split(":")[0]).sort(), out.at).toEqual(scenario.items.map((item) => `ITEM-${item.key}`).sort());
-      expect(out.lines.filter((line) => line.includes(": review_passed ")), out.at).not.toEqual([]);
-      for (const line of out.lines) expect(line, out.at).toMatch(WAITS_AS_BUG_192);
-      return;
-    }
     expect(out.done, out.at).toBe(true);
+    // Nobody syncs here until the Inbox asks, so a sync in the run means the question was there.
+    if (scenario.privateFollows === "asked") expect(out.did, out.at).toContain("somebody syncs private main");
+    // A pair with shared history is only behind, and that is what the person is told.
+    if (scenario.sharedHistory) expect(out.did.find((d) => d.startsWith("asked: ")), out.at).toMatch(/^asked: Private main of \S+ is behind public main of \S+, and \d+ items? waits? for it\./);
     if (happens) expect(out.did).toEqual(happens);
     // A branch brought up to date under its reviewers: their passes carry to the new head, and no reviewer is started a second time.
     if (scenario.updatedDuringReview) {

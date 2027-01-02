@@ -370,7 +370,7 @@ export async function stampMarkDoneCheck(client: PoolClient, input: { id: string
  */
 export async function syncDerivedSetupRequest(
   client: PoolClient,
-  input: { repoId: string; kind: 'parity_drift'; current: { target: string; reason: string; providerUrl?: string | null } | null },
+  input: { repoId: string; kind: 'parity_drift'; current: { target: string; reason: string; providerUrl?: string | null } | null; unchanged?: boolean },
 ): Promise<SetupRequest | null> {
   if (!UUID_RE.test(input.repoId)) throw new SetupRequestError('invalid_input', 'repo_id must be a repo id', 'repo_id');
   const open = await client.query<Row>(
@@ -392,6 +392,15 @@ export async function syncDerivedSetupRequest(
     if (held.target === input.current.target && held.reason === input.current.reason) return map(held);
     const { rows } = await client.query<Row>(`UPDATE setup_requests SET target = $2, reason = $3 WHERE id = $1::uuid RETURNING ${COLUMNS}`, [held.id, input.current.target, input.current.reason]);
     return map(rows[0]!);
+  }
+  // Closed by a person in these words, with nothing new since the last look: they have answered. Other words, or another commit on either side, ask again.
+  if (input.unchanged) {
+    const last = await client.query<{ closed: boolean }>(
+      `SELECT state <> 'open' AND resolution IS DISTINCT FROM 'condition_cleared' AND target = $3 AND reason = $4 AS closed
+         FROM setup_requests WHERE repo_id = $1::uuid AND kind = $2 AND origin = 'derived' ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [input.repoId, input.kind, input.current.target, input.current.reason],
+    );
+    if (last.rows[0]?.closed) return null;
   }
   const providerUrl = input.current.providerUrl ? normalizeProviderUrl(input.current.providerUrl) : null;
   if (input.current.providerUrl && providerUrl === null) throw new SetupRequestError('invalid_input', 'provider_url must be an https page on github.com or vercel.com', 'provider_url');

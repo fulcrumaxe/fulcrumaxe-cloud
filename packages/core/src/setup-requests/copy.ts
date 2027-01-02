@@ -153,6 +153,15 @@ export const COPY_PARITY_INVALID_OVERLAY = "The overlay paths of the pairing bet
 /** A paired repo whose default branch is not `main`: parity is only checked on main, so the sentence names the repo that has the other branch (the side the check reported) and says why. Filled from full names, as text. */
 export const COPY_PARITY_UNSUPPORTED_BRANCH = "{repo} uses a default branch other than main, so parity between {private} and {public} isn't being checked.";
 
+/**
+ * Private main is only behind public main, and items stand still for it. Only a person (or their own sync job) moves private main, so this asks for exactly
+ * that, once for the pair however many items wait.
+ */
+export const COPY_PARITY_BEHIND =
+  'Private main of {private} is behind public main of {public}, and {waiting} for it. Bring private main up to date with public main; the items that wait then go on by themselves.';
+/** Added to a difference that is more than being behind, while items stand still. */
+export const COPY_PARITY_WAITING = ' {waiting} for this; once private main has what public main has, the items go on by themselves.';
+
 const PARITY_REASON_MAX = 1000;
 const PARITY_PATH_MAX = 120;
 const PARITY_PATH_CONTROL_RE = /[\u0000-\u001F\u007F]/g;
@@ -165,18 +174,23 @@ export interface ParityReasonInput {
   sha7?: string;
   paths?: readonly string[];
   pathCount?: number;
+  /** How many items stand still until private main has public main's changes. */
+  waiting?: number;
 }
 
 /** The sentence for a drift-like result, or null for a result that raises nothing. `paths` must already be sorted. */
-export function parityReason(result: 'drift' | 'no_shared_history' | 'too_large' | 'invalid_overlay' | 'unsupported_branch', f: ParityReasonInput): string {
+export function parityReason(result: 'drift' | 'no_shared_history' | 'lag' | 'too_large' | 'invalid_overlay' | 'unsupported_branch', f: ParityReasonInput): string {
   const base = { private: f.privateRepo, public: f.publicRepo, repo: f.limitRepo ?? f.publicRepo };
+  const waiting = f.waiting === 1 ? '1 item waits' : `${f.waiting ?? 0} items wait`;
+  if (result === 'lag') return fill(COPY_PARITY_BEHIND, { ...base, waiting });
   if (result === 'too_large') return fill(COPY_PARITY_TOO_LARGE, base);
   if (result === 'invalid_overlay') return fill(COPY_PARITY_INVALID_OVERLAY, base);
   if (result === 'unsupported_branch') return fill(COPY_PARITY_UNSUPPORTED_BRANCH, base);
   const template = result === 'drift' ? COPY_PARITY_DRIFT : COPY_PARITY_NO_SHARED_HISTORY;
   const total = f.pathCount ?? f.paths?.length ?? 0;
   const values = { ...base, sha7: (f.sha7 ?? '').slice(0, 7), n: String(total) };
-  const room = PARITY_REASON_MAX - fill(template, { ...values, paths: '' }).length;
+  const tail = f.waiting ? fill(COPY_PARITY_WAITING, { waiting }) : '';
+  const room = PARITY_REASON_MAX - fill(template, { ...values, paths: '' }).length - tail.length;
   // A path is a file name from the public repo and can hold any character; a control character would make the whole reason invalid (and the result unwritable), so it is replaced first.
   const cut = (f.paths ?? []).map((raw) => {
     const p = raw.replace(PARITY_PATH_CONTROL_RE, '\uFFFD');
@@ -192,5 +206,5 @@ export function parityReason(result: 'drift' | 'no_shared_history' | 'too_large'
     shown++;
   }
   const rest = total - shown;
-  return fill(template, { ...values, paths: shown === 0 ? `${rest} in all` : rest > 0 ? `${list}, and ${rest} more` : list });
+  return fill(template, { ...values, paths: shown === 0 ? `${rest} in all` : rest > 0 ? `${list}, and ${rest} more` : list }) + tail;
 }
