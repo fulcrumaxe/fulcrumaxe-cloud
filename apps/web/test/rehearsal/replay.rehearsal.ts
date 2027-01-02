@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { findings, loadRecording, promptHash, replay, saveRecording, secretHits,type Recording, type Step } from "./recording";
+import { endingDiffers, endingOf, findings, loadRecording, promptHash, replay, saveRecording, secretHits,type Recording, type Step } from "./recording";
 import { createSandboxSdk } from "./sandbox";
 
 const step = (over: Partial<Step> & Pick<Step, "role" | "answer">): Step => ({
@@ -13,6 +13,19 @@ const recording = (steps: Step[]): Recording => ({ item: { title: "Memory page",
 const ask = (role: string, round = 1, prompt = "p") => ({ role, round, prompt, argv: [], checkout: "0".repeat(40), repo: "" });
 
 describe("a recording", () => {
+  it("says how it ended, by role and without the values of one run, and prints both endings when a replay ends differently", () => {
+    const out = (done: boolean, line: string, runs: string[]) => ({ done, lines: [line], state: { items: [{ runs }] } });
+    const stopped = endingOf(out(false, "ITEM-A: review_passed | recorded: max_fix_rounds (2026-01-02)", ["executor:succeeded:done", "code-reviewer:succeeded:needs-fix", "executor:succeeded:done", "code-reviewer:succeeded:needs-fix"]));
+    expect(stopped).toEqual({ merged: false, items: ["ITEM-A: review_passed | recorded: max_fix_rounds (<date>)"], runs: { "code-reviewer": ["succeeded:needs-fix", "succeeded:needs-fix"], executor: ["succeeded:done", "succeeded:done"] } });
+    const other = endingOf(out(true, "ITEM-A: merged", ["code-reviewer:succeeded:pass"]));
+    expect(endingDiffers(stopped, stopped)).toBeUndefined();
+    expect(endingDiffers(undefined, other)).toBeUndefined();
+    const message = endingDiffers(stopped, other)!;
+    for (const part of ["recorded:\n  stopped without merging", "code-reviewer: succeeded:needs-fix, succeeded:needs-fix", "replayed:\n  merged", "code-reviewer: succeeded:pass"]) expect(message).toContain(part);
+    // A recording that does not say how it ended should merge; where it does not, the message says where the run ended.
+    expect(endingDiffers(undefined, stopped)).toContain("max_fix_rounds");
+  });
+
   it("plays a step by role and round, says what the recording does not show, and stops at a changed prompt", async () => {
     const said: string[] = [];
     const held = recording([step({ role: "code-reviewer", answer: "first", promptHash: promptHash("p") }), step({ role: "code-reviewer", round: 2, answer: "second", promptHash: promptHash("p") })]);

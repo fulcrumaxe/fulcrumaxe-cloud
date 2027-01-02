@@ -43,7 +43,36 @@ export function stepSum(step: Step): string {
   return createHash("sha256").update(JSON.stringify(ordered(step))).digest("hex");
 }
 
+/** How a run of one item ended: merged, or stopped where it says, and every run's status and verdict, by role, oldest first. */
+export interface Ending {
+  merged: boolean;
+  /** One line per item: its stage and what the product itself recorded as the reason. */
+  items: string[];
+  runs: Record<string, string[]>;
+}
+
+export function endingOf(out: { done: boolean; lines: readonly string[]; state: { items: ReadonlyArray<{ runs: readonly string[] }> } }): Ending {
+  const runs: Record<string, string[]> = {};
+  for (const run of out.state.items.flatMap((item) => item.runs)) {
+    const [role, ...rest] = run.split(":");
+    (runs[role!] ??= []).push(rest.join(":"));
+  }
+  return { merged: out.done, items: out.lines.map(steady), runs: Object.fromEntries(Object.entries(runs).sort(([a], [b]) => (a < b ? -1 : 1))) };
+}
+
+const told = (e: Ending): string =>
+  [e.merged ? "merged" : "stopped without merging", ...e.items, ...Object.entries(e.runs).map(([role, all]) => `${role}: ${all.join(", ")}`)].map((line) => `  ${line}`).join("\n");
+
+/** Nothing when a replay ended as the recording did; otherwise both endings, to read side by side. A recording that does not say how it ended is expected to merge. */
+export function endingDiffers(recorded: Ending | undefined, now: Ending): string | undefined {
+  if (recorded === undefined) return now.merged ? undefined : `the recording does not say how it ended, so the replay should merge; it ended:\n${told(now)}`;
+  const same = JSON.stringify([recorded.merged, recorded.items, Object.entries(recorded.runs).sort()]) === JSON.stringify([now.merged, now.items, Object.entries(now.runs).sort()]);
+  return same ? undefined : `the replay ended differently.\nrecorded:\n${told(recorded)}\nreplayed:\n${told(now)}`;
+}
+
 export interface Recording {
+  /** Absent in a hand-written recording, one made before this was saved, and one that stopped before the product came to rest. */
+  ended?: Ending;
   item: { title: string; body: string };
   /** The commit of the tree the agents worked on, when it was a real one. */
   base?: string;
@@ -89,7 +118,8 @@ const RUN_VALUES: ReadonlyArray<[RegExp, string]> = [
   [/\bacme\d+\b/g, "acme"],
 ];
 
-export const promptHash = (prompt: string): string => createHash("sha256").update(RUN_VALUES.reduce((text, [pattern, word]) => text.replace(pattern, word), prompt)).digest("hex");
+const steady = (text: string): string => RUN_VALUES.reduce((out, [pattern, word]) => out.replace(pattern, word), text);
+export const promptHash = (prompt: string): string => createHash("sha256").update(steady(prompt)).digest("hex");
 
 const name = (step: { role: string; round: number }): string => `${step.role}, round ${step.round}`;
 
@@ -128,6 +158,7 @@ export function findings(recording: Recording, home: string = os.homedir()): str
   const found: string[] = [];
   const places: Array<[string, string]> = [["the item", `${recording.item.title}\n${recording.item.body}`]];
   places.push(["the notes", (recording.notes ?? []).join("\n")]);
+  places.push(["how it ended", recording.ended ? told(recording.ended) : ""]);
   for (const step of recording.steps) places.push([`the commit messages of ${name(step)}`, (step.commits ?? []).join("\n")], [`the answer of ${name(step)}`, [...(step.before ?? []), step.answer].join("\n")],[`the change of ${name(step)}`, step.patch], [`the model of ${name(step)}`, step.model], [`the version of ${name(step)}`, step.cli]);
   for (const [place, text] of places) {
     // A change may quote an example already in the tree: only the lines it adds are its own.

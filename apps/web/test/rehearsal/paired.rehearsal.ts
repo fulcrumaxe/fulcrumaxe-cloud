@@ -16,7 +16,7 @@ import { createRunWriterTestLogin, runWriterUrlFrom } from "@fx/db/test/support/
 import { guardedPools } from "@fx/db/test/support/pool-teardown.js";
 import { closeDown } from "./closeDown";
 import { approveSpecs, rehearse, world, type Database, type Item, type Scenario } from "./drive";
-import { loadRecording, promptHash, replay, secretHits, type Recording } from "./recording";
+import { endingDiffers, endingOf, loadRecording, promptHash, replay, saveRecording, secretHits, type Ending, type Recording } from "./recording";
 import { absoluteEntries, continued, knownSettings, publicBase, recorder, lockFolder, recordNotes, refuseRecording, unfinished, usageLine, writtenBytes } from "./record";
 import { shellEnv } from "../../../../packages/test-guard/src/hermetic";
 
@@ -31,6 +31,8 @@ interface Case {
   scenario: Scenario;
   /** What a person and the agents are expected to do, in order; left out where the order is the product's to choose. */
   happens?: string[];
+  /** A recording replayed: the run must end as the recording says it did, merged or not. */
+  replayed?: Recording;
 }
 
 // The Workflow service: a plain promise per workflow, with sleeps and hooks the driver controls.
@@ -81,9 +83,7 @@ const FIVE: Item[] = [
 /** `FX_REHEARSAL_RECORDING` names a recording to replay; without one this hand-written one proves the replay itself. */
 const answer = (value: unknown): string => `Done.\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
 const handStep = (role: string, value: unknown, patch = ""): Recording["steps"][number] => ({ role, round: 1, promptHash: "", exit: "answer", answer: answer(value), patch, model: "hand-written", cli: "none", ms: 0, turns: 0, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-const recorded: Recording = process.env.FX_REHEARSAL_RECORDING
-  ? loadRecording(process.env.FX_REHEARSAL_RECORDING)
-  : {
+const handWritten: Recording = {
       item: { title: "Say when the list was loaded", body: "Next to the heading, say when the list was loaded." },
       steps: [
         // The planner runs twice: it sizes the item, then writes the Spec.
@@ -93,6 +93,10 @@ const recorded: Recording = process.env.FX_REHEARSAL_RECORDING
         handStep("acceptance-tester", { verdict: "pass", summary: "ok" }),
       ],
     };
+const FROM_FILE = Boolean(process.env.FX_REHEARSAL_RECORDING);
+const recorded: Recording = FROM_FILE ? loadRecording(process.env.FX_REHEARSAL_RECORDING!) : handWritten;
+/** Record mode sets this: it writes how the run ended into the file it is saving. */
+let saveEnding: ((ended: Ending) => void) | undefined;
 
 const CASES: Case[] = [
   { name: "a small item goes through", scenario: { items: [one] }, happens: opened },
@@ -124,7 +128,8 @@ const CASES: Case[] = [
     // A recording of a real tree is replayed on that commit, out of this checkout.
     scenario: { items: [{ ...one, text: recorded.item }], agentSteps: replay(recorded), ...(recorded.base ? { tree: { repo: fileURLToPath(new URL("../../../..", import.meta.url)), commit: recorded.base } } : {}) },
     // A real recording may hold a fix round; the hand-written one goes straight through.
-    ...(process.env.FX_REHEARSAL_RECORDING ? {} : { happens: opened }),
+    ...(FROM_FILE ? {} : { happens: opened }),
+    replayed: recorded,
   },
   // The way a round runs: five at once on one pair, every public pull request open before CI lets any of them merge. B and C change one file (cleanly); D and E each
   // bring a migration with the same number.
@@ -166,6 +171,11 @@ if (RECORD) {
   const record = recorder({ recording, file, root: ROOT, source, standIn, saved: saved?.steps, carried: earlier ? unfinished(earlier) : undefined, stepMs: limit("FX_REHEARSAL_STEP_MS"), itemMs: limit("FX_REHEARSAL_ITEM_MS"), say });
   CASES.splice(0, CASES.length, { name: "record one item", scenario: { items: [{ ...one, text: recording.item }], tree: { repo: source, commit: base }, patienceMs: 4 * 60 * 60_000, agentSteps: record, settings } });
   const writtenAtStart = writtenBytes();
+  saveEnding = (ended) => {
+    recording.ended = ended;
+    saveRecording(file, recording);
+    say(`record: how it ended is saved: ${ended.merged ? "merged" : "stopped without merging"}; ${ended.items.join("; ")}`);
+  };
   afterAll(() => {
     say(usageLine("all steps", recording.steps));
     say(`record: written to disk by this run and the programs it started and waited for (not the test database):${Math.round((writtenBytes() - writtenAtStart) / 1e6)} MB`);
@@ -233,16 +243,18 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     const items = [{ ...one, text: recorded.item }];
     const noting: Scenario = { items, agentSteps: async (ask) => (seen.set(`${ask.role} ${ask.round}`, promptHash(ask.prompt)), held(ask)) };
     const base = recorded.base ? { tree: { repo: fileURLToPath(new URL("../../../..", import.meta.url)), commit: recorded.base } } : {};
-    expect((await rehearse(db, CASES.length, { ...noting, ...base })).done).toBe(true);
+    const ends = async (n: number, scenario: Scenario) => expect(endingDiffers(recorded.ended, endingOf(await rehearse(db, n, scenario)))).toBeUndefined();
+    await ends(CASES.length, { ...noting, ...base });
     const hashed: Recording = { ...recorded, steps: recorded.steps.map((s) => ({ ...s, promptHash: seen.get(`${s.role} ${s.round}`) ?? "" })) };
     expect(seen.size).toBeGreaterThan(1);
-    expect((await rehearse(db, CASES.length + 1, { items, agentSteps: replay(hashed), ...base })).done).toBe(true);
+    await ends(CASES.length + 1, { items, agentSteps: replay(hashed), ...base });
     // One word of the task changes.
     const changed = [{ ...one, text: { ...recorded.item, title: `${recorded.item.title} today` } }];
     await expect(rehearse(db, CASES.length + 2, { items: changed, agentSteps: replay(hashed), ...base })).rejects.toThrow("the prompt for project-manager, round 1 differs from the recorded one");
   });
 
-  it.skipIf(RECORD)("a replayed builder's commit message with a reason reaches the reviewer's prompt", async () => {
+  // These four take the hand-written steps apart to change them, so they say nothing about a recording and are left out when one is replayed.
+  it.skipIf(RECORD || FROM_FILE)("a replayed builder's commit message with a reason reaches the reviewer's prompt", async () => {
     const why = "the note the test reads";
     const patch = "diff --git a/src/outside.ts b/src/outside.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/outside.ts\n@@ -0,0 +1 @@\n+export const outside = 1;\n";
     const messages = ["say when it was loaded", `and its note\n\nOutside the Spec's list: src/outside.ts: ${why}`];
@@ -256,7 +268,7 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
   });
 
   // A background command that ends after the agent's answer wakes it, and it says one more thing: the run then holds two results.
-  it.skipIf(RECORD)("an agent that says more after its verdict is read as the cloud reads it, and is not asked again", async () => {
+  it.skipIf(RECORD || FROM_FILE)("an agent that says more after its verdict is read as the cloud reads it, and is not asked again", async () => {
     const steps = recorded.steps.map((s) => ({ ...s, promptHash: "", ...(s.role === "acceptance-tester" ? { before: [s.answer], answer: "The background command was stopped; my verdict above stands." } : {}) }));
     const played = replay({ ...recorded, steps });
     let tested = 0;
@@ -266,7 +278,7 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
   });
 
   // The product keeps the builder's sandbox for the fix round: the same sandbox asked with another prompt is another run, not the first answer again.
-  it.skipIf(RECORD)("a replayed review that asks for a change gets a second builder step, and its change is merged", async () => {
+  it.skipIf(RECORD || FROM_FILE)("a replayed review that asks for a change gets a second builder step, and its change is merged", async () => {
     const review = (round: number, value: unknown) => ({ ...handStep("code-reviewer", value), round });
     const again = (step: Recording["steps"][number], patch = step.patch) => ({ ...step, round: 2, patch });
     const [first, second, builder, , tester] = recorded.steps as [Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number]];
@@ -289,7 +301,27 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
   });
 
   // A reviewer that does as its prompt says: told that a test gap on unchanged code is a follow-up, it passes and notes it; not told, it would ask for another round.
-  it.skipIf(RECORD)("the second review puts a test gap on unchanged code into follow_ups, and the item merges", async () => {
+  // A stopped item is a case too: its ending is saved with the steps, and a replay that ends the same way passes.
+  it.skipIf(RECORD || FROM_FILE)("an item that stops at the fix-round limit replays to the same ending, and a different one is printed beside it", async () => {
+    const [first, second, builder, , tester] = handWritten.steps as [Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number]];
+    const asks = handStep("code-reviewer", { verdict: "needs-fix", summary: "again", findings: ["src/loaded.ts:1 - still wrong"] });
+    const rounds = [1, 2, 3, 4, 5].flatMap((round) => [
+      { ...builder, round, ...(round === 1 ? {} : { patch: `diff --git a/src/fix${round}.ts b/src/fix${round}.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/fix${round}.ts\n@@ -0,0 +1 @@\n+export const fix = ${round};\n` }) },
+      { ...asks, round },
+      { ...tester, round },
+      { ...handStep("security-reviewer", { verdict: "pass", summary: "ok" }), round },
+    ]);
+    const held: Recording = { ...handWritten, steps: [first, second, ...rounds] };
+    const run = async (n: number) => endingOf(await rehearse(db, n, { items: [{ ...one, text: held.item }], agentSteps: replay(held) }));
+    const ended = await run(CASES.length + 6);
+    expect(ended.merged, endingDiffers(undefined, ended)).toBe(false);
+    expect(ended.items.join("\n")).toContain("max_fix_rounds");
+    expect(ended.runs["code-reviewer"]!.length).toBeGreaterThan(1);
+    expect(endingDiffers(ended, await run(CASES.length + 7))).toBeUndefined();
+    expect(endingDiffers({ ...ended, merged: true, items: ["ITEM-A: merged"] }, ended)).toMatch(/recorded:\n {2}merged[\s\S]*replayed:\n {2}stopped without merging[\s\S]*max_fix_rounds/);
+  });
+
+  it.skipIf(RECORD || FROM_FILE)("the second review puts a test gap on unchanged code into follow_ups, and the item merges", async () => {
     const [first, second, builder, , tester] = recorded.steps as [Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number], Recording["steps"][number]];
     const fix = "diff --git a/src/fixed.ts b/src/fixed.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/fixed.ts\n@@ -0,0 +1 @@\n+export const fixed = 1;\n";
     const asks = handStep("code-reviewer", { verdict: "needs-fix", summary: "one change wanted", findings: ["src/loaded.ts:1 - the list loses its error"] });
@@ -335,6 +367,13 @@ describe("rehearsal: items of a pair, from a typed approval to merged [pg]", { t
     // One line per item, whether or not it got there.
     process.stdout.write(`\n[${CASES[n]!.name}]\n${out.lines.join("\n")}\n`);
     if (process.env.REHEARSAL_LOG === "1") process.stdout.write(`${out.at}\n`);
+    saveEnding?.(endingOf(out));
+    const { replayed } = CASES[n]!;
+    if (replayed) {
+      expect(endingDiffers(replayed.ended, endingOf(out))).toBeUndefined();
+      // Stopped as the recording stopped: that is all such a case holds.
+      if (replayed.ended?.merged === false) return;
+    }
     expect(out.done, out.at).toBe(true);
     // Nobody syncs here until the Inbox asks, so a sync in the run means the question was there.
     if (scenario.privateFollows === "asked") expect(out.did, out.at).toContain("somebody syncs private main");
