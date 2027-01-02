@@ -670,7 +670,9 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
     const port = readFileSync(path.join(here, "..", "src", "vercelSandboxPort.ts"), "utf8");
     // RLR-3b: and the record file's read (`readRecords`), a fixed script whose output is parsed by the one parser; the agent command is started by `startAgentCommand`.
     // RLR-5: and the staging fault's one command (`FX_RECORDER_TAMPER`, which the worker refuses outside staging), which empties the record file and returns nothing that is read.
-    expect(port.match(/\.runCommand\(/g)).toHaveLength(14);
+    // The fifteenth is what a reviewer left in its checkout (`readTreeChanges`, one site for its `git status` and its `find`): capped, made into a line on the run, never a usage or completion source.
+    expect(port.match(/\.runCommand\(/g)).toHaveLength(15);
+    expect(port.split(".runCommand({ cmd, args, detached: true, signal: signal() });")).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "sh", args: ["-c", PROMPT_WRAPPER, "fx-ask", promptFile, ...argv]')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "head", args: ["-c", "1000", OWN_CHECK_RESULT_PATH], detached: true, signal: signal() });')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "git", args: ["-C", workdir, "rev-parse", "--verify", "HEAD"], detached: true, signal: signal() });')).toHaveLength(2);

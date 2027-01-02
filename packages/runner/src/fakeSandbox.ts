@@ -427,6 +427,11 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       return existence.get(handle.sandboxName) !== false;
     },
 
+    // Nothing runs in the fake, so a checkout is as the commit has it.
+    async readTreeChanges() {
+      return { changed: [], nested: [] };
+    },
+
     // No hook runs in the fake, so the builder's check never wrote anything.
     async readOwnCheck() {
       return undefined;

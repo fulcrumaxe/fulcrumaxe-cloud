@@ -17,7 +17,15 @@ describe("role table", () => {
   // the sandbox's own checkout; its runner job is signed with the bare three instead.
   it("each entry deep-equals the cloud's list for the role minus the banned names", () => {
     for (const role of RUNNER_ELIGIBLE_ROLES) {
-      expect(roleToolsFor(role), role).toEqual(toolsForRole(role).filter((tool) => !banned(tool, role)));
+      expect(ROLE_TOOLS[role], role).toEqual(toolsForRole(role).filter((tool) => !banned(tool, role)));
+    }
+  });
+
+  it("a job runs with its signed entry; only the code reviewer and the acceptance tester also get Edit and Write, outside what is signed", () => {
+    for (const role of RUNNER_ELIGIBLE_ROLES) {
+      const extra = role === "code-reviewer" || role === "acceptance-tester" ? ["Edit", "Write"] : [];
+      expect(roleToolsFor(role), role).toEqual([...ROLE_TOOLS[role]!, ...extra]);
+      expect(roleToolsDigest(role), role).toBe(cloudDigest(role));
     }
   });
 
@@ -35,10 +43,11 @@ describe("role table", () => {
     expect(Object.isFrozen(ROLE_TOOLS)).toBe(true);
   });
 
-  it("only the executor has an edit or write tool", () => {
+  it("only the executor and the two reviewers that try a change by editing it have an edit or write tool", () => {
     const editing = (role: string) => roleToolsFor(role).filter((tool) => ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(tool));
     expect(editing("executor").length).toBe(4);
-    for (const role of RUNNER_ELIGIBLE_ROLES.filter((r) => r !== "executor")) expect(editing(role), role).toEqual([]);
+    for (const role of ["code-reviewer", "acceptance-tester"]) expect(editing(role), role).toEqual(["Edit", "Write"]);
+    for (const role of RUNNER_ELIGIBLE_ROLES.filter((r) => !["executor", "code-reviewer", "acceptance-tester"].includes(r))) expect(editing(role), role).toEqual([]);
   });
 });
 

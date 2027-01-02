@@ -2,6 +2,7 @@ import type { CloneTarget } from "./repoClone.js";
 import type { AgentHandle, NormalizedEvent, Role, StartOptions } from "./types.js";
 import type { NetworkPolicyRule } from "./networkPolicy.js";
 import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
+import type { TreeChanges } from "@fx/core/src/work-items/treeCheck.js";
 import type { SandboxRetentionPolicy } from "./sandboxNaming.js";
 import type { ExtensionPolicy } from "./runLimitDecision.js";
 import type { GuardSnapshot, RunLimits } from "./meteringGuard.js";
@@ -511,6 +512,8 @@ export interface SandboxPort {
   readVerifyAnswer?(handle: SandboxHandle): Promise<VerifyAnswerRead>;
   /** What the builder's own check wrote in a running sandbox, read before the stop. Never wakes a stopped one and never throws. */
   readOwnCheck?(handle: SandboxHandle): Promise<string | undefined>;
+  /** What differs from the commit in a reviewer's checkout, and the repositories inside it, read before the stop. Never wakes a stopped one and never throws. */
+  readTreeChanges?(handle: SandboxHandle, workdir: string): Promise<TreeChanges | undefined>;
   /**
    * After a tester is done: runs its named tests in its own sandbox with the change and without it, with the network closed first and nothing run where that cannot
    * be seen to hold. Returns the script's answer, which the reviewed code could have written. Never wakes a stopped sandbox and never throws.

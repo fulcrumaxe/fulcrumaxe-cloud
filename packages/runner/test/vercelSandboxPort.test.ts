@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NetworkPolicy } from "@vercel/sandbox";
@@ -2149,6 +2151,62 @@ describe("item 485: what the builder's own check wrote is read before the stop",
     const from = fake.calls.length;
     expect(await port.readOwnCheck!(handle)).toBeUndefined();
     expect(fake.calls.slice(from).filter((c) => c.op === "runCommand")).toEqual([]);
+  });
+});
+
+describe("what a reviewer left in its checkout", () => {
+  /** A real repository with one commit; the port's own commands are run in it. */
+  function checkout(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), "fx-tree-"));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args]);
+    git(dir, "init", "-q");
+    writeFileSync(path.join(dir, "a.js"), "1\n");
+    writeFileSync(path.join(dir, ".gitignore"), "dist/\nnode_modules/\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "base");
+    return dir;
+  }
+  async function made(dir: string) {
+    const fake = createSdkFake();
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });
+    const handle = await port.createSandbox(createOpts);
+    fake.knobs.answer = (cmd, args) => ({ stdout: execFileSync(cmd, args, { cwd: dir, encoding: "utf8" }) });
+    return { fake, port, handle };
+  }
+
+  it("says nothing differs after build output and installed packages, and names what does: a changed file, a probe, a clone inside it", async () => {
+    const dir = checkout();
+    try {
+      const { port, handle } = await made(dir);
+      for (const out of ["dist", "node_modules/x/.git"]) mkdirSync(path.join(dir, out), { recursive: true });
+      writeFileSync(path.join(dir, "dist/out.js"), "built\n");
+      expect(await port.readTreeChanges!(handle, dir)).toEqual({ changed: [], nested: [] });
+      writeFileSync(path.join(dir, "a.js"), "2\n");
+      writeFileSync(path.join(dir, "probe.test.js"), "x\n");
+      execFileSync("git", ["init", "-q", path.join(dir, ".undo-check")]);
+      writeFileSync(path.join(dir, ".undo-check/a.js"), "3\n");
+      const found = await port.readTreeChanges!(handle, dir);
+      expect(found?.nested).toEqual([".undo-check"]);
+      expect([...found!.changed].sort()).toEqual([".undo-check/", "a.js", "probe.test.js"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never wakes a stopped sandbox and never throws", async () => {
+    const dir = checkout();
+    try {
+      const { fake, port, handle } = await made(dir);
+      fake.knobs.answer = () => ({ exitCode: 128 });
+      expect(await port.readTreeChanges!(handle, dir)).toBeUndefined();
+      [...fake.store.values()][0]!.status = "stopped";
+      const from = fake.calls.length;
+      expect(await port.readTreeChanges!(handle, dir)).toBeUndefined();
+      expect(fake.calls.slice(from).filter((c) => c.op === "runCommand")).toEqual([]);
+      expect(fake.calls.slice(from).filter((c) => c.op === "get").every((c) => c.params.resume === false)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

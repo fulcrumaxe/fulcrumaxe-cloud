@@ -5,6 +5,8 @@ import { readItemRules } from "@fx/core/src/context/contextRules.js";
 import { RUN_LIMIT_BOUNDS } from "@fx/core/src/run-limits/limits.js";
 import { readReviewNote } from "@fx/core/src/work-items/reviewNote.js";
 import { OWN_CHECK_EVENT, ownCheckSentence } from "@fx/core/src/work-items/ownCheck.js";
+import { TREE_CHANGED_EVENT, treeChangedSentence } from "@fx/core/src/work-items/treeCheck.js";
+import { CHECKOUT_EDITORS } from "../agentConfig.js";
 import { BEHAVIOUR_RUNS_EVENT, BEHAVIOUR_RUNS_LEAST_MS, BEHAVIOUR_RUNS_TOTAL_MS, behaviourRunsNoTime, behaviourRunsSentence, namedTests } from "@fx/core/src/work-items/behaviourRuns.js";
 import { WORKSPACE_REMOVED_SENTENCE, WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxTimeFor } from "../runTime.js";
@@ -1821,6 +1823,8 @@ export class SandboxTarget implements ExecutionTarget {
     if (run.role === DEPLOY_VERIFIER_ROLE) report = await this.verifierReport(run, report);
     // A review's verdict is taken only where the checkout is still on the commit under review, which is read before the stop too.
     if (REVIEWER_ROLES.includes(run.role) && report.status === "succeeded") report = await this.reviewReport(run, report);
+    // A reviewer that may edit its checkout: what it left behind is recorded before the stop (and before the tests below touch it). It voids nothing.
+    if (CHECKOUT_EDITORS.includes(run.role)) await this.recordTreeChanges(run);
     // The tester's named tests are run in its sandbox before the stop below, where that is switched on. A note for the person; nothing decides by it.
     if (run.role === "acceptance-tester" && report.status === "succeeded" && this.deps.behaviourScript !== undefined) await this.recordBehaviourRuns(run, report, this.deps.behaviourScript, opts.deadlineMs);
 
@@ -2036,6 +2040,22 @@ export class SandboxTarget implements ExecutionTarget {
       if (text !== null) await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, BEHAVIOUR_RUNS_EVENT, { text }));
     } catch (err) {
       reportError(err, { stage: "run.behaviour_runs" });
+    }
+  }
+
+  private async recordTreeChanges(run: ExecutionRun): Promise<void> {
+    try {
+      const read = this.deps.sandboxPort.readTreeChanges;
+      if (read === undefined || run.workdir === undefined) return;
+      // A replayed finalize says it once.
+      const done = await this.withAccount(run.accountId, async (c) => (await c.query("SELECT 1 FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3 LIMIT 1", [run.accountId, run.id, TREE_CHANGED_EVENT])).rows.length > 0);
+      if (done) return;
+      const handle = this.runs.get(run.id)?.handle ?? { runId: run.id, sandboxName: sandboxNameFor({ role: run.role, runId: run.id, accountId: run.accountId, repoId: run.repoId, pr: run.pr }) };
+      const found = await read.call(this.deps.sandboxPort, handle, run.workdir);
+      const text = found === undefined ? null : treeChangedSentence(found);
+      if (found !== undefined && text !== null) await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, TREE_CHANGED_EVENT, { text, changed: found.changed.length, nested: found.nested.length }));
+    } catch (err) {
+      reportError(err, { stage: "run.tree_check" });
     }
   }
 

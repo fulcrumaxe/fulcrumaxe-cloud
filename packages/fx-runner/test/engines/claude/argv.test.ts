@@ -11,7 +11,7 @@ describe("argv", () => {
   it("fresh run: exactly the documented flags, in order (snapshot)", () => {
     expect(claudeArgv(input)).toEqual([
       "-p", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--settings", "/jobs/r/settings.json",
-      "--strict-mcp-config", "--mcp-config", "/jobs/r/mcp.json", "--no-chrome", "--tools", "Read,Glob,Grep,LS,Bash",
+      "--strict-mcp-config", "--mcp-config", "/jobs/r/mcp.json", "--no-chrome", "--tools", "Read,Glob,Grep,LS,Bash,Edit,Write",
       "--allowedTools", ...allowRules, "--disallowedTools", "WebFetch", "WebSearch", "--permission-prompts", "none",
       "--disable-slash-commands", "--model", "sonnet", "--max-turns", "300",
     ]);

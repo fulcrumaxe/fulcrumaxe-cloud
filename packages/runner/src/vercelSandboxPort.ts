@@ -34,6 +34,7 @@ import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
 import { DepsUnsupportedError } from "./executionTarget.js";
 import { BEHAVIOUR_RUNS_BUDGET_MS, BEHAVIOUR_RUNS_MAX_CHARS } from "@fx/core/src/work-items/behaviourRuns.js";
+import type { TreeChanges } from "@fx/core/src/work-items/treeCheck.js";
 import { BRANCH_RE, SHA_RE, CLONE_EXIT_NO_DIFF,CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError,buildCloneCommand, buildReviewCheckoutCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
 import { isKnownStreamJsonType, isMalformedAssistant, normalizeMessage } from "@fx/runtime/src/streamJson.js";
 import type { AgentHandle, NormalizedEvent } from "./types.js";
@@ -3373,6 +3374,38 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         );
       } catch (err) {
         reportError(err, { stage: "sandbox.checkout_head" });
+        return undefined;
+      }
+    },
+
+    async readTreeChanges(handle, workdir): Promise<TreeChanges | undefined> {
+      try {
+        return await bounded(
+          "readTreeChanges",
+          (async (): Promise<TreeChanges | undefined> => {
+            const sandbox = await open(handle, "readTreeChanges", false);
+            // Never wake a stopped sandbox for a line on the run.
+            if (sandbox.status !== "running") return undefined;
+            const lines = async (cmd: string, args: string[]): Promise<string[] | undefined> => {
+              const command = await sandbox.runCommand({ cmd, args, detached: true, signal: signal() });
+              let out = "";
+              for await (const entry of command.logs()) {
+                if (entry.stream === "stdout" && typeof entry.data === "string" && out.length < 20_000) out += entry.data;
+              }
+              return (await command.wait()).exitCode === 0 ? out.slice(0, 20_000).split("\n").filter((line) => line !== "") : undefined;
+            };
+            // `core.fsmonitor` names a program git would run: the reviewer can write the repository's config from its shell.
+            const status = await lines("git", ["-C", workdir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=all"]);
+            // A repository inside the checkout, by its own `.git` (folder or file); the checkout's own and what is installed under node_modules are left out.
+            const repos = await lines("find", [workdir, "-path", `${workdir}/.git`, "-prune", "-o", "-name", "node_modules", "-prune", "-o", "-name", ".git", "-prune", "-print"]);
+            if (status === undefined || repos === undefined) return undefined;
+            return { changed: status.map((line) => line.slice(3)), nested: repos.map((p) => p.slice(workdir.length + 1, -"/.git".length)) };
+          })(),
+          // A line on the run is not worth holding a finished run for.
+          Math.min(callTimeoutMs, 10_000),
+        );
+      } catch (err) {
+        reportError(err, { stage: "sandbox.tree_check" });
         return undefined;
       }
     },

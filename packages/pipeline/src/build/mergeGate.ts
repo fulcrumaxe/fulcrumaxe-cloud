@@ -2,10 +2,9 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
-import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { REVIEW_INCOMPLETE, RUNNER_ADMIN_OK_SQL } from "@fx/core/src/work-items/reviewNote.js";
 import { readListHead } from "@fx/core/src/work-items/behaviourList.js";
-import { readClosingState } from "@fx/core/src/work-items/partContext.js";
-import { defectUnverifiableSql, environmentSql, findingsSql, incompleteSql,installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
+import { readClosingState } from "@fx/core/src/work-items/partContext.js";import { defectUnverifiableSql, environmentSql, findingsSql, incompleteSql,installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
 import { requiredReviewers, shouldDispatchDebater } from "./requiredReviewers.js";
@@ -828,11 +827,8 @@ export interface RunRow {
   behaviour_unshown?: boolean;
 }
 
-/** SQL for `RunRow.runner_admin_ok`, for a query over `agent_runs` aliased `ar`. One definition, shared with the security-flag read. */
-export const RUNNER_ADMIN_OK_SQL = `(ar.runtime = 'runner' AND ar.execution_mode = 'runner_local' AND ar.runner_id IS NOT NULL AND EXISTS (
-         SELECT 1 FROM runners rn
-           JOIN account_members am ON am.account_id = rn.account_id AND am.user_id = rn.registered_by AND am.role IN ('owner', 'admin')
-          WHERE rn.account_id = ar.account_id AND rn.id = ar.runner_id AND rn.revoked_at IS NULL))`;
+/** SQL for `RunRow.runner_admin_ok`, shared with the security-flag read and with what may narrow a later review. */
+export { RUNNER_ADMIN_OK_SQL };
 
 /** Whether a run row's runtime counts toward the gate: `production`, or (local review on) a trusted runner's run. */
 function runtimeCounts(r: RunRow, localOn: boolean): boolean {

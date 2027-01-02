@@ -26,6 +26,7 @@ import { retryingSync } from "./helpers/bwrapRetry.js";
 const PLAIN_BASH_ROLES = ["executor", "code-reviewer", "security-reviewer", "acceptance-tester", "debater"] as const;
 const REVIEW_ROLES = PLAIN_BASH_ROLES.filter((role) => role !== "executor");
 const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+const editors = (role: string) => role === "code-reviewer" || role === "acceptance-tester";
 
 let root: string;
 let home: string;
@@ -43,13 +44,13 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe("C44-5: plain Bash in the role tables", () => {
-  it("the five roles hold Bash and no Bash( prefix entry; the reviewers hold no edit or write tool", () => {
+  it("the five roles hold Bash and no Bash( prefix entry; of the reviewers only two hold Edit and Write, for their own checkout", () => {
     for (const role of PLAIN_BASH_ROLES) {
       const tools = roleToolsFor(role);
       expect(tools, role).toContain("Bash");
       expect(tools.filter((tool) => tool.startsWith("Bash(")), role).toEqual([]);
     }
-    for (const role of REVIEW_ROLES) for (const tool of EDIT_TOOLS) expect(roleToolsFor(role), role).not.toContain(tool);
+    for (const role of REVIEW_ROLES) expect(roleToolsFor(role).filter((tool) => EDIT_TOOLS.includes(tool)), role).toEqual(editors(role) ? ["Edit", "Write"] : []);
     expect(roleToolsFor("executor")).toEqual(expect.arrayContaining(EDIT_TOOLS));
   });
 
@@ -84,7 +85,8 @@ describe("C44-5: the boundary around plain Bash is unchanged", () => {
       expect(file.permissions.defaultMode, role).toBe("dontAsk");
       expect(file.permissions.allow, role).toEqual(confineFileTools(roleToolsFor(role), workspace));
       expect(file.permissions.allow as string[], role).toContain("Bash");
-      expect(file.permissions.deny, role).toEqual([...denyRules(protectedList()), ...workspaceProtectedEditRules(workspace)]);
+      const claude = editors(role) ? [`Edit(/${workspace}/**/.git)`, `Edit(/${workspace}/**/.git/**)`, `Edit(/${workspace}/**/.claude)`, `Edit(/${workspace}/**/.claude/**)`] : [];
+      expect(file.permissions.deny, role).toEqual([...denyRules(protectedList()), ...workspaceProtectedEditRules(workspace), ...claude]);
       expect((file.permissions.deny as string[]).length, role).toBeGreaterThan(0);
       expect(file.permissions.blockReadsOutsideWorkingDirectories, role).toBe(true);
       expect(file.sandbox, role).toBe(sandbox);

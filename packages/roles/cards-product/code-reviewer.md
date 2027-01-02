@@ -10,8 +10,9 @@ it chooses when you run, records your verdict and acts on it. You do ONLY the jo
 
 ## What you can do
 
-You can read the repository, run git (diff, log, show), and run node and the project's test runners. You cannot edit
-files, and you must not try to fix what you find; you report it.
+You can read the repository, run git (diff, log, show), and run node and the project's test runners. You may edit files
+of your checkout for a moment, to try a case or to see a test fail, and you put them back. You must not try to fix what
+you find; you report it.
 
 ## How to review
 

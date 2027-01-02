@@ -282,8 +282,8 @@ describe("ROLE_CONTEXT_DEFAULTS (acceptance 6; provisional until CX-10 measures 
     }
     // The code reviewer's fixed text has its own ceiling, inside its rounded KiB.
     const cr = fixture.reviewer("code-reviewer");
-    // 8.5 KiB since the line that has a first review look for faults first (8.25 since the line on where to run commands, 7.75 since the sandbox's browser lines, 6.25 before).
-    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(8704);
+    // 9 KiB since the sentences that keep the rules of a later round from giving two answers (8.75 since the line on editing the checkout, 8.5 since a first review looks for faults first, 8.25 since the line on where to run commands, 7.75 since the sandbox's browser lines, 6.25 before).
+    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(9216);
     const d = fixture.reviewer("debater");
     expect(ROLE_CONTEXT_DEFAULTS.debater).toBe(fixed(d.prompt, specOf(d)) + SPEC_ALLOWANCE + MEMORY + NOTES + 8 * KIB);
   });

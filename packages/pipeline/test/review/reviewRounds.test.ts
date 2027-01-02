@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { UNTRUSTED_DELIMITER_END, UNTRUSTED_DELIMITER_START } from "@fx/trust";
-import { FIRST_LOOK_LINE } from "../../src/review/reviewChecks.js";
+import { FIRST_LOOK_LINE, WEAKENED_EXCEPTION } from "../../src/review/reviewChecks.js";
 import { buildReviewPrompt, type EarlierReview, type ReviewPromptInput } from "../../src/review/reviewPrompts.js";
 
 /**
@@ -13,7 +13,7 @@ const ROUND2 = "c".repeat(40);
 const BASE: ReviewPromptInput = { role: "code-reviewer", owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", pr: 41, headSha: HEAD, baseRef: "main", version: 3, spec: "Acceptance: the list can be refreshed." };
 const said = (role: EarlierReview["role"], headSha: string, findings: string[], over: Partial<EarlierReview> = {}): EarlierReview => ({ role, headSha, verdict: "needs-fix", findings, summary: "s", complete: true, ...over });
 const FAULT = "A PRODUCT FAULT YOU CAN SHOW BLOCKS, also in code that no repair has touched and no earlier review named.";
-const GAPS_LATER = "Anything else on unchanged code, a missing test first of all, goes into `follow_ups` and not into `findings`";
+const GAPS_LATER = "Anything else on unchanged code, any other missing test first of all, goes into `follow_ups` and not into `findings`";
 
 describe.each(["code-reviewer", "acceptance-tester"] as const)("the %s", (role) => {
   const other = role === "code-reviewer" ? "acceptance-tester" : "code-reviewer";
@@ -34,19 +34,49 @@ describe.each(["code-reviewer", "acceptance-tester"] as const)("the %s", (role) 
   it("round 2: the commit it reviewed, how to see what changed, its own findings to mark fixed or not, and the other reviewer's", () => {
     const p = prompt({ round: 2, earlier: [said(other, ROUND1, ["other.test.ts: no test for the spinner"]), said(role, ROUND1, ["queue.js:291 - the old error stays when the entry comes back"])] });
     expect(p).toContain(`You reviewed this pull request before, at commit ${ROUND1}.`);
-    expect(p).toContain(`\`git diff ${ROUND1} HEAD\``);
+    // The flags: a setting the change brought with it cannot hide its lines.
+    expect(p).toContain(`\`git diff --no-ext-diff --no-textconv --text ${ROUND1} HEAD\``);
+    // One list of what blocks, the sentence about `findings` pointing at it.
+    expect(p).toContain("WHAT BLOCKS, and goes into `findings`.");
+    expect(p).toContain("Put every blocking problem (WHAT BLOCKS, above) in `findings`");
+    expect(p).not.toContain("Put every problem in `findings`");
     expect(p).toContain("fixed, or not fixed. One that is not fixed goes into `findings` and still blocks.");
     expect(p.indexOf("Your findings at commit bbbbbbbbbbbb, verdict needs-fix")).toBeGreaterThan(0);
     expect(p.indexOf(`The ${other}'s findings at commit bbbbbbbbbbbb`)).toBeGreaterThan(p.indexOf("Your findings at commit"));
     expect(p).not.toContain(FIRST_LOOK_LINE);
   });
 
+  it.each(["sandbox", "runner"] as const)("gives one answer in every place of a later round (%s)", (runtime) => {
+    const p = prompt({ round: 2, runtime, earlier: [said(role, ROUND1, ["x"])] });
+    // A weakened or removed check: the same exception, in the same words, in the list and in the rule about existing tests.
+    expect(p).toContain(`a check the change weakens or removes, ${WEAKENED_EXCEPTION};`);
+    expect(p).toContain(`Each is "needs-fix" ${WEAKENED_EXCEPTION}.`);
+    // Each rule that makes a finding of its own says how it stands to the list.
+    expect(p).toContain("On unchanged code a mismatch blocks only through WHAT BLOCKS");
+    expect(p).toContain("On unchanged code a missing test blocks only through WHAT BLOCKS");
+    expect(p).toContain("one that fails is a finding (on unchanged code only through WHAT BLOCKS, otherwise a follow-up):");
+    // One way to put a file back, and nothing that forbids the edit next to the line that allows it.
+    expect(p).toContain("by undoing your edit with Edit or writing the saved content back with Write (never with a git command)");
+    expect(p).not.toContain("change the repository");
+    const first = prompt({ runtime });
+    expect(first).not.toContain("only through WHAT BLOCKS");
+  });
+
   // The case from a real run: a fault in code unchanged since round 1, shown with a probe. It must block; two "no test for this line" findings beside it must not.
   it("keeps a shown product fault in unchanged code a finding, says so before anything else about rounds, and sends the test gap to follow_ups", () => {
     const p = prompt({ round: 4, earlier: [said(role, ROUND2, ["queue.test.js: no test for this line"])] });
     expect(p.split("\n")[1]).toBe(FAULT);
-    expect(p).toContain("On code unchanged since then only these block: a product fault you show, a test that is red, and a test you show to fail by chance.");
-    expect(p).toContain("Something you suspect and have not shown blocks too, if it could lose data, leak something or cost money.");
+    expect(p).toContain(
+      "On code unchanged since then, these and no others: a finding of yours from last time that is not fixed; a product fault you show; an acceptance criterion of the Spec that is not met (name the criterion); a test that is red, or one you show to fail by chance; " +
+        `a check the change weakens or removes, ${WEAKENED_EXCEPTION}; ` +
+        "a missing test where an acceptance criterion asks for that very test; and something you suspect and have not shown that could lose data, leak something, cost money or let someone do what they may not.",
+    );
+    expect(p).toContain('With nothing left for `findings`, your verdict is "pass". The WHAT BLOCKS list stands above every other rule in this prompt');
+    // Beside the list: the conditions for a pass, and the one "fail" that has nothing to do with the change.
+    expect(p).toContain('beside it are only the conditions for a pass (PROBE, the default mode, your own checks finished) and the "fail" for a checkout at the wrong commit.');
+    // The rule it points at is in the same prompt.
+    expect(p).toContain("If `git rev-parse HEAD` prints another, your verdict is `fail`.");
+    expect(p).not.toContain("unless another rule here says otherwise");
     expect(p).toContain(GAPS_LATER);
     expect(p).toContain("name any further ones in `summary`");
     expect(p).toContain("Old lines whose behaviour a repair changes count as changed.");
@@ -67,6 +97,18 @@ describe.each(["code-reviewer", "acceptance-tester"] as const)("the %s", (role) 
     expect(p).toContain(FIRST_LOOK_LINE);
     expect(p).not.toContain(GAPS_LATER);
     expect(p).toContain("Your findings at commit bbbbbbbbbbbb, that review did not finish");
+  });
+
+  it("a finished review that may not be compared narrows nothing", () => {
+    const p = prompt({ round: 2, earlier: [said(role, ROUND1, ["a.ts:1 - seen"], { comparable: false })] });
+    expect(p).toContain(FIRST_LOOK_LINE);
+    expect(p).not.toContain(GAPS_LATER);
+    expect(p).toContain("Your findings at commit bbbbbbbbbbbb, verdict needs-fix");
+  });
+
+  it("is told it may edit its checkout and puts the files back", () => {
+    expect(prompt()).toContain("You may change files of this checkout yourself, with Edit and Write (never under `.git` or `.claude`)");
+    expect(prompt()).toContain("make no copy, clone or new repository inside the checkout");
   });
 
   it("with the earlier run gone it is a first look again; another reviewer's finished review alone narrows nothing; nor does one of this very commit", () => {

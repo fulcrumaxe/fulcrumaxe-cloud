@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { insertAgentRun, writeRunStatus, type CancelResult, type ExecutionRun, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
@@ -299,13 +299,18 @@ describe("advance: fix rounds and reviewer runs under a spending limit [pg]", { 
 
     describe("advanceEarlierReviews", () => {
       const THIRD = "c".repeat(40);
-      const earlier = (a: SeedRefs, w: string, headSha: string) => module(resumeWith().fn).advanceEarlierReviews(who(a, w), { headSha });
-      async function review(a: SeedRefs, w: string, head: string, at: string, envelope: Record<string, unknown> | null, over: { role?: string; status?: string; key?: string } = {}): Promise<string> {
+      const earlier = (a: SeedRefs, w: string, headSha: string) => module(resumeWith().fn).advanceEarlierReviews(who(a, w), { headSha, prNumber: 41, specVersion: 3 });
+      const started = (a: SeedRefs, w: string, runId: string, head: string, pr = 41, spec = 3) =>
+        module(resumeWith().fn).advanceRecordEvent(who(a, w), { kind: "review_started", dedupeKey: `review:${runId}`, reasons: ["code_reviewer", `spec_v${spec}`], headSha: head, prNumber: pr, runId });
+      async function review(a: SeedRefs, w: string, head: string, at: string, envelope: Record<string, unknown> | null, over: { role?: string; status?: string; key?: string; parent?: string; runtime?: "runner" } = {}): Promise<string> {
         const role = over.role ?? "code-reviewer";
         // The head and the time of a run cannot be changed after it is made, so it is made here rather than by `runWithKey`.
         const run = randomUUID();
-        await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha, envelope, created_at) VALUES ($1, $2, $3, $4, 'production', $5, $6, $7::jsonb, $8)", [
-          run, a.accountId, w, role, over.status ?? "succeeded", head, envelope === null ? null : JSON.stringify(envelope), at,
+        // A run on a person's own machine names the runner that did it: one an admin of the account registered.
+        const runner = over.runtime === "runner" ? randomUUID() : null;
+        if (runner) await admin.query(`INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`, [runner, a.accountId, a.userId, randomBytes(32).toString("base64url")]);
+        await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha, envelope, created_at, parent_run_id, execution_mode, runner_id) VALUES ($1, $2, $3, $4, $9, $5, $6, $7::jsonb, $8, $10, $11, $12)", [
+          run, a.accountId, w, role, over.status ?? "succeeded", head, envelope === null ? null : JSON.stringify(envelope), at, runner ? "runner" : "production", over.parent ?? null, runner ? "runner_local" : null, runner,
         ]);
         await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash, created_at) VALUES ($1, $2, $3, $4, $5)", [a.accountId, over.key ?? `advance:${w}:review:${head}:${role}:${at}`, run, "0".repeat(64), at]);
         return run;
@@ -316,7 +321,8 @@ describe("advance: fix rounds and reviewer runs under a spending limit [pg]", { 
         const w = await item(a, "pr_opened");
         await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "needs-fix", findings: ["a"] });
         const newest = await review(a, w, THIRD, "2026-01-02T00:00:00Z", { verdict: "pass" });
-        await review(a, w, THIRD, "2026-01-03T00:00:00Z", null, { status: "failed" });
+        // Newer than the one wanted and holding a verdict, but its run did not succeed.
+        await review(a, w, THIRD, "2026-01-03T00:00:00Z", { verdict: "pass" }, { status: "failed" });
         await review(a, w, THIRD, "2026-01-04T00:00:00Z", { summary: "nothing said" });
         await review(a, w, THIRD, "2026-01-05T00:00:00Z", { verdict: "pass" }, { key: `advance:${w}:delta:${THIRD}:code-reviewer` });
         await review(a, w, HEAD, "2026-01-06T00:00:00Z", { verdict: "pass" });
@@ -332,6 +338,51 @@ describe("advance: fix rounds and reviewer runs under a spending limit [pg]", { 
         const cut = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "review_incomplete", findings: ["half"] });
         const done = await review(a, w, OTHER, "2026-01-02T00:00:00Z", { verdict: "needs-fix", findings: ["whole"] }, { key: `${cut}:continue` });
         expect((await earlier(a, w, HEAD)).map((r) => r.runId)).toEqual([done]);
+      });
+
+      it("may narrow only when its start was recorded for this pull request and this Spec version; a continued run counts by the run it continues", async () => {
+        const cases: Array<[string, (a: SeedRefs, w: string, run: string) => Promise<unknown>, boolean]> = [
+          ["started for this one", (a, w, run) => started(a, w, run, OTHER), true],
+          ["no start recorded", async () => undefined, false],
+          ["another pull request", (a, w, run) => started(a, w, run, OTHER, 40), false],
+          ["another Spec version", (a, w, run) => started(a, w, run, OTHER, 41, 2), false],
+        ];
+        for (const [name, start, comparable] of cases) {
+          const a = await seedAccount(admin, randomUUID());
+          const w = await item(a, "pr_opened");
+          const run = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "pass" });
+          await start(a, w, run);
+          expect([name, (await earlier(a, w, HEAD)).map((r) => r.comparable)]).toEqual([name, [comparable]]);
+        }
+        const a = await seedAccount(admin, randomUUID());
+        const w = await item(a, "pr_opened");
+        const cut = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "review_incomplete" });
+        await started(a, w, cut, OTHER);
+        const done = await review(a, w, OTHER, "2026-01-02T00:00:00Z", { verdict: "needs-fix" }, { key: `${cut}:continue`, parent: cut });
+        expect((await earlier(a, w, HEAD)).map((r) => [r.runId, r.comparable])).toEqual([[done, true]]);
+      });
+
+      it("a pass that was not counted never narrows the next review", async () => {
+        const a = await seedAccount(admin, randomUUID());
+        const w = await item(a, "pr_opened");
+        const run = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "pass" });
+        await started(a, w, run, OTHER);
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.stage', '{\"stage\": \"pass_not_counted\"}'::jsonb)", [a.accountId, run]);
+        expect((await earlier(a, w, HEAD)).map((r) => [r.runId, r.comparable])).toEqual([[run, false]]);
+      });
+
+      it("a run from a person's own machine may narrow only where the merge check counts it: the opt-in on and the runner an admin's", async () => {
+        const a = await seedAccount(admin, randomUUID());
+        const w = await item(a, "pr_opened");
+        const run = await review(a, w, OTHER, "2026-01-01T00:00:00Z", { verdict: "pass" }, { runtime: "runner" });
+        await started(a, w, run, OTHER);
+        const narrow = async () => (await earlier(a, w, HEAD)).map((r) => r.comparable);
+        expect(await narrow()).toEqual([false]);
+        await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [a.repoId]);
+        await admin.query("INSERT INTO repo_local_review_optins (account_id, repo_id, enabled_by) VALUES ($1, $2, $3)", [a.accountId, a.repoId, a.userId]);
+        expect(await narrow()).toEqual([true]);
+        await admin.query("UPDATE runners SET revoked_at = now() WHERE account_id = $1", [a.accountId]);
+        expect(await narrow()).toEqual([false]);
       });
 
       it("another item's and another account's reviews are never returned, and malformed input answers nothing", async () => {

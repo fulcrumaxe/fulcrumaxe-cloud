@@ -72,7 +72,8 @@ describe("the settings file carries the check's deny rules", () => {
   it("the review roles get the same rules", () => {
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer", "debater"]) {
       const deny = (settingsFor(role, { enabled: true }, "/w/job", { noAccess: [], noEdit: [] }, [], undefined, CHECK_ARGV) as { permissions: { deny: string[] } }).permissions.deny;
-      expect(deny, role).toEqual([...workspaceProtectedEditRules("/w/job"), ...checkCommandDenyRules(CHECK_ARGV)]);
+      const claude = role === "code-reviewer" || role === "acceptance-tester" ? ["Edit(//w/job/**/.git)", "Edit(//w/job/**/.git/**)", "Edit(//w/job/**/.claude)", "Edit(//w/job/**/.claude/**)"] : [];
+      expect(deny, role).toEqual([...workspaceProtectedEditRules("/w/job"), ...claude, ...checkCommandDenyRules(CHECK_ARGV)]);
     }
   });
 });

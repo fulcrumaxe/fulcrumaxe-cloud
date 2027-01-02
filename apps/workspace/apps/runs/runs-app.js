@@ -89,6 +89,9 @@ function body(ev) {
       return plainLine(short(displayText(ev.kind), 80));
     case "runner.event":
       return plainLine(runnerEventLine(p));
+    case "review.tree_changed":
+      // A sentence the platform wrote; its file names are plain ones or only counted.
+      return plainLine(isObj(p) && typeof p.text === "string" ? short(displayText(p.text), 700) : "The reviewer did not leave its checkout clean");
     case "review.follow_ups_left_out":
       return plainLine(isObj(p) && Number.isSafeInteger(p.left_out) && p.left_out > 0 ? "Follow-ups not kept: " + p.left_out + " (at most 3 are kept from one run)" : "Some follow-ups were not kept");
     default:
