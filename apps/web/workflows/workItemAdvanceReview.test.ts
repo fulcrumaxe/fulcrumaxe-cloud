@@ -969,6 +969,14 @@ describe("who reviews: the security reviewer", () => {
     expect(ev.headSha).toBe(H1);
   });
 
+  it("reviewers started together are each told the round's roles, so a spending question prices all of them; a lone start names none", async () => {
+    const w = fresh({ verdict: (role) => ({ status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "", ...(role === "code-reviewer" ? { security_review_needed: true } : {}) } }) });
+    const t = setup(w);
+    await workItemAdvanceWorkflow(ARGS);
+    const round = ["code-reviewer", "acceptance-tester"];
+    expect(t.started.map((r) => r.roundRoles)).toEqual([round, round, undefined]);
+  });
+
   it("is started when the code reviewer's envelope sets the flag, on the same head", async () => {
     const w = fresh({ verdict: (role) => ({ status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "", ...(role === "code-reviewer" ? { security_review_needed: true } : {}) } }) });
     const t = setup(w);

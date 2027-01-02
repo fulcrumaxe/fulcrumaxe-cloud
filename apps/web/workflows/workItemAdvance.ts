@@ -466,9 +466,10 @@ export async function advanceStartReviewerStep(
   rereview = 0,
   attempt = 0,
   retryReason?: string,
+  roundRoles?: string[],
 ): Promise<StartedReviewer> {
   "use step";
-  return startReviewerBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, ctx, pr, role, prior, rereview, attempt, undefined, retryReason);
+  return startReviewerBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, ctx, pr, role, prior, rereview, attempt, undefined, retryReason, roundRoles);
 }
 
 /** D#483 S5-k1d: the reviewer runs of this head and re-review round that really started, so a restarted review asks only for the roles that have none. */
@@ -1702,7 +1703,8 @@ async function runReviewers(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number
     const asked = await Promise.all(
       pending.map((role) => {
         attemptOf.set(role, attempt);
-        return advanceStartReviewerStep(accountId, userId, workItemId, args.haltEpoch, ctx, pr, role, prior, rereview, attempt > 0 ? attempt : undefined);
+        // The roles asked together are named, so that a spending question prices all of them and not the one whose refusal came first.
+        return advanceStartReviewerStep(accountId, userId, workItemId, args.haltEpoch, ctx, pr, role, prior, rereview, attempt > 0 ? attempt : undefined, undefined, pending.length > 1 ? pending : undefined);
       }),
     );
     for (const a of asked) answers.set(a.role, a);

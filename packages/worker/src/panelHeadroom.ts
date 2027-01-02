@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { checkHeadroom, envelopeRunUsd, type HeadroomParams } from "@fx/spend";
 import type { SeatRequest, SeatResult } from "./seat.js";
 
@@ -27,6 +28,47 @@ export const NO_MODEL_MONEY_SPEND = { estimateModelUsd: 0, modelBrokeredBy: "ope
  */
 export function headroomSpendFor<T extends Omit<HeadroomParams, "accountId">>(spend: T, operator: boolean): T {
   return operator ? { ...spend, ...NO_MODEL_MONEY_SPEND } : spend;
+}
+
+/** The seats of one round of a stage: `roles` are in it for certain, `ifRefused` only when a run of theirs was refused for the limit. */
+export interface RoundSeats {
+  roles: readonly string[];
+  ifRefused?: readonly string[];
+}
+
+/**
+ * What the seats of a round that are still waiting would take from the item's limit, all together: the figure its spending question has to name, or answering it
+ * pays for one seat and the next one asks again. A seat is waiting while it has fewer runs that are live or finished (on `head`, for a review) than another seat of
+ * the round; where all have as many, the whole round is asked again. `asking` is the role whose start was just refused: it is counted whatever it has run.
+ */
+export async function waitingRoundUsd(
+  runnerPool: Pool,
+  resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>,
+  who: { accountId: string; workItemId: string },
+  round: RoundSeats,
+  opts: { head?: string; asking?: string; isOperatorAccount?: (accountId: string) => boolean } = {},
+): Promise<number> {
+  const { rows } = await withTenant(runnerPool, who.accountId, (client) =>
+    client.query<{ role: string; served: string; refused: boolean }>(
+      `SELECT role, count(*) FILTER (WHERE status IN ('pending', 'running', 'paused', 'succeeded')) AS served, bool_or(status = 'refused_spend') AS refused
+         FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND ($3::text IS NULL OR head_sha = $3) GROUP BY role`,
+      [who.accountId, who.workItemId, opts.head ?? null],
+    ),
+  );
+  const runs = new Map(rows.map((r) => [r.role, r]));
+  const roles = [...new Set([...round.roles, ...(round.ifRefused ?? []).filter((r) => runs.get(r)?.refused === true)])];
+  const served = (role: string): number => Number(runs.get(role)?.served ?? 0);
+  const most = Math.max(0, ...roles.map(served));
+  const behind = roles.filter((r) => served(r) < most);
+  const waiting = new Set(behind.length > 0 ? behind : roles);
+  if (opts.asking !== undefined) waiting.add(opts.asking);
+  const operator = opts.isOperatorAccount?.(who.accountId) === true;
+  let total = 0;
+  for (const role of waiting) {
+    const seat = await resolveRunSeat({ accountId: who.accountId, role, workItemId: who.workItemId });
+    if (seat.ok) total += envelopeRunUsd(headroomSpendFor(seat.seat.spend, operator)) ?? 0;
+  }
+  return total;
 }
 
 export async function checkRoundHeadroom(runnerPool: Pool, resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>, who: { accountId: string; workItemId: string }, roles: readonly string[], isOperatorAccount?: (accountId: string) => boolean, needsRoom?: (roundUsd: number) => Promise<void>): Promise<RoundHeadroom> {

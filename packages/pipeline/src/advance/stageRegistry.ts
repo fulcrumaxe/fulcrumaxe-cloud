@@ -6,6 +6,7 @@ import { stageKeyLikes } from "./stageStarts.js";
 import { fixKeyLikes, reviewKeyLikes } from "./reviewStarts.js";
 import { BUILD_STAGE_GATE } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { nextPanelAttempt, panelKeyLikes } from "./panelStarts.js";
+import { selectPanel } from "../plan/panelRoles.js";
 
 /**
  * D#483 S5-k1b: the registry of stages the parked-stage sweep can resume.
@@ -27,6 +28,11 @@ export interface ParkedStageEntry {
   pauses: readonly (StartWait | ReviewLimitWait | SelfClearingReviewWait)[];
   /** The role whose seat (and so whose limits and estimate) the restarted start will meet: the headroom check asks for exactly that reservation. */
   role: string;
+  /**
+   * The seats that start together in this stage, for the figure of its spending question: `roles` always, `ifRefused` only when one of theirs was refused for the
+   * limit. Absent: the stage starts one run at a time.
+   */
+  roundSeats?(item: { kind: string | null; title: string; body: string }): { roles: readonly string[]; ifRefused?: readonly string[] };
   /**
    * The person-given approval the restart runs under: its kind, and where it is looked for. `self`: a request that targets the parked item. `origin`: also one
    * that targeted the card this one replaced (the webhook's card is retired when the pipeline makes its own card for the issue, and the approval stays on the
@@ -162,6 +168,8 @@ export const PARKED_STAGE_REGISTRY: Readonly<Partial<Record<WaitingStage, Parked
     // The self-clearing not-started refusals (notStartedRefusals.ts) park here too and are restarted at the next pass once their fact has settled.
     pauses: [...SPEND_AND_CAPACITY_PAUSES, RUNNER_DAILY_LIMIT_PAUSE, ...SELF_CLEARING_REVIEW_WAITS],
     role: "code-reviewer",
+    // The two reviewers every pull request gets, and the ones its diff or tier may add.
+    roundSeats: () => ({ roles: ["code-reviewer", "acceptance-tester"], ifRefused: ["security-reviewer", "debater"] }),
     approval: { kind: "advance_work_item", from: "origin" },
     needsSpec: true,
     respec: false,
@@ -195,6 +203,7 @@ export const PARKED_STAGE_REGISTRY: Readonly<Partial<Record<WaitingStage, Parked
     itemStages: WAITING_STAGE_POSITIONS.panel,
     pauses: SPEND_AND_CAPACITY_PAUSES,
     role: "technical-architect",
+    roundSeats: ({ kind, title, body }) => ({ roles: kind === "critical" || kind === "feature" ? selectPanel(kind, title, body) : [] }),
     approval: { kind: "advance_work_item", from: "origin" },
     needsSpec: false,
     respec: false,
