@@ -217,7 +217,7 @@ async function settle(client: PoolClient, a: { accountId: string; repoId: string
     if (s.outcome === "exhausted") await handToPerson(client, accountId, row.workItemId, row.headSha);
     return changed || s.outcome === "removed" || s.outcome === "exhausted" ? "settled" : "none";
   }
-  if (reading?.entry && row.removedAt !== null) {
+  if (reading?.entry && reading.entry.state !== "unmergeable" && row.removedAt !== null) {
     // Queued again by hand (the delivery was lost): the fact the webhook would have written, keyed like the gate's own enqueue of this head after its removals.
     // The fact carries the head the item's other facts carry (a paired item's private one): removals and hold looks are counted under it. The key names the sent head.
     const counted = reading.headSha === row.sentHead ? row.headSha : reading.headSha;

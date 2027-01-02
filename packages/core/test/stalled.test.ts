@@ -61,6 +61,12 @@ describe('R6: what counts as stalled', () => {
     expect(classifyStall(facts({ stage: 'review_passed', queued: true, last: last('review_status', 'posted', [], 5 * 60 * MIN), lastActivity: ago(5 * 60 * MIN) }))).toBeNull();
   });
 
+  it('queued over a day and the press answered that the pull request is not open: the row offers no press', () => {
+    const s = classifyStall(facts({ stage: 'review_passed', queued: true, enqueuedAt: ago(25 * 60 * MIN), last: last('merge_gate', 'pr_not_open', [], MIN), lastActivity: ago(MIN) }));
+    expect(s).toMatchObject({ code: 'wait_stale', noPress: true });
+    expect(s!.why).toContain('already merged or closed');
+  });
+
   it('D#694 B6-3: a removal nothing answered is stalled at once when a person made it, and after the stale-wait time when GitHub did (its retry is due)', () => {
     const person = classifyStall(facts({ stage: 'review_passed', last: last('merge_dequeued', 'manual', ['actor_user'], MIN) }));
     expect(person).toMatchObject({ code: 'dequeued', why: DEQUEUED_SENTENCE });

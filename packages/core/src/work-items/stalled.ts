@@ -86,12 +86,14 @@ const CHECK_AGAIN = 'Press Check the merge: a pull request still in the queue wa
 export const QUEUE_QUIET_SENTENCE = `This pull request was sent to GitHub's merge queue more than 24 hours ago, and no merge or removal has reached the app. ${CHECK_AGAIN}`;
 export const HOLD_ENDED_SENTENCE = `The app held other merges back while GitHub's merge queue had this pull request, and stopped holding them after 24 hours with no merge or removal on record. ${CHECK_AGAIN}`;
 
+const NOT_OPEN_SENTENCE = 'The merge check found this pull request already merged or closed, but the item has not moved. Look at the pull request on GitHub.';
+
 /** The newest merge fact is not a "ready" answer and is older than its worker needs. `press` false: the card's button would change nothing here. Null: still a wait. */
 function quietMergeFact(code: string | null, age: number): { why: string; press: boolean } | null {
   if (code === 'merge_hold_expired') return { why: HOLD_ENDED_SENTENCE, press: true };
   if (code === 'merge_delegated') return age > GATE_QUIET_MS ? { why: 'The merge was handed to your runner more than 2 hours ago and no result came back. Press Check the merge to run the check again.', press: true } : null;
   if (code === 'head_moved') return age > GATE_QUIET_MS ? { why: 'The pull request got a new commit during the merge check, and nothing has reviewed it since. Press Check the merge to go on.', press: true } : null;
-  if (code === 'pr_not_open' || code === 'merged') return age > GATE_QUIET_MS ? { why: 'The merge check found this pull request already merged or closed, but the item has not moved. Look at the pull request on GitHub.', press: false } : null;
+  if (code === 'pr_not_open' || code === 'merged') return age > GATE_QUIET_MS ? { why: NOT_OPEN_SENTENCE, press: false } : null;
   if (code === 'ordered_resource_waiting' || code === 'ordered_resource_unknown') {
     return age > ORDER_QUIET_MS ? { why: "This pull request has waited more than a day to merge after another one's numbered files, or to learn which those are. The app keeps looking by itself: merge or close the pull request it waits for, on GitHub.", press: false } : null;
   }
@@ -447,6 +449,8 @@ export function classifyStall(f: StallFacts): Stall | null {
   // Quiet for too long, it is a person's, unless a newer merge answer names what blocks it (read below).
   if (f.queued === true) {
     if (!queueQuiet) return null;
+    // The button was pressed and the merge check found the pull request not open: pressing it again changes nothing.
+    if (last?.kind === 'merge_gate' && last.code === 'pr_not_open') return { code: 'wait_stale', why: NOT_OPEN_SENTENCE, since: last.at, noPress: true };
     const blocked = last?.kind === 'merge_gate' && last.code === 'ready_human_merges' && blockingReasons(last.reasons).length > 0;
     if (!blocked) return { code: 'wait_stale', why: last?.code === 'merge_hold_expired' ? HOLD_ENDED_SENTENCE : QUEUE_QUIET_SENTENCE, since: last?.at ?? f.enqueuedAt! };
   }

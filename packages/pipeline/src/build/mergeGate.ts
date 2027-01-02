@@ -599,7 +599,7 @@ export type MergeGateResult =
   /** Two planes, `runner_local`: every condition was met and the merge was handed to the customer's runner (see `MergeCallOutcome`). Nothing merged, nothing marked. */
   | { outcome: "merge_delegated"; headSha: string }
   /** D#694 B5: the base branch is behind GitHub's merge queue and the pull request was put in it (bound to `headSha`). The merge itself is GitHub's, seen later. `entryId` and `position` are null for `via: "auto_merge"`. */
-  | { outcome: "merge_enqueued"; headSha: string; entryId: string | null; position: number | null; via: "queue" | "auto_merge"; jump?: QueueJump | "throttled" }
+  | { outcome: "merge_enqueued"; headSha: string; entryId: string | null; position: number | null; via: "queue" | "auto_merge"; jump?: QueueJump | "throttled"; foundInQueue?: true }
   | { outcome: "ready_human_merges"; headSha: string; reasons: MergeBlockReason[] }
   /** The PR is closed or already merged: nothing to gate, nothing marked
    * (a merged PR must never be labelled "ready, human merges"). */
@@ -1353,21 +1353,30 @@ async function enqueueIntoQueue(deps: MergeGateDeps, pr: PullRequestRef, headSha
   }
   const host = deps.github.enqueuePullRequest.bind(deps.github);
   // GitHub refuses to enqueue what is already queued (a person's Check the merge after a long silence): the entry it has is the answer, read back, never assumed.
+  let found = false;
+  let unmergeable = false;
   const enqueue = async (ref: PullRequestRef, args: { expectedHeadOid: string; jump?: boolean }): Promise<EnqueueOutcome> => {
     try {
       return await host(ref, args);
     } catch (err) {
       const now = (await deps.github.getQueueEntry?.(ref).catch(() => null)) ?? null;
       if (now === null || now.entry === null || now.headSha !== headSha) throw err;
+      // An entry GitHub cannot merge is not "queued": nothing would come of waiting for it.
+      if (now.entry.state === "unmergeable") {
+        unmergeable = true;
+        return { enqueued: false, reason: "head_moved" };
+      }
+      found = true;
       return { enqueued: true, via: "queue", entryId: now.entry.id, position: now.entry.position };
     }
   };
   const sent = await send(deps, headSha, () => enqueue(pr, want === "jump" ? { expectedHeadOid: headSha, jump: true } : { expectedHeadOid: headSha }), () => false, pr);
   if ("held" in sent) return sent.held;
+  if (unmergeable) return markHuman(deps, pr, headSha, ["merge_call_refused"]);
   const out = sent.out;
   if (out.enqueued) {
     const jump = out.via === "queue" && out.jump !== undefined ? out.jump : want === "throttled" ? "throttled" : undefined;
-    const enqueued: Extract<MergeGateResult, { outcome: "merge_enqueued" }> = { outcome: "merge_enqueued", headSha, entryId: out.entryId, position: out.position, via: out.via, ...(jump !== undefined ? { jump } : {}) };
+    const enqueued: Extract<MergeGateResult, { outcome: "merge_enqueued" }> = { outcome: "merge_enqueued", headSha, entryId: out.entryId, position: out.position, via: out.via, ...(jump !== undefined ? { jump } : {}), ...(found ? { foundInQueue: true as const } : {}) };
     if (deps.onEnqueued !== undefined) {
       try {
         await deps.onEnqueued(enqueued);

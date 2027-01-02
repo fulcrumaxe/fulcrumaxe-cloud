@@ -626,6 +626,26 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
     expect(w.gh.merges).toEqual([]);
   });
 
+  it.each([
+    ["the entry the app was given is its own", "MQE_kwDOfake1", []],
+    ["an entry the app never recorded is a person's", "MQE_kwDOperson", ["seen_in_queue"]],
+  ] as const)("an entry read back from the queue: %s", async (_l, id, reasons) => {
+    const w = await quietForADay();
+    w.gh.mergeQueue!.enqueue = "already";
+    w.gh.mergeQueue!.entry = { id, state: "QUEUED", position: 1 };
+    await queued(w);
+    const { rows } = await h.admin.query<{ reasons: string[] }>("SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued' ORDER BY seq", [w.workItemId]);
+    expect(rows.map((r) => r.reasons)).toEqual([[], reasons]);
+  });
+
+  it("an entry GitHub cannot merge is not recorded as queued: a person looks", async () => {
+    const w = await quietForADay();
+    w.gh.mergeQueue!.enqueue = "already";
+    w.gh.mergeQueue!.entry = { id: "MQE_kwDOfake1", state: "UNMERGEABLE", position: 1 };
+    expect(await queued(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["merge_call_refused"] });
+    expect(await enqueues(w)).toHaveLength(1);
+  });
+
   it("an enqueue GitHub refuses for a pull request with no entry is still an error, and records nothing", async () => {
     const w = await quietForADay();
     w.gh.mergeQueue!.enqueue = "refused";
