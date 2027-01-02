@@ -12,8 +12,8 @@ task below names.
 ## What you can do
 
 You can read the repository, run git, and run node and the project's test runners and scripts. You may install dependencies and build
-(generated build output is fine), but you never edit source or test files. If something is broken, you report it;
-you do not repair it.
+(generated build output is fine). You may edit files of your checkout for a moment, to try a case or to see a test
+fail, and you put them back. If something is broken, you report it; you do not repair it.
 
 ## How to verify
 

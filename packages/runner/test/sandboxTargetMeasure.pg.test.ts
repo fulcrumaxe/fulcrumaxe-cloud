@@ -16,7 +16,7 @@ const HEAD = "a".repeat(40);
 describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
   const db = pgHarness();
 
-  async function scenario(role: "code-reviewer" | "executor" | "acceptance-tester" = "code-reviewer") {
+  async function scenario(role: "code-reviewer" | "executor" | "acceptance-tester" | "security-reviewer" = "code-reviewer") {
     const accountId = randomUUID();
     const userId = randomUUID();
     const repoId = randomUUID();
@@ -34,7 +34,7 @@ describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
     return { accountId, input };
   }
 
-  const runOf = (id: string, accountId: string, input: StartAgentRunInput, role: "code-reviewer" | "executor" | "acceptance-tester") => ({
+  const runOf = (id: string, accountId: string, input: StartAgentRunInput, role: "code-reviewer" | "executor" | "acceptance-tester" | "security-reviewer") => ({
     id, accountId, role, product: "team" as const, roleCard: "rc", prompt: "p", model: "haiku-4.5", capUsd: 5,
     spend: input.spend, ...(role === "executor" && { pr: 5, repoId: input.repoId }),
   });
@@ -151,6 +151,46 @@ describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
     expect(readAfter?.filter((c) => c.startsWith("stop:")) ?? []).toEqual([]);
     const events = await db.admin.query(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.own_check'`, [result.id]);
     expect(events.rows.map((r) => r.payload)).toEqual(lines);
+  });
+
+  it.each([
+    ["code-reviewer", { changed: ["src/a.js"], nested: [".undo-check"] }, true],
+    ["acceptance-tester", { changed: ["src/a.js"], nested: [] }, true],
+    ["code-reviewer", { changed: [], nested: [] }, false],
+    ["security-reviewer", { changed: ["src/a.js"], nested: [] }, false],
+  ] as const)("finalize records what a %s left in its checkout, once, before the stop, and the run stays succeeded (%j)", async (role, found, said) => {
+    const s = await scenario(role);
+    const h = createSandboxTargetHarness(db.runWriterPool);
+    const reads: string[][] = [];
+    const port: SandboxPort = {
+      ...h.deps.sandboxPort,
+      async readCheckoutHead() {
+        return HEAD;
+      },
+      async readTreeChanges() {
+        reads.push([...h.fakeSandbox.state.calls]);
+        return found;
+      },
+    };
+    const target = new SandboxTarget({ ...h.deps, sandboxPort: port });
+    const result = await startAgentRun(db.runWriterPool, { sandbox: target }, s.input);
+    if (result.status !== "running") throw new Error("run did not start");
+    const run = { ...runOf(result.id, s.accountId, s.input, role), workdir: "/vercel/sandbox/repo" };
+
+    await target.finalize(run, { status: "succeeded", usd: 0.1 });
+    await target.finalize(run, { status: "succeeded", usd: 0.1 });
+    expect((await db.admin.query(`SELECT status FROM agent_runs WHERE id = $1`, [result.id])).rows[0]!.status).toBe("succeeded");
+
+    // Read before the stop. (A replay looks again only where nothing was said; a real port does not wake the stopped sandbox for it.)
+    expect(reads.length > 0).toBe(role !== "security-reviewer");
+    expect((reads[0] ?? []).filter((c) => c.startsWith("stop:"))).toEqual([]);
+    const events = await db.admin.query<{ payload: { text: string; changed: number; nested: number } }>(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'review.tree_changed'`, [result.id]);
+    expect(events.rows).toHaveLength(said ? 1 : 0);
+    if (said) {
+      expect(events.rows[0]!.payload).toMatchObject({ changed: found.changed.length, nested: found.nested.length });
+      expect(events.rows[0]!.payload.text).toContain("src/a.js");
+      expect(events.rows[0]!.payload.text).toContain("the verdict stands");
+    }
   });
 
   it.each([

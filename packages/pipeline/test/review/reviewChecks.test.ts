@@ -112,7 +112,7 @@ describe("the code reviewer and the acceptance tester", () => {
     for (const spec of [BASE.spec, `${BASE.spec}\n\n### Files this Spec allows\n\n\`\`\`text\nsrc/a.ts\n\`\`\`\n`]) {
       const p = buildReviewPrompt({ ...BASE, role, runtime, spec });
       expect(p).toContain("EXISTING TESTS: name each check the change weakened (larger tolerance or timeout, removed, skipped, looser match)");
-      expect(p).toContain('Each is "needs-fix" unless the Spec itself asks for behaviour the old check no longer matches.');
+      expect(p).toContain('Each is "needs-fix" unless the Spec itself asks for the new behaviour (then quote the Spec line).');
     }
   });
 

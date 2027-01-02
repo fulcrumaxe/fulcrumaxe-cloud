@@ -232,6 +232,32 @@ describe("SS-ARGV, SS-FILES, SS-CONTENT: claude-code start and resume", () => {
     expect(run.argv[1]!.slice(-2)).toEqual(["--resume", "sess-9"]);
   });
 
+  it("the settings really written let a reviewer edit its checkout and nothing protected in it, on start and on resume", async () => {
+    // The CLI's own reading of an `Edit(//abs/glob)` rule, which it consults for Edit and Write alike: `**/` is any folders or none, `*` stays inside one.
+    const matches = (rule: string, file: string): boolean => {
+      const glob = /^Edit\(\/(\/.*)\)$/.exec(rule)?.[1];
+      if (glob === undefined) return false;
+      const source = glob.split(/(\*\*\/|\*\*|\*)/).map((part) => (part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))).join("");
+      return new RegExp(`^${source}$`).test(file);
+    };
+    const log = await startAndResume();
+    const written = log.filter((o) => o.op === "write").map((o) => (o.params as { files: { path: string; content: string }[] }).files.find((f) => f.path === FX_AGENT_SETTINGS_PATH)!.content);
+    expect(written).toHaveLength(2);
+    for (const content of written) {
+      const { permissions } = JSON.parse(content) as { permissions: { defaultMode: string; allow: string[]; deny: string[] } };
+      expect(permissions.defaultMode).toBe("dontAsk");
+      // Never the bare tools: one rule, and it names the checkout.
+      expect(permissions.allow.filter((r) => /^(Edit|Write|MultiEdit|NotebookEdit)\b/.test(r))).toEqual(["Edit(//vercel/sandbox/repo/**)"]);
+      const may = (file: string): boolean => permissions.allow.some((r) => matches(r, file)) && !permissions.deny.some((r) => matches(r, file));
+      for (const open of ["/vercel/sandbox/repo/src/a.ts", "/vercel/sandbox/repo/.github/workflows/ci.yml", "/vercel/sandbox/repo/.gitignore", "/vercel/sandbox/repo/test/x.test.js"]) expect(may(open), open).toBe(true);
+      for (const shut of [
+        "/vercel/sandbox/repo/.git/config", "/vercel/sandbox/repo/.git/hooks/pre-push", "/vercel/sandbox/repo/.git", "/vercel/sandbox/repo/vendor/x/.git/hooks/post-checkout",
+        "/vercel/sandbox/repo/.claude/settings.json", "/vercel/sandbox/repo/.claude/hooks/h.sh", "/vercel/sandbox/repo/packages/a/.claude/settings.local.json", "/vercel/sandbox/repo/.claude",
+        FX_AGENT_SETTINGS_PATH, FX_AGENT_MCP_PATH, FX_LIMIT_HOOK_PATH, FX_RUN_LIMITS_PATH, "/vercel/sandbox/outside.txt", "/home/vercel-sandbox/.claude/settings.json", "/etc/gitconfig",
+      ]) expect(may(shut), shut).toBe(false);
+    }
+  });
+
   it("writes both config files, 0444, before EVERY agent command, with the exact content", async () => {
     const log = await startAndResume();
     const ops = log.map((o) => o.op);
@@ -266,11 +292,11 @@ describe("SS-ARGV, SS-FILES, SS-CONTENT: claude-code start and resume", () => {
       expect(deny).toContain("Read(secret/a.txt/**)");
       expect(deny).toEqual(expect.arrayContaining(["Grep", "Glob"]));
     }
-    // No excludes: the deny list is empty, as before this row.
+    // No excludes: no `Read` is denied, and what is left is the reviewer's own refusals for its file tools.
     const plain = await startAndResume();
     for (const o of plain.filter((x) => x.op === "write")) {
       const f = (o.params as { files: { path: string; content: string }[] }).files.find((x) => x.path === FX_AGENT_SETTINGS_PATH)!;
-      expect((JSON.parse(f.content) as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
+      expect((JSON.parse(f.content) as { permissions: { deny: string[] } }).permissions.deny.filter((r) => !r.startsWith("Edit("))).toEqual([]);
     }
   });
 

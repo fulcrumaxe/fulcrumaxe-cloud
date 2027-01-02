@@ -85,7 +85,9 @@ describe("buildReviewPrompt", () => {
     expect(p).toContain('"findings"');
     expect(p).toContain('"summary"');
     expect(p).toMatch(/exactly one of these three words/);
-    expect(p).toMatch(/Do not push, comment on GitHub or change the repository/);
+    // The two roles that may edit their checkout are told what they may not send anywhere, not to leave the repository as it is.
+    expect(p).toMatch(/Do not push, comment on GitHub or change the repository|Do not commit, push or publish anything, and do not comment on GitHub/);
+    expect(p.includes("change the repository")).toBe(!p.includes("You may change files of this checkout"));
   });
 
   it.each(["code-reviewer", "acceptance-tester", "security-reviewer", "debater"] as const)("%s: tells the reviewer to wait for background commands and write nothing after the block, above the block", (role) => {

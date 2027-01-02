@@ -25,6 +25,12 @@ const ALL_ROLE_NAMES = ["executor", "code-reviewer", "security-reviewer", "accep
 
 const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
 
+// The code reviewer and the acceptance tester alone: one rule for the file tools, in the checkout, and what stays refused inside it.
+const editors = (role: string) => role === "code-reviewer" || role === "acceptance-tester";
+const editRule = (role: string) => (editors(role) ? ["Edit(//vercel/sandbox/repo/**)"] : []);
+const editDeny = (role: string) =>
+  editors(role) ? [...[".git", ".git/**", "**/.git", "**/.git/**", ".claude", ".claude/**", "**/.claude", "**/.claude/**"].map((p) => `Edit(//vercel/sandbox/repo/${p})`), "Edit(//fx/**)"] : [];
+
 describe("per-role tool permissions", () => {
   it("the executor may read, edit and write, and use plain Bash (no Bash prefix entries)", () => {
     expect([...toolsForRole("executor")]).toEqual(EXECUTOR);
@@ -83,8 +89,8 @@ describe("per-role tool permissions", () => {
     for (const role of ALL_ROLE_NAMES) {
       const settings = agentSettingsFor(role) as { disableAllHooks: boolean; hooks: unknown; permissions: { defaultMode: string; allow: string[]; deny: string[] } };
       expect(settings.permissions.defaultMode).toBe("dontAsk");
-      expect(settings.permissions.allow).toEqual([...toolsForRole(role)]);
-      expect(settings.permissions.deny).toEqual([]);
+      expect(settings.permissions.allow).toEqual([...toolsForRole(role), ...editRule(role)]);
+      expect(settings.permissions.deny).toEqual(editDeny(role));
       // The builder alone has a second hook: its own lint and typecheck before it finishes.
       expect(settings.hooks).toEqual(role === "executor" ? { ...FX_AGENT_SETTINGS.hooks, Stop: [expect.anything()] } : FX_AGENT_SETTINGS.hooks);
       expect((settings as { claudeMdExcludes?: unknown }).claudeMdExcludes).toEqual(FX_AGENT_SETTINGS.claudeMdExcludes);
@@ -151,8 +157,8 @@ describe("D#600 CX-5b: excludes become deny rules", () => {
   it("the deny list goes into every role's settings; with none the deny list is empty, as before this row; the order of the paths does not change the bytes", () => {
     for (const role of ALL_ROLE_NAMES) {
       const withRules = agentSettingsFor(role, ["z.txt", "a/b"]) as { permissions: { deny: string[]; allow: string[]; defaultMode: string } };
-      expect(withRules.permissions.deny).toEqual(["Read(a/b)", "Read(a/b/**)", "Read(z.txt)", "Read(z.txt/**)", "Grep", "Glob"]);
-      expect(withRules.permissions.allow).toEqual([...toolsForRole(role)]);
+      expect(withRules.permissions.deny).toEqual(["Read(a/b)", "Read(a/b/**)", "Read(z.txt)", "Read(z.txt/**)", "Grep", "Glob", ...editDeny(role)]);
+      expect(withRules.permissions.allow).toEqual([...toolsForRole(role), ...editRule(role)]);
       expect(withRules.permissions.defaultMode).toBe("dontAsk");
       expect(JSON.stringify(agentSettingsFor(role, ["z.txt", "a/b"]))).toBe(JSON.stringify(agentSettingsFor(role, ["a/b", "z.txt"])));
       expect(JSON.stringify(agentSettingsFor(role, []))).toBe(JSON.stringify(agentSettingsFor(role)));

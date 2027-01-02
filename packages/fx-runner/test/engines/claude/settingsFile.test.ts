@@ -17,10 +17,13 @@ describe("settings and MCP files", () => {
     const file = settingsFor("code-reviewer", SANDBOX, WS, PROTECTED);
     expect(file).toEqual({
       disableAllHooks: true,
-      permissions: { defaultMode: "dontAsk", allow: confineFileTools(roleToolsFor("code-reviewer"), WS), deny: [...denyRules(PROTECTED), ...workspaceProtectedEditRules(WS)], blockReadsOutsideWorkingDirectories: true },
+      permissions: { defaultMode: "dontAsk", allow: confineFileTools(roleToolsFor("code-reviewer"), WS), deny: [...denyRules(PROTECTED), ...workspaceProtectedEditRules(WS), `Edit(/${WS}/**/.git)`, `Edit(/${WS}/**/.git/**)`, `Edit(/${WS}/**/.claude)`, `Edit(/${WS}/**/.claude/**)`], blockReadsOutsideWorkingDirectories: true },
       sandbox: SANDBOX,
     });
     const permissions = (file as { permissions: Record<string, unknown> }).permissions;
+    // One rule for the file tools, naming the checkout and never bare; git's hooks and config are among what is refused for every role.
+    expect((permissions.allow as string[]).filter((r) => /^(Edit|Write|MultiEdit|NotebookEdit)\b/.test(r))).toEqual([`Edit(/${WS}/**)`]);
+    for (const shut of [".git/hooks", ".git/hooks/**", ".git/config", ".git/config.worktree", ".env", "**/.env"]) expect(permissions.deny).toContain(`Edit(/${WS}/${shut})`);
     expect(permissions.deny).not.toEqual([]);
     expect(permissions).not.toHaveProperty("additionalDirectories");
     // Same workspace, same bytes: a resume gets the file a fresh run got.

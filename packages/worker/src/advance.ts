@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { CONFLICT_ROUND_UNAVAILABLE, conflictRoundUnavailable, readConflictRoundFacts } from "@fx/core/src/work-items/conflictRound.js";
-import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/advance.js";
+import { CONFLICT_ROUND_UNAVAILABLE, conflictRoundUnavailable, readConflictRoundFacts } from "@fx/core/src/work-items/conflictRound.js";import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/advance.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourList.js";
@@ -27,7 +26,7 @@ import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionMod
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, firstRunTimeLines, lastRunTimeLines, recordRunFollowUps, withReviewTime } from "@fx/pipeline";
 import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
-import { noteLeftOpen } from "@fx/core/src/work-items/reviewNote.js";
+import { noteLeftOpen, reviewSpecCode, RUNNER_ADMIN_OK_SQL } from "@fx/core/src/work-items/reviewNote.js";
 import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { LIVE_REVIEWER_INDEX, debaterAsReviewed, environmentRestartSql,environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
@@ -231,6 +230,21 @@ export const RESERVATION_PAUSE_REASONS: readonly string[] = Object.freeze(["acco
  * Beside the spend pauses and not inside them: it is no limit, so nothing spend-only reads it.
  */
 export const CAPACITY_WAIT_REASONS: readonly string[] = Object.freeze(["waiting_for_capacity"]);
+
+export interface EarlierReviewsRequest {
+  headSha: string;
+  prNumber: number;
+  specVersion: number;
+}
+
+export interface EarlierReviewRow {
+  role: string;
+  runId: string;
+  headSha: string;
+  envelope: Record<string, unknown>;
+  /** It may narrow the next review: counted by the merge check, and of this pull request and Spec version. */
+  comparable: boolean;
+}
 
 /** Who the steps run for: the workflow's own arguments. */
 export interface AdvanceStepWho {
@@ -930,7 +944,7 @@ export interface AdvanceFacade {
    * The newest succeeded review of each of the code reviewer and the acceptance tester, with a verdict or findings, of this item on a commit other than `headSha`
    * (delta reviews of a merge commit left out). What the next review is told it said before. A run that is gone is simply not answered.
    */
-  advanceEarlierReviews(who: AdvanceStepWho, req: { headSha: string }): Promise<Array<{ role: string; runId: string; headSha: string; envelope: Record<string, unknown> }>>;
+  advanceEarlierReviews(who: AdvanceStepWho, req: EarlierReviewsRequest): Promise<EarlierReviewRow[]>;
   /**
    * D#519 MQ3-b-2b: the newest delta-review run of each role on one merge commit, found by key (`advance:<item>:delta:<head>:<role>[:s<n>]`). `attempt` is the
    * highest `:s<n>` any run of the role has; `reusable` is false for a run that ended `cancelled` or `refused_spend` (its key cannot start the role again).
@@ -2825,20 +2839,38 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return [...newest].flatMap(([role, runId]) => (runId === null ? [] : [{ role, runId: stands.get(role) ?? runId, attempt: highest.get(role) ?? 0, noVerdictEnds: ends.get(role) ?? 0 }]));
   }
 
-  async function advanceEarlierReviews(who: AdvanceStepWho, req: { headSha: string }): Promise<Array<{ role: string; runId: string; headSha: string; envelope: Record<string, unknown> }>> {
-    if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !SHA_RE.test(req.headSha)) return [];
+  async function advanceEarlierReviews(who: AdvanceStepWho, req: EarlierReviewsRequest): Promise<EarlierReviewRow[]> {
+    if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !SHA_RE.test(req.headSha) || !Number.isSafeInteger(req.prNumber) || !Number.isSafeInteger(req.specVersion)) return [];
     return withTenant(runnerPool, who.accountId, async (client) =>
       (
-        await client.query<{ role: string; run_id: string; head_sha: string; envelope: Record<string, unknown> }>(
-          `SELECT DISTINCT ON (r.role) r.role, r.id AS run_id, r.head_sha, r.envelope
-             FROM agent_runs r
-            WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role IN ('code-reviewer', 'acceptance-tester') AND r.status = 'succeeded'
-              AND r.head_sha IS NOT NULL AND r.head_sha <> $3 AND jsonb_typeof(r.envelope) = 'object' AND (r.envelope ? 'verdict' OR r.envelope ? 'findings')
-              AND NOT EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = r.account_id AND k.run_id = r.id AND starts_with(k.idempotency_key, $4))
-            ORDER BY r.role, r.created_at DESC, r.id DESC`,
-          [who.accountId, who.workItemId, req.headSha, `advance:${who.workItemId}:delta:`],
+        await client.query<{ role: string; run_id: string; head_sha: string; envelope: Record<string, unknown>; comparable: boolean }>(
+          // `comparable`: the merge check would count the run (production, or a trusted runner's where local reviews are on), and the review's start was
+          // recorded for this pull request and this Spec version. A continued run has no start of its own: the run it continues speaks for it.
+          `SELECT e.role, e.run_id, e.head_sha, e.envelope,
+                  (e.counted AND EXISTS (
+                     WITH RECURSIVE line(id, parent) AS (
+                       SELECT a.id, a.parent_run_id FROM agent_runs a WHERE a.account_id = $1 AND a.id = e.run_id
+                       UNION
+                       SELECT p.id, p.parent_run_id FROM line l JOIN agent_runs p ON p.account_id = $1 AND p.id = l.parent AND p.role = e.role
+                     )
+                     SELECT 1 FROM line l JOIN work_item_driver_events s ON s.account_id = $1 AND s.work_item_id = $2 AND s.kind = 'review_started' AND s.run_id = l.id
+                      WHERE s.pr_number = $5 AND $6 = ANY(s.reasons))) AS comparable
+             FROM (
+               SELECT DISTINCT ON (ar.role) ar.role, ar.id AS run_id, ar.head_sha, ar.envelope,
+                      COALESCE(ar.runtime = 'production' OR (${RUNNER_ADMIN_OK_SQL} AND EXISTS (
+                        SELECT 1 FROM work_items w
+                          JOIN repos rp ON rp.account_id = w.account_id AND rp.id = w.repo_id AND rp.execution_mode = 'runner_local'
+                          JOIN repo_local_review_optins o ON o.account_id = rp.account_id AND o.repo_id = rp.id
+                         WHERE w.account_id = $1 AND w.id = $2)), false) AND NOT ${passNotCountedSql("ar.id", "ar.account_id")} AS counted
+                 FROM agent_runs ar
+                WHERE ar.account_id = $1 AND ar.work_item_id = $2 AND ar.role IN ('code-reviewer', 'acceptance-tester') AND ar.status = 'succeeded'
+                  AND ar.head_sha IS NOT NULL AND ar.head_sha <> $3 AND jsonb_typeof(ar.envelope) = 'object' AND (ar.envelope ? 'verdict' OR ar.envelope ? 'findings')
+                  AND NOT EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = ar.account_id AND k.run_id = ar.id AND starts_with(k.idempotency_key, $4))
+                ORDER BY ar.role, ar.created_at DESC, ar.id DESC
+             ) e`,
+          [who.accountId, who.workItemId, req.headSha, `advance:${who.workItemId}:delta:`, req.prNumber, reviewSpecCode(req.specVersion)],
         )
-      ).rows.map((row) => ({ role: row.role, runId: row.run_id, headSha: row.head_sha, envelope: row.envelope })),
+      ).rows.map((row) => ({ role: row.role, runId: row.run_id, headSha: row.head_sha, envelope: row.envelope, comparable: row.comparable === true })),
     );
   }
 

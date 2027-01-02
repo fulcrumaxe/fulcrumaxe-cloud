@@ -243,6 +243,19 @@ export function cliToolSetFor(role: string, verify?: SandboxVerifyMethod): reado
 }
 
 /**
+ * The two reviewers that try a change by editing it (a case, or a behaviour undone to see a test fail). They get one rule for the file tools, confined to the
+ * checkout and never the bare tool; an `Edit` rule is what the CLI consults for Write too. Their role lists are unchanged, so nothing else reads them as writers,
+ * and what they change is never published: the proxy refuses their push and the sandbox is discarded.
+ */
+export const CHECKOUT_EDITORS: readonly string[] = Object.freeze(["code-reviewer", "acceptance-tester"]);
+export const CHECKOUT_EDIT_ALLOW = `Edit(/${VERIFIER_WORKDIR}/**)`;
+/** Refused whatever the allow rule says (deny outranks it): git's own folder (hooks and config are in it), `.claude` at any depth, and the platform's files. */
+export const CHECKOUT_EDIT_DENY: readonly string[] = Object.freeze([
+  ...[".git", ".git/**", "**/.git", "**/.git/**", ".claude", ".claude/**", "**/.claude", "**/.claude/**"].map((p) => `Edit(/${VERIFIER_WORKDIR}/${p})`),
+  "Edit(//fx/**)",
+]);
+
+/**
  * The settings file for one role: the runner's hook, the role's allow list and `defaultMode: "dontAsk"`. The same bytes
  * are written before a fresh run and before a resumed one, so a resume has exactly the permissions of a start.
  */
@@ -262,7 +275,12 @@ export function agentSettingsFor(role: string, excludes: readonly string[] = [],
   }
   // The builder (and its fix rounds) is held back once, when it wants to finish, if lint or typecheck fail on what it changed. The repository's own settings are not loaded (`--setting-sources ""`), so none of its hooks is touched.
   const hooks = role === "executor" ? { ...FX_AGENT_SETTINGS.hooks, Stop: [{ hooks: [{ type: "command", command: `node ${FX_OWN_CHECK_PATH} ${FX_RUN_LIMITS_PATH} ${OWN_CHECK_RESULT_PATH}`, timeout: OWN_CHECK_HOOK_TIMEOUT_S }] }] } : FX_AGENT_SETTINGS.hooks;
-  return { ...FX_AGENT_SETTINGS, hooks, permissions: { defaultMode: "dontAsk", allow: [...toolsForRole(role)], deny: excludeDenyRules(excludes) } };
+  const edits = CHECKOUT_EDITORS.includes(role);
+  return {
+    ...FX_AGENT_SETTINGS,
+    hooks,
+    permissions: { defaultMode: "dontAsk", allow: [...toolsForRole(role), ...(edits ? [CHECKOUT_EDIT_ALLOW] : [])], deny: [...excludeDenyRules(excludes), ...(edits ? CHECKOUT_EDIT_DENY : [])] },
+  };
 }
 
 /**

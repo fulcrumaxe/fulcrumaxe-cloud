@@ -2,7 +2,7 @@ import type { AdvanceFacade, AdvancePrSource, AdvanceRunStart } from "@fx/worker
 import type { InstallationHttp, InstallationHttpKind, InstallationHttpTarget } from "@fx/github";
 import { ciWaitStopReasons, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
-import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { REVIEW_INCOMPLETE, reviewSpecCode } from "@fx/core/src/work-items/reviewNote.js";
 import { gapsFinding, gapsFromCodes, readBehaviours } from "@fx/core/src/work-items/behaviourList.js";
 import {
   ReviewPromptInputError,
@@ -77,14 +77,14 @@ export type ReviewWorker = Pick<
   Partial<Pick<AdvanceFacade, "advanceReviewRuns" | "advanceDeltaRuns" | "advanceEarlierReviews" | "advanceFailedChecks">>;
 
 /** What the code reviewer and the acceptance tester said on an earlier commit, as the next one's prompt takes it. A run that is gone is not answered by the worker. */
-async function earlierReviews(worker: ReviewWorker, who: StepWho, headSha: string): Promise<EarlierReview[]> {
+async function earlierReviews(worker: ReviewWorker, who: StepWho, req: { headSha: string; prNumber: number; specVersion: number }): Promise<EarlierReview[]> {
   if (typeof worker.advanceEarlierReviews !== "function") return [];
-  return (await worker.advanceEarlierReviews(who, { headSha })).map((r) => {
+  return (await worker.advanceEarlierReviews(who, req)).map((r) => {
     const said = readVerdict("succeeded", r.envelope);
     // Only a verdict of the three words narrows the next review: "could not verify", a review cut off and findings with no verdict do not.
     const word = r.envelope["verdict"];
     const complete = (word === "pass" || word === "needs-fix" || word === "fail") && r.envelope["environment_failure"] !== true;
-    return { role: r.role as EarlierReview["role"], headSha: r.headSha, verdict: said.verdict, findings: said.findings, fullFindings: said.fullFindings ?? said.findings, summary: said.summary, complete };
+    return { role: r.role as EarlierReview["role"], headSha: r.headSha, verdict: said.verdict, findings: said.findings, fullFindings: said.fullFindings ?? said.findings, summary: said.summary, complete, comparable: r.comparable };
   });
 }
 
@@ -317,7 +317,7 @@ export async function startReviewerBody(
       priorSummaries.push({ role: p.role, summary: readVerdict(o.status, o.envelope).summary });
     }
   }
-  const earlier = delta === undefined && (role === "code-reviewer" || role === "acceptance-tester") ? await earlierReviews(worker, who, pr.headSha) : [];
+  const earlier = delta === undefined && (role === "code-reviewer" || role === "acceptance-tester") ? await earlierReviews(worker, who, { headSha: pr.headSha, prNumber: pr.number, specVersion: spec.version }) : [];
   let assembled: AssembledPrompt;
   // D#600 CX-10a: a review prompt has no map, so the span is the assembler call alone and `cold` stays unset.
   const assemblyStarted = performance.now();
@@ -365,7 +365,7 @@ export async function startReviewerBody(
   }));
   if (!started.ok) return { role, runId: null, reason: started.reason };
   // A re-run of a reviewer whose run ended without a verdict is its own start on the activity (the attempt is in the key); a first start keeps the key it had.
-  await worker.advanceRecordEvent(who, { kind: "review_started", dedupeKey: `${delta !== undefined ? "delta" : "review"}:${pr.headSha}:${role}${rereview > 0 ? `:rr${rereview}` : ""}${attempt > 0 ? `:s${attempt}` : ""}`, reasons: [toCode(role)], headSha: pr.headSha, prNumber: pr.number, runId: started.runId });
+  await worker.advanceRecordEvent(who, { kind: "review_started", dedupeKey: `${delta !== undefined ? "delta" : "review"}:${pr.headSha}:${role}${rereview > 0 ? `:rr${rereview}` : ""}${attempt > 0 ? `:s${attempt}` : ""}`, reasons: [toCode(role), reviewSpecCode(spec.version)], headSha: pr.headSha, prNumber: pr.number, runId: started.runId });
   return { role, runId: started.runId, reason: null };
 }
 

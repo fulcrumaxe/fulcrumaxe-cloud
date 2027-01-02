@@ -11,8 +11,8 @@ import { DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, DEPLOY_VE
  * OWNER RULING R-C44-1 (2026-10-10; amends D#483 P3 for these roles): the executor and the four review roles hold plain
  * `Bash`, so a job can run a test harness (`bash -c`, `$VAR`, redirects, `mktemp`). The boundary is the OS sandbox, which
  * `assertEnabledSandbox` still requires (enabled, no unsandboxed fallback, home denied, allowlisted network), plus the
- * protected-path deny rules. Reviewers still hold no Edit, MultiEdit, Write or NotebookEdit tool, and a reviewer's
- * changes are never published (`PUBLISHING_ROLES` in prompt.ts, `PUSHING_ROLES` in gitPath.ts).
+ * protected-path deny rules. A reviewer's changes are never published (`PUBLISHING_ROLES` in prompt.ts, `PUSHING_ROLES` in
+ * gitPath.ts). The code reviewer and the acceptance tester also get Edit and Write on this machine (`CHECKOUT_EDITORS`).
  *
  * D#483 S4-b2c: the claim verifier holds Read, Glob and Grep only (`PROPOSAL_VERIFIER_RUNNER_TOOLS`, the list the cloud signs for its runner
  * jobs). The settings file confines them to the checkout and adds the shared read guard (settingsFile.ts).
@@ -76,9 +76,12 @@ export function roleToolsFor(role: string, browserMethod?: BrowserMethod): reado
   // searching the code (11-14). The signed list (the digest below) is unchanged, so the cloud's role_tools_sha256 still matches.
   // Bug 175: plus the runner's own read-only download check, which is outside the signed list on purpose (see DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS).
   if (role === DEPLOY_VERIFIER_ROLE && browserMethod === "playwright_runner") return [...signed.filter((tool) => !CODE_READ_TOOLS.has(tool)), ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS];
-  return signed;
+  // The two reviewers that try a change by editing it. Outside the signed list, like the download check above, so an older runner and the
+  // cloud still agree; the settings file confines both tools to the checkout (never the bare tool) and refuses its protected paths.
+  return CHECKOUT_EDITORS.has(role) ? Object.freeze([...signed, "Edit", "Write"]) : signed;
 }
 
+export const CHECKOUT_EDITORS: ReadonlySet<string> = new Set(["code-reviewer", "acceptance-tester"]);
 const CODE_READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
 
 function signedRoleToolsFor(role: string, browserMethod?: BrowserMethod): readonly string[] {

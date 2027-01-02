@@ -2,7 +2,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import path from "node:path";
 import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, RESEARCHER_ROLE, SURVEY_ROLE, excludeDenyRules, isBrowserJobRole, VERIFIER_READ_GUARD_SCRIPT, isGuardableCheckout, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 import { CREDENTIAL_ENV_NAMES } from "../../job/cleanEnv.js";
-import { roleToolsFor } from "../../job/roleTools.js";
+import { CHECKOUT_EDITORS, roleToolsFor } from "../../job/roleTools.js";
 import type { ProtectedPaths } from "../../sandbox/sandboxSettings.js";
 import { anchored, checkCommandDenyRules, confineFileTools, denyRules, readRulesFor, workspaceProtectedEditRules } from "./filePermissions.js";
 import type { VerifyServerSpec } from "../../verifyBrowser/spec.js";
@@ -36,9 +36,19 @@ export function settingsFor(role: string, sandbox: Record<string, unknown>, work
     ...(guard === undefined ? {} : { hooks: { PreToolUse: [guard] } }),
     // D#600 CX-4b: the run's spill directory is read-only to the file tools: a `Read` rule for it, and no `Edit` rule (the bare file tools of the role are confined to the workspace).
     // D#6 RUNNER-AGENT-NO-FULLCHECK: the job's approved check is denied to the agent's shell (the runner runs it after the agent); a job without one adds nothing.
-    permissions: { defaultMode: "dontAsk", allow: [...confineFileTools(roleToolsFor(role, browserMethod), workspace), ...(spillDir === undefined ? [] : readRulesFor(spillDir))], deny: [...denyRules(protectedList), ...workspaceProtectedEditRules(workspace), ...excludeRules(excludes), ...checkCommandDenyRules(checkArgv)], blockReadsOutsideWorkingDirectories: true },
+    permissions: { defaultMode: "dontAsk", allow: [...confineFileTools(roleToolsFor(role, browserMethod), workspace), ...(spillDir === undefined ? [] : readRulesFor(spillDir))], deny: [...denyRules(protectedList), ...workspaceProtectedEditRules(workspace), ...(CHECKOUT_EDITORS.has(role) ? checkoutEditorDenyRules(workspace) : []), ...excludeRules(excludes), ...checkCommandDenyRules(checkArgv)], blockReadsOutsideWorkingDirectories: true },
     sandbox,
   };
+}
+
+/**
+ * What a reviewer's file tools are also refused in its checkout: all of `.git` and `.claude`, at any depth (the rules above refuse git's hooks and config only).
+ * The `**` inside the path keeps these rules to the file tools' own check: the shell sandbox makes a read-only bind of a plain path, which ends Bash where the
+ * CLI needs room inside the folder (what `.git` showed).
+ */
+function checkoutEditorDenyRules(workspace: string): string[] {
+  const root = anchored(workspace);
+  return [".git", ".claude"].flatMap((name) => [`Edit(${root}/**/${name})`, `Edit(${root}/**/${name}/**)`]);
 }
 
 /** What the read guard of a build or review job allows besides the workspace: what the sandbox block lets the job read, the spill directory and the Nix store. */

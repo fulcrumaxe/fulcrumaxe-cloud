@@ -103,6 +103,18 @@ const answers = (value: unknown, shown: ReadonlySet<string>, takes: (entry: Reco
  */
 export const REVIEW_INCOMPLETE = 'review_incomplete';
 
+/** The `review_started` reason that names the Spec version a review was started on: a later review narrows only from one of the same version. */
+export const reviewSpecCode = (version: number): string => `spec_v${version}`;
+
+/**
+ * D#6 R3b, safeguard (b), over `agent_runs` aliased `ar`: the row is a `runner_local` runner run whose runner is of this account, not revoked, and registered by
+ * someone who holds owner or admin on the account right now. One definition: the merge gate counts by it, and so does what may narrow a later review.
+ */
+export const RUNNER_ADMIN_OK_SQL = `(ar.runtime = 'runner' AND ar.execution_mode = 'runner_local' AND ar.runner_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM runners rn
+           JOIN account_members am ON am.account_id = rn.account_id AND am.user_id = rn.registered_by AND am.role IN ('owner', 'admin')
+          WHERE rn.account_id = ar.account_id AND rn.id = ar.runner_id AND rn.revoked_at IS NULL))`;
+
 /**
  * The second run's answer with the first run's note taken into account. `shown` is the names that were in the second run's prompt: an answer to any other name is no answer.
  * An open point is answered only by `answered: [{"id":"O1","checked":true,"result":"..."}]`: the JSON `true`, never words, with a result that says something; the results are
